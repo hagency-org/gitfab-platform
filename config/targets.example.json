@@ -1,0 +1,37 @@
+[
+  {
+    "id": "DEMO-01",
+    "backend": "gitcode",
+    "repo": "your-organization/gitfab-demo-01",
+    "branch": "main",
+    "port": 18501
+  },
+  {
+    "id": "DEMO-02",
+    "backend": "github",
+    "repo": "your-organization/gitfab-demo-02",
+    "branch": "main",
+    "port": 18502
+  },
+  {
+    "id": "DEMO-03",
+    "backend": "gitcode",
+    "repo": "your-organization/gitfab-demo-03",
+    "branch": "main",
+    "port": 18503
+  },
+  {
+    "id": "DEMO-04",
+    "backend": "github",
+    "repo": "your-organization/gitfab-demo-04",
+    "branch": "main",
+    "port": 18504
+  },
+  {
+    "id": "DEMO-05",
+    "backend": "github",
+    "repo": "your-organization/gitfab-demo-05",
+    "branch": "main",
+    "port": 18505
+  }
+]

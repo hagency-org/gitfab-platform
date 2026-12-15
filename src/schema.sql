@@ -1,0 +1,43 @@
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS runs(
+ id TEXT PRIMARY KEY,
+ version INTEGER NOT NULL, updated INTEGER NOT NULL, snapshot TEXT NOT NULL,
+ board_id TEXT, UNIQUE(board_id)
+);
+CREATE TABLE IF NOT EXISTS history(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ run TEXT NOT NULL REFERENCES runs(id),
+ revision INTEGER NOT NULL,
+ request TEXT NOT NULL UNIQUE, intent TEXT NOT NULL,
+ snapshot TEXT NOT NULL,
+ payload TEXT NOT NULL,
+ batch TEXT NOT NULL,
+ UNIQUE(run,revision)
+);
+CREATE TABLE IF NOT EXISTS delivery(
+ seq INTEGER PRIMARY KEY REFERENCES history(seq),
+ completed INTEGER NOT NULL DEFAULT 0,
+ attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0,
+ error TEXT, event_id TEXT UNIQUE, board_comment TEXT
+);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS pending ON delivery(completed,due);
+CREATE TRIGGER IF NOT EXISTS history_immutable BEFORE UPDATE ON history
+BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TRIGGER IF NOT EXISTS history_no_delete BEFORE DELETE ON history
+BEGIN SELECT RAISE(ABORT,'append only'); END;
+
+-- Checklist annotations never mutate actual runs or the signed evidence.
+CREATE TABLE IF NOT EXISTS checklist_log(
+ item TEXT NOT NULL,
+ version INTEGER NOT NULL,
+ request TEXT NOT NULL UNIQUE,
+ outcome TEXT NOT NULL,
+ note TEXT NOT NULL,
+ recorded_ms INTEGER NOT NULL,
+ PRIMARY KEY(item,version)
+);
+CREATE TRIGGER IF NOT EXISTS checklist_immutable BEFORE UPDATE ON checklist_log
+BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TRIGGER IF NOT EXISTS checklist_no_delete BEFORE DELETE ON checklist_log
+BEGIN SELECT RAISE(ABORT,'append only'); END;

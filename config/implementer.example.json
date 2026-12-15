@@ -1,0 +1,7 @@
+{
+  "role": "implementer",
+  "endpoint": "https://model-provider.example/v1/chat/completions",
+  "model": "your-implementer-model",
+  "key_file": "~/.config/gitfab/implementer.token",
+  "timeout_seconds": 240
+}

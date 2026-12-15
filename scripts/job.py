@@ -1,0 +1,899 @@
+#!/usr/bin/env python3
+"""One durable worker operation. No interactive shell and no trust in task-supplied paths."""
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlencode
+
+from forge_state import observe_pull
+from inventory import graph
+from scaffold import inspect_tree, pending_prd, test_fixture_layer
+from setup import REPO, fixture_digest, sha
+
+os.umask(0o077)
+HOME = Path(sys.argv[1]).resolve()
+BIN = Path(sys.argv[2]).resolve()
+RUN = json.load(sys.stdin)
+CFG = json.loads((HOME / "config.json").read_text())
+PROJECT = RUN["project"]
+ID = RUN["id"]
+DEMO = PROJECT["id"]
+ROUND = RUN["round"]
+LIVE = CFG["mode"] == "live"
+BACKEND = PROJECT["backend"]
+REPO_NAME = PROJECT["repo"]
+TARGET = "github.com" if BACKEND == "github" else "gitcode.com"
+UPSTREAM = f"https://{TARGET}/{REPO_NAME}"
+WORK = HOME / "work" / ID
+OUT = HOME / "artifacts" / ID
+OUT.mkdir(parents=True, exist_ok=True)
+WORK.parent.mkdir(parents=True, exist_ok=True)
+FIX = REPO / "acceptance" / "fixtures" / DEMO
+BRANCH = f"gitfab/{ID}"
+TAG = "v1." + str(int(ID[3:11], 16)) + "." + str(ROUND)
+# Limit build tools and credentials to their own processes. Keep deployment profiles distinct.
+ENV = {
+    k: v
+    for k, v in os.environ.items()
+    if k
+    in {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "USER",
+        "LANG",
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "XDG_RUNTIME_DIR",
+        "SSH_AUTH_SOCK",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "GITFAB_MODEL_CONFIG",
+        "GITFAB_GITHUB_AUTH",
+        "GITFAB_GITCODE_TOKEN_FILE",
+        "GITFAB_GITHUB_TOKEN_FILE",
+        "GITFAB_SYFT_IMAGE",
+    }
+}
+ENV.update(
+    GIT_TERMINAL_PROMPT="0",
+    GITFAB_INSTANCE=hashlib.sha256(str(HOME).encode()).hexdigest()[:10],
+    NO_PROXY="127.0.0.1,localhost,::1",
+    no_proxy="127.0.0.1,localhost,::1",
+    PYTHONDONTWRITEBYTECODE="1",
+)
+PLATFORM = CFG.get("platform")
+PLATFORM_ARGS = ["--platform", PLATFORM] if PLATFORM else []
+LOG = HOME / "logs"
+LOG.mkdir(exist_ok=True)
+LOG = LOG / (ID + "-" + str(RUN["version"]) + ".log")
+
+
+def require(condition, why):
+    if not condition:
+        raise ValueError(why)
+
+
+def write(file, content):
+    raw = (
+        content
+        if isinstance(content, bytes)
+        else content.encode()
+        if isinstance(content, str)
+        else (json.dumps(content, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+    )
+    temp = file.with_suffix(file.suffix + ".tmp")
+    temp.write_bytes(raw)
+    temp.replace(file)
+    return sha(raw)
+
+
+def link(name):
+    return CFG["public_url"].rstrip("/") + "/api/artifact?" + urlencode({"run": ID, "name": name})
+
+
+def scrub_output(data):
+    hidden = re.compile(
+        rb"(?i)(authorization|bearer |password|[_-]token|api[_-]?key|private key|gh[pousr]_|github_pat_|https?://[^\s/]+@)"
+    )
+    return b"\n".join(b"[redacted]" if hidden.search(line) else line for line in data.split(b"\n"))
+
+
+def run(*cmd, cwd=None, data=None, ok=(0,), env=None, timeout=600):
+    proc = subprocess.run(
+        [str(s) for s in cmd], input=data, cwd=cwd, env=env or ENV, capture_output=True, timeout=timeout
+    )
+    if proc.returncode not in ok:
+        with LOG.open("ab") as log:
+            # A remote transport can echo tokens, input, or provider response bodies on either stream.
+            log.write(f"{Path(cmd[0]).name} exited {proc.returncode}\n".encode())
+        raise ValueError(f"{Path(cmd[0]).name} failed ({proc.returncode})")
+    return proc.stdout
+
+
+def git(*args, cwd=WORK):
+    return run(
+        "git",
+        "-c",
+        "user.name=GitFab Worker",
+        "-c",
+        "user.email=worker@localhost",
+        "-c",
+        "http.followRedirects=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "credential.helper=!" + shlex.quote(str(REPO / "scripts/gitfab-git-credential")),
+        *args,
+        cwd=cwd,
+    )
+
+
+def forge(op, *args, allow_failure=False):
+    require(LIVE, "external Git disabled during rehearsal")
+    token = ENV.get(
+        "GITFAB_" + BACKEND.upper() + "_TOKEN_FILE",
+        str(Path.home() / ".config/gitfab" / (BACKEND + "-token")),
+    )
+    result = json.loads(
+        run(
+            BIN / "gitfab-forge",
+            "--backend",
+            BACKEND,
+            op,
+            REPO_NAME,
+            *args,
+            ok=(0, 1) if allow_failure else (0,),
+            env=dict(ENV, GITFAB_TOKEN_FILE=token),
+        )
+    )
+    require("error" not in result, "forge operation failed")
+    return result
+
+
+def adapter(role, context, cwd):
+    # An operator installs each adapter once, outside all worktrees. Never run model-generated commands.
+    program = Path(CFG[role]).resolve(strict=True)
+    require(
+        not program.is_relative_to(WORK) and not program.is_relative_to(OUT), "invalid adapter location"
+    )
+    safe = {
+        k: v
+        for k, v in ENV.items()
+        if k in {"PATH", "HOME", "LANG", "USER", "TMPDIR", "GITFAB_MODEL_CONFIG"}
+    }
+    data = json.dumps(context, ensure_ascii=False).encode()
+    raw = run(program, cwd=cwd, data=data, env=safe, timeout=CFG["timeout_secs"])
+    require(len(raw) <= 16384, "oversized adapter result")
+    result = json.loads(raw)
+    agent = result["agent"]
+    require(
+        agent["role"] == role
+        and set(agent) == {"model", "requested_model", "role", "prompt_digest", "response_digest"}
+        and all(re.fullmatch("[a-zA-Z0-9@_./:-]{1,150}", agent[s]) for s in ("model", "requested_model"))
+        and all(
+            re.fullmatch("sha256:[0-9a-f]{64}", agent[s]) for s in ("prompt_digest", "response_digest")
+        ),
+        "bad model metadata",
+    )
+    return result
+
+
+def validate_tree():
+    require(
+        not any(p.is_symlink() for p in WORK.rglob("*") if ".git" not in p.parts), "symlink in candidate"
+    )
+    for path in WORK.rglob("*"):
+        if ".git" in path.parts or not path.is_file():
+            continue
+        require(
+            path.name not in (".env", ".gitmodules", ".gitattributes")
+            and path.suffix not in (".key", ".pem", ".p12"),
+            "private or unsafe candidate file",
+        )
+        require(path.stat().st_size < 10_000_000, "oversized candidate file")
+        if path.name not in ("Cargo.lock",) and path.stat().st_size < 2_000_000:
+            data = path.read_bytes()
+            require(
+                not re.search(
+                    rb"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY|github_pat_[A-Za-z0-9_]{20}|ghp_[A-Za-z0-9]{25}",
+                    data,
+                ),
+                "credential in candidate",
+            )
+    require(
+        (WORK / "PRD.md").is_file() and sha((WORK / "PRD.md").read_bytes()) == PROJECT["prd_digest"],
+        "PRD changed",
+    )
+
+
+def checkout():
+    if not WORK.exists():
+        if LIVE:
+            require(
+                forge("branch", PROJECT["branch"])["sha"] == PROJECT["baseline"], "remote baseline moved"
+            )
+            git(
+                "clone",
+                "--no-tags",
+                "--no-checkout",
+                "--single-branch",
+                "--branch",
+                PROJECT["branch"],
+                UPSTREAM + ".git",
+                WORK,
+                cwd=HOME,
+            )
+            inspect_tree(WORK, PROJECT)
+        else:
+            git("clone", "--no-local", "--no-tags", HOME / "sources" / DEMO, WORK, cwd=HOME)
+        git("switch", "-c", BRANCH, PROJECT["baseline"])
+    require(git("branch", "--show-current").decode().strip() == BRANCH, "wrong checkout")
+    status = git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+    require(
+        not status
+        or (
+            LIVE
+            and ROUND == 0
+            and not RUN["build"]
+            and pending_prd(WORK, PROJECT, git("rev-parse", "HEAD").decode().strip(), status)
+        ),
+        "uncommitted files require operator inspection",
+    )
+    git("merge-base", "--is-ancestor", PROJECT["baseline"], "HEAD")
+
+
+def materialize(root, commit):
+    # Only files tracked by the approved commit can enter the Docker build context.
+    files = git("ls-tree", "-r", "-z", commit).split(b"\0")
+    for record in files:
+        if not record:
+            continue
+        meta, filename = record.split(b"\t", 1)
+        mode, kind, obj = meta.split()
+        require(kind == b"blob" and mode in (b"100644", b"100755"), "invalid checkout mode")
+        dest = root / filename.decode()
+        require(dest.resolve().is_relative_to(root.resolve()), "invalid checkout path")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(git("cat-file", "blob", obj.decode()))
+        dest.chmod(0o755 if mode == b"100755" else 0o644)
+
+
+def docker_test(commit, tree):
+    # The test stage executes on Linux. Do not mount the host workspace, Git configuration or credentials.
+    template = """FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS catalog
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src && touch src/main.rs && cargo metadata --locked --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" --format-version 1 > /cargo.json && rm src/main.rs
+FROM catalog AS tests
+COPY src ./src
+# TEST_FIXTURES
+ARG TEST_RUN
+RUN --network=none echo "$TEST_RUN" && echo "GF_ARCH=$(uname -m)" && echo "GF_RUST=$(rustc -V)" && cargo test --locked --offline && touch /passed
+FROM scratch
+COPY --from=catalog /cargo.json /
+COPY --from=tests /passed /
+"""
+    template = template.replace("# TEST_FIXTURES", test_fixture_layer(tree, FIX, DEMO))
+    result = {
+        "command": "cargo test --locked --offline",
+        "target": "linux",
+        "sha": commit,
+        "spec_digest": RUN["spec"]["digest"],
+        "cases_digest": PROJECT["tests_digest"],
+        "round": ROUND,
+    }
+    with tempfile.TemporaryDirectory(dir=HOME) as output:
+        p = subprocess.run(
+            [
+                "docker",
+                "build",
+                *PLATFORM_ARGS,
+                "--progress=plain",
+                "-f",
+                "-",
+                "--build-arg",
+                f"TEST_RUN={ID}-{ROUND}",
+                "--output",
+                f"type=local,dest={output}",
+                str(tree),
+            ],
+            env=ENV,
+            input=template.encode(),
+            capture_output=True,
+            timeout=600,
+        )
+        if p.returncode == 0:
+            require((Path(output) / "passed").is_file(), "test stage incomplete")
+            result["cargo"] = graph(
+                json.loads((Path(output) / "cargo.json").read_bytes()),
+                (tree / "Cargo.lock").read_bytes(),
+            )
+    result["exit_code"] = p.returncode
+    log = p.stdout + p.stderr
+    # Never retain HTTP responses or credentials from a registry or build command.
+    LOG.write_bytes(scrub_output(log))
+    result["log_digest"] = sha(log)
+    for field, pattern in [
+        ("machine", rb"GF_ARCH=([a-zA-Z0-9_]+)"),
+        ("rustc", rb"GF_RUST=(rustc [^\r\n]+)"),
+    ]:
+        match = re.search(pattern, log)
+        require(match, "missing " + field + " in test output")
+        result[field] = match.group(1).decode()
+    result["container_engine"] = (
+        run("docker", "version", "--format", "{{.Server.Version}}").decode().strip()
+    )
+    result["buildx"] = run("docker", "buildx", "version").decode().strip()
+    result["runner"] = (
+        run("docker", "info", "--format", "{{.OSType}}/{{.Architecture}}").decode().strip()
+    )
+    result["execution_mode"] = RUN["mode"]
+    result["platform"] = PLATFORM
+    if PLATFORM:
+        require(
+            result["machine"] == {"linux/amd64": "x86_64", "linux/arm64": "aarch64"}[PLATFORM],
+            "test CPU mismatch",
+        )
+    result["summaries"] = re.findall(r"test result: [^\n]{0,170}", log.decode(errors="replace"))
+    if p.returncode != 0:
+        require(
+            b"test result: FAILED" in log or b"could not compile" in log,
+            "Linux test build failed; inspect private log",
+        )
+        result["passed"] = False
+        return result
+    require(
+        any(re.search(r"ok\. [1-9][0-9]* passed", line) for line in result["summaries"]),
+        "no passing unit tests",
+    )
+    image = f"gitfab-test/{ID}:r{ROUND}"
+    run(
+        "docker",
+        "build",
+        *PLATFORM_ARGS,
+        "--quiet",
+        "--tag",
+        image,
+        "--label",
+        "org.hagency.gitfab.project=" + DEMO,
+        "--label",
+        "org.hagency.gitfab.tag=" + TAG,
+        "--label",
+        "org.hagency.gitfab.commit=" + commit,
+        "--build-arg",
+        "GITFAB_RELEASE=" + TAG,
+        "--build-arg",
+        "GITFAB_COMMIT=" + commit,
+        tree,
+    )
+    result["tested_image"] = run("docker", "image", "inspect", "-f", "{{.Id}}", image).decode().strip()
+    result["image_platform"] = (
+        run("docker", "image", "inspect", "-f", "{{.Os}}/{{.Architecture}}", result["tested_image"])
+        .decode()
+        .strip()
+    )
+    require(not PLATFORM or result["image_platform"] == PLATFORM, "wrong architecture")
+    blackbox = json.loads(
+        run(
+            sys.executable,
+            REPO / "acceptance/lib/blackbox.py",
+            FIX / "cases.json",
+            result["tested_image"],
+            "--release",
+            TAG,
+            "--sha",
+            commit,
+            ok=(0, 1),
+        )
+    )
+    result["blackbox"] = blackbox
+    cases = blackbox["sections"]
+    result["passed"] = bool(cases) and all(not section["failed"] for section in cases.values())
+    if LIVE and DEMO == "DEMO-03" and result["passed"]:
+        # The frozen cases cover the CLI only. Execute the binary and its server
+        # independently, without granting generated Rust tests process capabilities.
+        probe = json.loads(
+            run(
+                sys.executable,
+                REPO / "scripts/mdcheck_probe.py",
+                result["tested_image"],
+                TAG,
+                commit,
+                ok=(0, 1),
+            )
+        )
+        require(
+            probe["image"] == result["tested_image"]
+            and probe["sha"] == commit
+            and probe["release"] == TAG
+            and len(probe["observations"]) == 17
+            and probe["ok"] is (not probe["failed"]),
+            "unbound mdcheck probe",
+        )
+        result["mdcheck_probe"] = probe
+        result["passed"] = probe["ok"]
+    return result
+
+
+def execute():
+    checkout()
+    previous = RUN["build"]
+    old = git("rev-parse", "HEAD").decode().strip()
+    base = previous["sha"] if previous else PROJECT["baseline"]
+    model_file = OUT / f"implementer-{ROUND}.json"
+    if old == base:
+        if LIVE:
+            prd = (FIX / f"PRD-{DEMO}-v1.md").read_bytes()
+            require(sha(prd) == PROJECT["prd_digest"], "incorrect local PRD")
+            if not (WORK / "PRD.md").exists():
+                write(WORK / "PRD.md", prd)
+            validate_tree()
+            previous_tests = None
+            if previous:
+                prior = (OUT / f"tests-{ROUND - 1}.json").read_bytes()
+                require(sha(prior) == previous["report_digest"], "previous results changed")
+                previous_tests = json.loads(prior)
+            result = adapter(
+                "implementer",
+                {
+                    "spec": RUN["spec"],
+                    "project": PROJECT,
+                    "round": ROUND,
+                    "previous_tests": previous_tests,
+                    "feedback": RUN["review"],
+                    "modules": RUN["modules"],
+                },
+                WORK,
+            )
+            require(result["status"] == "implemented", "implementer blocked")
+            write(model_file, result["agent"])
+            require(git("rev-parse", "HEAD").decode().strip() == old, "adapter may not commit")
+        else:
+            # This is a fixture replay, never reported as an LLM run.
+            for f in (REPO / "demos" / DEMO).iterdir():
+                if f.name.startswith(".git") or f.name == "target":
+                    continue
+                if f.is_dir():
+                    shutil.copytree(
+                        f,
+                        WORK / f.name,
+                        dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("target", ".git"),
+                    )
+                else:
+                    shutil.copyfile(f, WORK / f.name)
+            write(
+                WORK / "IMPLEMENTATION.md",
+                f"# {DEMO} · local fixture\n\nSpec {RUN['spec']['digest']} · round {ROUND}\n",
+            )
+        validate_tree()
+        git("add", "--all")
+        require(git("diff", "--cached", "--name-only"), "agent made no changes")
+        git("commit", "-m", f"Implement {DEMO} for {ID} round {ROUND}")
+    else:
+        require(
+            git("log", "-1", "--format=%s").decode().strip()
+            == f"Implement {DEMO} for {ID} round {ROUND}"
+            and git("rev-parse", "HEAD^").decode().strip() == base,
+            "unexpected candidate after restart",
+        )
+    commit = git("rev-parse", "HEAD").decode().strip()
+    patch = git("diff", "--no-ext-diff", PROJECT["baseline"], commit)
+    require(len(patch) <= 4_000_000, "diff exceeds review limit")
+    write(OUT / f"changes-{ROUND}.diff", patch)
+    name = f"tests-{ROUND}.json"
+    with tempfile.TemporaryDirectory(dir=HOME) as tree:
+        materialize(Path(tree), commit)
+        tests = docker_test(commit, Path(tree))
+    if LIVE:
+        tests["agent"] = json.loads(model_file.read_bytes())
+        # Retain only bounded compiler/test diagnostics to help a later rework.
+        if tests["exit_code"]:
+            diagnostics = LOG.read_text(errors="replace")[-5000:]
+            tests["diagnostics"] = "\n".join(
+                line
+                for line in diagnostics.splitlines()
+                if "https://" not in line and "http://" not in line
+            )
+    digest = write(OUT / name, tests)
+    checks = "none"
+    review = "none"
+    if LIVE:
+        require(
+            git("remote", "get-url", "--push", "origin").decode().strip() == UPSTREAM + ".git",
+            "push target changed",
+        )
+        git("push", "origin", f"{commit}:refs/heads/{BRANCH}")
+        write(OUT / "pr.md", f"Spec {RUN['spec']['digest']}\n\nTest report {link(name)}\n\n{digest}\n")
+        pr = forge(
+            "pull",
+            "--head",
+            BRANCH,
+            "--base",
+            PROJECT["branch"],
+            "--title",
+            f"{DEMO} · {ID}",
+            "--body-file",
+            OUT / "pr.md",
+        )
+        pr, checks, review = observe_pull(forge, pr, BRANCH, commit)
+        pr_url = pr["url"]
+        commit_url = UPSTREAM + "/commit/" + commit
+    else:
+        git("push", "origin", f"{commit}:refs/heads/{BRANCH}")
+        pr = {
+            "mode": "rehearsal",
+            "note": "Local branch comparison only. No external pull request.",
+            "base": PROJECT["baseline"],
+            "head": commit,
+            "diff": link(f"changes-{ROUND}.diff"),
+        }
+        pr_url = link(f"comparison-{ROUND}.json")
+        commit_url = link(f"changes-{ROUND}.diff")
+    write(OUT / f"comparison-{ROUND}.json", pr)
+    return dict(
+        sha=commit,
+        report_digest=digest,
+        tests_passed=tests["passed"],
+        branch=BRANCH,
+        pr=pr_url,
+        commit_url=commit_url,
+        report=link(name),
+        checks=checks,
+        platform_review=review,
+    )
+
+
+def validate_build():
+    b = RUN["build"]
+    commit = b["sha"]
+    require(git("rev-parse", "HEAD").decode().strip() == commit, "HEAD differs from tested commit")
+    report = (OUT / f"tests-{ROUND}.json").read_bytes()
+    require(sha(report) == b["report_digest"], "test report changed")
+    tests = json.loads(report)
+    require(
+        tests["sha"] == commit
+        and tests["spec_digest"] == RUN["spec"]["digest"]
+        and tests["cases_digest"] == PROJECT["tests_digest"],
+        "test provenance mismatch",
+    )
+    diff = git("diff", "--no-ext-diff", PROJECT["baseline"], commit)
+    require(diff == (OUT / f"changes-{ROUND}.diff").read_bytes(), "review patch changed")
+    return tests, diff
+
+
+def review():
+    tests, diff = validate_build()
+    b = RUN["build"]
+    binding = dict(spec_digest=RUN["spec"]["digest"], sha=b["sha"], report_digest=b["report_digest"])
+    checks = b["checks"]
+    platform_review = b["platform_review"]
+    if LIVE:
+        pull = json.loads((OUT / f"comparison-{ROUND}.json").read_text())
+        for wait in (0, 2, 4, 8, 12, 15):
+            time.sleep(wait)
+            remote = forge("checks", pull["number"], allow_failure=True)
+            current = forge("review", pull["number"], allow_failure=True)
+            require(remote["headSha"] == b["sha"] == current["headSha"], "upstream PR changed")
+            checks = remote["checks"]
+            platform_review = current["review"]
+            if checks != "pending":
+                break
+        binding.update(checks=checks, platform_review=platform_review)
+    if not tests["passed"] or checks == "failure" or platform_review == "changes_requested":
+        reason = "冻结测试或平台审查未通过，请核对测试报告并修改。"
+        if tests.get("mdcheck_probe", {}).get("failed"):
+            reason = "补充容器测试未通过，请核对 mdcheck_probe 中列出的具体用例。"
+        decision = dict(verdict="reject", reason=reason)
+    elif checks == "pending":
+        decision = dict(verdict="blocked", reason="等待平台检查完成。")
+    elif LIVE:
+        with tempfile.TemporaryDirectory(dir=HOME) as temp:
+            decision = adapter(
+                "reviewer",
+                {
+                    "spec": RUN["spec"],
+                    "diff": diff.decode(errors="replace"),
+                    "prd": (FIX / f"PRD-{DEMO}-v1.md").read_text(),
+                    "tests": tests,
+                    "binding": binding,
+                },
+                temp,
+            )
+            require(all(decision.get(k) == v for k, v in binding.items()), "reviewer binding mismatch")
+            decision = {k: decision[k] for k in ["verdict", "reason", "agent"]}
+    else:
+        require(diff and tests["exit_code"] == 0 and tests["blackbox"]["ok"], "fixture check incomplete")
+        decision = dict(
+            verdict="approve",
+            reason="隔离演练的规则审查已核对差异、锁定测试与黑盒报告。尚未使用独立模型。",
+        )
+    result = dict(**decision, **binding)
+    write(OUT / f"review-{ROUND}.json", result)
+    return result
+
+
+def release():
+    tests, _ = validate_build()
+    b = RUN["build"]
+    require(
+        tests["passed"]
+        and RUN["review"]["verdict"] == "approve"
+        and json.loads((OUT / f"review-{ROUND}.json").read_text()) == RUN["review"],
+        "review not valid",
+    )
+    commit = b["sha"]
+    notes = (
+        f"# {DEMO} · {TAG}\n\n## 我做了什么\n\n{RUN['input']['request']}\n\n"
+        f"实现与测试基于提交 {commit}。Spec 摘要 {RUN['spec']['digest']}。\n\n"
+        f"测试报告 {b['report_digest']}。审查结论 {RUN['review']['reason']}\n\n"
+        f"## 运行\n\n通过同目录 install.sh 构建和运行容器。验证 /health 与 /version。\n"
+    )
+    write(OUT / "release.md", notes)
+    archive = git("archive", "--format=tar.gz", "--prefix=source/", commit)
+    digest = write(OUT / "release.tar.gz", archive)
+    install = (
+        """#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+verify() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -
+    else shasum -a 256 -c -
+    fi
+}
+echo 'DIGEST  release.tar.gz' | verify
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+tar xzf release.tar.gz -C "$dir"
+docker build -t gf-local/DEMO:TAG --build-arg GITFAB_RELEASE=TAG --build-arg GITFAB_COMMIT=COMMIT "$dir/source"
+docker run --rm --pull=never -p "127.0.0.1:${PORT:-8080}:8080" gf-local/DEMO:TAG
+""".replace("DIGEST", digest[7:])
+        .replace("DEMO", DEMO.lower())
+        .replace("TAG", TAG)
+        .replace("COMMIT=COMMIT", "COMMIT=" + commit)
+    )
+    write(OUT / "install.sh", install)
+    (OUT / "install.sh").chmod(0o700)
+    if LIVE:
+        require(
+            tests.get("agent", {}).get("role") == "implementer"
+            and RUN["review"].get("agent", {}).get("role") == "reviewer",
+            "independent reviewers required",
+        )
+        pull = json.loads((OUT / f"comparison-{ROUND}.json").read_text())
+        latest = forge("checks", pull["number"], allow_failure=True)
+        current = forge("review", pull["number"], allow_failure=True)
+        require(
+            latest["headSha"] == commit == current["headSha"]
+            and latest["checks"] in ("none", "success")
+            and current["review"] != "changes_requested",
+            "upstream status changed",
+        )
+        ref = "refs/tags/" + TAG
+        require(
+            git("remote", "get-url", "origin").decode().strip() == UPSTREAM + ".git",
+            "wrong release target",
+        )
+        existing = git("ls-remote", "origin", ref).decode()
+        require(not existing or existing.split()[0] == commit, "existing tag points to another commit")
+        url = forge("release", "--tag", TAG, "--target", commit, "--notes-file", OUT / "release.md")[
+            "url"
+        ]
+        require(git("ls-remote", "origin", ref).decode().split()[0] == commit, "published tag mismatch")
+    else:
+        existing = git("tag", "--list", TAG).strip()
+        if not existing:
+            git("tag", TAG, commit)
+        require(git("rev-parse", TAG).decode().strip() == commit, "reused tag points to another commit")
+        git("push", "origin", "refs/tags/" + TAG)
+        url = link("release.tar.gz")
+    names = ["release.md", "release.tar.gz", "install.sh"]
+    for i in range(ROUND + 1):
+        names.extend(
+            [f"tests-{i}.json", f"review-{i}.json", f"changes-{i}.diff", f"comparison-{i}.json"]
+        )
+    return dict(
+        tag=TAG,
+        sha=commit,
+        url=url,
+        archive_digest=digest,
+        files={name: sha((OUT / name).read_bytes()) for name in names},
+    )
+
+
+def deploy(rollback):
+    receipts = HOME / "deployments" / DEMO
+    receipts.mkdir(exist_ok=True, parents=True)
+    file = receipts / "receipts.jsonl"
+    keys = HOME / "keys"
+    shared = [
+        "--project",
+        DEMO,
+        "--runner-id",
+        "linux-" + ENV["GITFAB_INSTANCE"],
+        "--key",
+        keys / "runner.key",
+        "--key-id",
+        "runner",
+        "--receipts",
+        file,
+        "--port",
+        PROJECT["port"],
+        "--health-path",
+        "/health",
+    ]
+
+    def good():
+        if not file.exists():
+            return []
+        run(BIN / "gitfab", "verify", "--keys", keys, file)
+        return [
+            row
+            for row in (json.loads(line) for line in file.read_text().splitlines())
+            if row.get("schema_version") == "gitfab.release.v1"
+            and row["project_id"] == DEMO
+            and row["healthcheck"]["result"] == "passed"
+        ]
+
+    history = good()
+    latest = history[-1] if history else {}
+    if rollback:
+        d = RUN["deployment"]
+        require(d and d["previous"] and latest, "no healthy target")
+        if latest["release_id"] == d["receipt_id"]:
+            require(len(history) >= 2 and history[-2]["tag"] == d["previous"], "rollback target changed")
+            run(BIN / "gitfab-runner", "rollback", *shared)
+        else:
+            require(
+                latest["rollback"].get("from_release_id") == d["receipt_id"], "newer deployment exists"
+            )
+    else:
+        tests, _ = validate_build()
+        release = RUN["release"]
+        require(
+            release["sha"] == tests["sha"]
+            and release["archive_digest"] == sha((OUT / "release.tar.gz").read_bytes()),
+            "release altered",
+        )
+        prior = next((r for r in history if r["task_id"] == ID and r["tag"] == TAG), None)
+        if prior:
+            require(latest == prior, "another release was deployed while recovering")
+        else:
+            with tempfile.TemporaryDirectory(dir=HOME) as folder:
+                materialize(Path(folder), release["sha"])
+                args = ["--registry", CFG["registry"]] if CFG.get("registry") else []
+                if "cargo" in tests:
+                    args.extend(["--test-report", OUT / f"tests-{ROUND}.json"])
+                run(
+                    BIN / "gitfab-runner",
+                    "deploy",
+                    *shared,
+                    "--task",
+                    ID,
+                    "--backend",
+                    BACKEND,
+                    "--repo",
+                    REPO_NAME,
+                    "--commit",
+                    release["sha"],
+                    "--tag",
+                    TAG,
+                    "--tested-image",
+                    tests["tested_image"],
+                    "--context",
+                    folder,
+                    "--sbom-dir",
+                    receipts / "sbom",
+                    *args,
+                )
+    current = good()
+    d = current[-1]
+    require(
+        d["healthcheck"]["git_sha"] == d["commit_sha"] and d["healthcheck"]["version"] == d["tag"],
+        "wrong version",
+    )
+    if rollback:
+        require(
+            d["rollback"]["result"] == "passed"
+            and d["rollback"]["from_release_id"] == RUN["deployment"]["receipt_id"],
+            "rollback mismatch",
+        )
+    else:
+        require(
+            d["image_digest"] == tests["tested_image"]
+            and d["commit_sha"] == RUN["release"]["sha"]
+            and d["tag"] == TAG
+            and d["task_id"] == ID,
+            "wrong receipt",
+        )
+    sbom = receipts / d["sbom_ref"]
+    require(
+        sbom.resolve().is_relative_to(receipts.resolve()) and sha(sbom.read_bytes()) == d["sbom_digest"],
+        "SBOM mismatch",
+    )
+    run(BIN / "gitfab", "verify-sbom", "--keys", keys, sbom)
+    prefix = "rollback-" if rollback else ""
+    write(OUT / (prefix + "receipt.json"), d)
+    for suffix in ("", ".sha256", ".sig"):
+        shutil.copyfile(Path(str(sbom) + suffix), OUT / (prefix + sbom.name + suffix))
+    return dict(
+        tag=d["tag"],
+        sha=d["commit_sha"],
+        image=d["image_digest"],
+        image_ref=d["image_ref"],
+        sbom_digest=d["sbom_digest"],
+        receipt_id=d["release_id"],
+        healthy=True,
+        previous=current[-2]["tag"] if len(current) > 1 else None,
+    )
+
+
+def main():
+    lease = (HOME / "job.lock").open("a")
+    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # A server restart must not start an operation while its predecessor still holds the lease.
+    # A closed WAL database may need a new -shm file before SQLite can read it.
+    # Open existing storage only, then forbid SQL writes in this connection.
+    with sqlite3.connect((HOME / "workshop.sqlite").as_uri() + "?mode=rw", uri=True) as db:
+        db.execute("PRAGMA query_only=ON")
+        current = db.execute("SELECT snapshot FROM runs WHERE id=?", (ID,)).fetchone()
+        require(current and json.loads(current[0]) == RUN, "stale job")
+    require(RUN["mode"] == CFG["mode"] and PROJECT in CFG["projects"], "configuration drift")
+    spec = RUN.get("spec")
+    require(isinstance(spec, dict), "missing task Spec")
+    require(spec.get("approved_by") == CFG["owner"] and spec.get("approval_event"), "unauthorized spec")
+    require(fixture_digest(FIX) == PROJECT["tests_digest"], "frozen cases changed")
+    if LIVE:
+        require(os.environ.get("GITFAB_LIVE_WRITE") == "authorized", "external publication disabled")
+    result = {
+        "executing": execute,
+        "reviewing": review,
+        "releasing": release,
+        "deploying": lambda: deploy(False),
+        "rolling_back": lambda: deploy(True),
+    }[RUN["stage"]]()
+    print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        OSError,
+        sqlite3.Error,
+        subprocess.SubprocessError,
+    ) as error:
+        with LOG.open("a") as log:
+            message = str(error)[:1000] if type(error) is ValueError else "operation interrupted"
+            log.write(
+                "\n"
+                + type(error).__name__
+                + " "
+                + scrub_output(message.encode()).decode(errors="replace")
+                + "\n"
+            )
+        print(f"job aborted: {LOG.name}", file=sys.stderr)
+        sys.exit(2)

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data: file:; font-src 'none'; base-uri 'none'; form-action 'none'">
+<title>GitFab｜交付演练记录</title>
+<style>/*REPORT_STYLE*/</style>
+</head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="#overview"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#4056da"/><path d="M6 24 12 8H26L24.5 12H15L14 15H24L22.5 19H12.5L10.5 24Z" fill="white"/></svg>GitFab</a>
+<nav aria-label="目录"><a href="#overview">演练结果</a><a href="#projects">项目证据</a><a href="#screens">界面预览</a><a href="#readiness">联调准备</a><a href="#verify">离线复验</a></nav>
+<button class="print" type="button" id="print"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11.5h1"/></svg>打印记录</button>
+</div></header>
+<main class="wrap">
+<section id="overview" class="hero">
+<div class="eyebrow"><span class="dot"></span>GitFab&nbsp; ／ &nbsp;软件工坊 <span class="divider"></span> <time id="date"></time></div>
+<div class="hero-title"><div><h1>五个项目的交付演练</h1><p>从 Hagency 原任务追溯测试、部署、回退与签名。</p></div>
+<a class="primary" id="workshop" target="_blank" rel="noopener noreferrer" href="http://127.0.0.1:17867/?view=acceptance">打开本机工坊 <span>↗</span></a></div>
+<div class="scope"><strong>内部演练 · 待正式验收</strong><p>使用测试身份、参考实现、规则审查和本地 Git。Linux amd64 容器运行在 Apple 芯片上。真实审批、独立模型、双平台发布与客户签收仍待验证。</p></div>
+<div class="metrics" id="metrics"></div>
+</section>
+<section id="projects"><div class="heading"><div><span class="eyebrow">01&nbsp; / &nbsp;PROJECTS</span><h2>项目证据</h2></div><p>选择项目，查看主版本与回退版本的关联。</p></div>
+<div class="split"><div class="project-list" id="project-list" aria-label="选择项目"></div><article id="case" aria-live="polite"></article></div>
+<div id="print-table"></div>
+<p class="recap" id="recap"></p>
+<div class="batch-note" id="batch-note" hidden></div>
+</section>
+<section id="screens"><div class="heading"><div><span class="eyebrow">02&nbsp; / &nbsp;WORKSHOP</span><h2>工坊实测界面</h2></div><p>来自本次 Chrome 测试，可点击图片放大。</p></div>
+<div class="screen-grid"><div class="screen-pick" id="screen-pick"></div><button type="button" id="enlarge" aria-label="放大当前截图"><img id="hero-img" alt=""><span>查看原图 ↗</span></button></div>
+</section>
+<section id="readiness"><div class="heading"><div><span class="eyebrow">03&nbsp; / &nbsp;READINESS</span><h2>正式联调还缺什么</h2></div><a class="anchor" href="observations/baselines.json">查看只读预检 ↗</a></div>
+<div class="ready-grid">
+<div class="card"><h3>GitCode 与 GitHub</h3><div id="heads"></div><p>以上为远端 main，只读核对 API、Git 和文件树。尚未验证推送、PR、状态及 Release 权限。DEMO-03 至 05 需要确定真实仓库。</p></div>
+<div class="card"><h3>执行节点与真实队伍</h3><ul><li>确认原生 x86_64 Linux 节点、Docker、Registry、系统时间和密钥保管人。</li><li>落实实现及审查模型，记录模型版本、结果和对应提交。</li><li>使用 Hagency 桌面端在专用房间完成人工审批和读回。</li></ul></div>
+<div class="card"><h3>基线与验收签字</h3><p>确认输入版本、五份 PRD 和测试用例。用一个真实后端完成 Beta，再补齐两个后端和五个项目。</p><p>示例清单含 60 项检查和 10 个批次字段，演练没有代填签收意见。</p><a class="anchor" href="observations/worksheet.json" download>下载工作表 JSON ↓</a></div>
+</div></section>
+<section id="verify"><div class="heading"><div><span class="eyebrow">04&nbsp; / &nbsp;OFFLINE CHECKS</span><h2>离线复验</h2></div><a class="anchor" href="seal/SHA256SUMS">文件摘要 ↗</a></div>
+<div class="verify">
+<div><h3>在解压目录中运行</h3><p>先从可信渠道核对压缩包摘要和公钥，再在原始解压目录运行脚本。只需要 Python 3.9+ 和对应的 macOS ARM64 或 Linux x86_64 环境。</p><pre><code>./verify.sh</code></pre><p>支持 <code>--keys</code> 指定额外取得的公钥目录。检查过程不需要网络、Docker 或模型服务。</p><div id="fingerprints"></div></div>
+<div class="links">
+<a href="source/README.md">项目说明<span>README ↗</span></a>
+<a href="source/docs/architecture.md">架构和接入边界<span>01 ↗</span></a>
+<a href="source/docs/operations.md">部署、权限及恢复<span>02 ↗</span></a>
+<a href="source/docs/acceptance.md">验收步骤与异常用例<span>03 ↗</span></a>
+<a href="source/docs/demos.md">五个项目操作指南<span>04 ↗</span></a>
+<a href="source/docs/prompts.md">AIGC 提示词指南<span>05 ↗</span></a>
+<a href="inventory/gitfab-platform-x86_64-unknown-linux-gnu.md">Linux 依赖清单<span>06 ↗</span></a>
+<a href="inventory/gitfab-platform-aarch64-apple-darwin.md">macOS 依赖清单<span>07 ↗</span></a>
+<a href="observations/journal.json">Git 追加记录与摘要<span>08 ↗</span></a>
+<a href="observations/board.json">看板回写与权限核对<span>09 ↗</span></a>
+<a href="observations/checks.json">代码测试清单<span>10 ↗</span></a>
+<a href="materials.md">验收材料与版本对照<span>11 ↗</span></a>
+<a href="materials.json">六组摘要与执行记录<span>12 ↗</span></a>
+</div>
+</div>
+</section>
+<footer><span>GitFab · 内部演练记录</span><code id="revision"></code><a href="#overview">回到顶部 ↑</a></footer>
+</main>
+<dialog id="zoom"><button type="button" id="close">关闭 ×</button><img id="zoom-image" alt=""></dialog>
+<script type="application/json" id="data">REPORT_DATA</script>
+<script>/*REPORT_SCRIPT*/</script>
+</body>
+</html>

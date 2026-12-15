@@ -1,0 +1,790 @@
+//! State transitions are pure. An operation has to target an exact run revision.
+use crate::{Config, Mode, Project, digest, is_digest, is_sha};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    AwaitingSpec,
+    NeedsRevision,
+    Queued,
+    Executing,
+    ReviewReady,
+    Reviewing,
+    ReleaseReady,
+    Releasing,
+    DeployReady,
+    Deploying,
+    Reporting,
+    Complete,
+    Manual,
+    Failed,
+    RollbackReady,
+    RollingBack,
+    RolledBack,
+}
+impl Stage {
+    #[must_use]
+    pub fn board(self) -> &'static str {
+        match self {
+            Self::AwaitingSpec | Self::Queued => "todo",
+            Self::ReviewReady | Self::Reviewing => "in_review",
+            Self::Manual | Self::Failed | Self::NeedsRevision => "blocked",
+            Self::Complete | Self::RolledBack => "done",
+            _ => "in_progress",
+        }
+    }
+    #[must_use]
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::AwaitingSpec => "等待确认",
+            Self::NeedsRevision => "等待修改",
+            Self::Queued => "待执行",
+            Self::Executing => "实现与测试",
+            Self::ReviewReady => "待审查",
+            Self::Reviewing => "独立审查",
+            Self::ReleaseReady => "待发布",
+            Self::Releasing => "构建发布",
+            Self::DeployReady => "待部署",
+            Self::Deploying => "部署探活",
+            Self::Reporting => "待回写",
+            Self::Complete => "已交付",
+            Self::Manual => "人工介入",
+            Self::Failed => "已失败",
+            Self::RollbackReady => "待回退",
+            Self::RollingBack => "回退验证",
+            Self::RolledBack => "已回退",
+        }
+    }
+    #[must_use]
+    pub fn job(self) -> Option<Job> {
+        match self {
+            Self::Queued => Some(Job::Execute),
+            Self::ReviewReady => Some(Job::Review),
+            Self::ReleaseReady => Some(Job::Release),
+            Self::DeployReady => Some(Job::Deploy),
+            Self::RollbackReady => Some(Job::Rollback),
+            _ => None,
+        }
+    }
+    #[must_use]
+    pub fn active(self) -> Option<Job> {
+        match self {
+            Self::Executing => Some(Job::Execute),
+            Self::Reviewing => Some(Job::Review),
+            Self::Releasing => Some(Job::Release),
+            Self::Deploying => Some(Job::Deploy),
+            Self::RollingBack => Some(Job::Rollback),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Job {
+    Execute,
+    Review,
+    Release,
+    Deploy,
+    Rollback,
+}
+impl Job {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Execute => "execute",
+            Self::Review => "review",
+            Self::Release => "release",
+            Self::Deploy => "deploy",
+            Self::Rollback => "rollback",
+        }
+    }
+    #[must_use]
+    pub fn ready(self) -> Stage {
+        match self {
+            Self::Execute => Stage::Queued,
+            Self::Review => Stage::ReviewReady,
+            Self::Release => Stage::ReleaseReady,
+            Self::Deploy => Stage::DeployReady,
+            Self::Rollback => Stage::RollbackReady,
+        }
+    }
+    fn active(self) -> Stage {
+        match self {
+            Self::Execute => Stage::Executing,
+            Self::Review => Stage::Reviewing,
+            Self::Release => Stage::Releasing,
+            Self::Deploy => Stage::Deploying,
+            Self::Rollback => Stage::RollingBack,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Intake {
+    pub room: String,
+    pub root: String,
+    pub sender: String,
+    pub project: String,
+    pub request: String,
+    pub matrix: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Spec {
+    pub revision: u32,
+    pub body: String,
+    pub digest: String,
+    pub expires_ms: i64,
+    pub approved_by: Option<String>,
+    pub approval_event: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Build {
+    pub sha: String,
+    pub report_digest: String,
+    pub tests_passed: bool,
+    pub pr: String,
+    pub checks: String,
+    pub platform_review: String,
+    pub branch: String,
+    pub commit_url: String,
+    pub report: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Approve,
+    Reject,
+    Blocked,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCall {
+    pub role: String,
+    pub model: String,
+    pub requested_model: String,
+    pub prompt_digest: String,
+    pub response_digest: String,
+}
+impl ModelCall {
+    /// Validate the role, model identifiers and request and reply digests.
+    ///
+    /// # Errors
+    /// Returns an error on missing, unsafe or mismatched attribution.
+    pub fn validate(&self, role: &str) -> Result<()> {
+        ensure!(
+            self.role == role
+                && is_digest(&self.prompt_digest)
+                && is_digest(&self.response_digest)
+                && [&self.model, &self.requested_model]
+                    .iter()
+                    .all(|v| !v.is_empty()
+                        && v.len() <= 150
+                        && v.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._/@:-".contains(&b))),
+            "invalid model attribution"
+        );
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Review {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<ModelCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_review: Option<String>,
+    pub verdict: Decision,
+    pub reason: String,
+    pub sha: String,
+    pub report_digest: String,
+    pub spec_digest: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Release {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub files: std::collections::BTreeMap<String, String>,
+    pub tag: String,
+    pub sha: String,
+    pub url: String,
+    pub archive_digest: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Deployment {
+    pub tag: String,
+    pub sha: String,
+    pub image: String,
+    pub image_ref: String,
+    pub sbom_digest: String,
+    pub receipt_id: String,
+    pub healthy: bool,
+    pub previous: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Run {
+    pub id: String,
+    pub mode: Mode,
+    pub input: Intake,
+    pub project: Project,
+    pub version: u32,
+    pub stage: Stage,
+    pub spec: Spec,
+    pub modules: Vec<String>,
+    pub round: u8,
+    pub build: Option<Build>,
+    pub review: Option<Review>,
+    pub release: Option<Release>,
+    pub deployment: Option<Deployment>,
+    pub rollback: Option<Deployment>,
+    pub retry: Option<Job>,
+    pub reason: Option<String>,
+    pub started_ms: i64,
+    pub updated_ms: i64,
+    pub tokens: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Human {
+    Decide {
+        approve: bool,
+        spec_digest: String,
+        revision: u32,
+    },
+    Revise {
+        body: String,
+    },
+    Recover {
+        note: String,
+    },
+    Fail {
+        note: String,
+    },
+    Rollback,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Human(Human),
+    Start(Job),
+    Built(Build),
+    Reviewed(Review),
+    Released(Release),
+    Deployed(Deployment),
+    Reverted(Deployment),
+    Interrupted { reason: String },
+    Reported,
+}
+pub struct Change {
+    pub phase: &'static str,
+    pub status: &'static str,
+    pub action: &'static str,
+    pub delta: i64,
+}
+impl Change {
+    #[must_use]
+    pub fn created() -> Self {
+        Self::new("intake", "succeeded", "task_created", 1)
+    }
+    fn new(phase: &'static str, status: &'static str, action: &'static str, delta: i64) -> Self {
+        Self {
+            phase,
+            status,
+            action,
+            delta,
+        }
+    }
+}
+fn draft(project: &Project, input: &Intake) -> String {
+    let checks = match project.id.as_str() {
+        "DEMO-01" => {
+            "GET /health 返回 200。/version 返回当前版本和提交。缺失或非法配置时退出且不泄露密钥。"
+        }
+        "DEMO-02" => "创建、查询、完成和删除任务。拒绝空标题和超长标题，缺失记录按约定返回错误。",
+        "DEMO-03" => {
+            "覆盖四类 Markdown 缺陷，给出行号、规则、严重级别与说明。相同输入重复运行结果一致。"
+        }
+        "DEMO-04" => {
+            "冻结数据按唯一 ID 去重，按 feature、fix、docs、other 分组。重复生成正文与摘要一致。"
+        }
+        _ => "验证事件摘要与签名。相同记录只计一次，冲突或浮点数报错，按四个维度复算并生成报告。",
+    };
+    format!(
+        "{} · {}\n\n需求\n{}\n\n验收标准\n{}\n\n交付约束\n基于 {} 的 {} 分支，独立工作区执行。运行锁定测试与冻结黑盒用例，独立审查通过后发布、生成 SBOM 并部署验证。\nPRD {}\n用例 {}",
+        project.id,
+        project.title,
+        input.request,
+        checks,
+        project.repo,
+        project.branch,
+        project.prd_digest,
+        project.tests_digest
+    )
+}
+fn make_spec(id: &str, p: &Project, revision: u32, body: String, now: i64) -> Result<Spec> {
+    validate_text(&body, 6000)?;
+    Ok(Spec {
+        digest: digest(&(id, p, revision, &body))?,
+        body,
+        revision,
+        expires_ms: now + 86_400_000,
+        approved_by: None,
+        approval_event: None,
+    })
+}
+/// Validate a bounded piece of operator or agent text.
+///
+/// # Errors
+/// Rejects empty strings, embedded NULs, excessive size and known credential markers.
+pub fn validate_text(s: &str, max: usize) -> Result<()> {
+    ensure!(
+        !s.trim().is_empty() && s.len() <= max && !s.contains('\0'),
+        "empty or oversized input"
+    );
+    ensure!(
+        ![
+            "-----BEGIN PRIVATE KEY",
+            "-----BEGIN OPENSSH",
+            "Bearer ",
+            "github_pat_",
+            "ghp_"
+        ]
+        .iter()
+        .any(|x| s.contains(x)),
+        "do not submit credentials"
+    );
+    Ok(())
+}
+impl Run {
+    /// Derive a stable ID for an intake message.
+    ///
+    /// # Errors
+    /// The input must be canonically serializable.
+    pub fn id_for(input: &Intake) -> Result<String> {
+        let key = digest(&(input.matrix, &input.room, &input.root))?;
+        Ok(format!("gf-{}", &key[7..27]))
+    }
+    /// Freeze the request and project configuration into a first Spec.
+    ///
+    /// # Errors
+    /// Rejects a wrong requester, unsupported project or invalid input.
+    pub fn new(config: &Config, input: Intake, now: i64) -> Result<Self> {
+        ensure!(input.sender == config.owner, "not authorized");
+        if input.matrix {
+            ensure!(
+                config
+                    .hagency
+                    .as_ref()
+                    .is_some_and(|h| h.room == input.room)
+                    && input.root.starts_with('$'),
+                "room mismatch"
+            );
+        } else {
+            ensure!(
+                config.mode == Mode::Rehearsal && input.room == "workbench",
+                "live requests require Hagency"
+            );
+        }
+        validate_text(&input.request, 3000)?;
+        validate_text(&input.root, 255)?;
+        let project = config.project(&input.project)?.clone();
+        let id = Self::id_for(&input)?;
+        let spec = make_spec(&id, &project, 1, draft(&project, &input), now)?;
+        Ok(Self {
+            id,
+            mode: config.mode,
+            input,
+            project,
+            version: 1,
+            stage: Stage::AwaitingSpec,
+            spec,
+            modules: vec![],
+            round: 0,
+            build: None,
+            review: None,
+            release: None,
+            deployment: None,
+            rollback: None,
+            retry: None,
+            reason: None,
+            started_ms: now,
+            updated_ms: now,
+            tokens: 1,
+        })
+    }
+    #[must_use]
+    pub fn request_id(&self) -> String {
+        format!("{}-spec-{}", self.id, self.spec.revision)
+    }
+    /// Check that the candidate is still eligible for release.
+    ///
+    /// # Errors
+    /// Rejects a missing, failed or stale build, review, or approval.
+    pub fn confirm_build(&self) -> Result<()> {
+        let build = self.build.as_ref().context("missing build")?;
+        let review = self.review.as_ref().context("missing review")?;
+        ensure!(
+            build.tests_passed
+                && review.verdict == Decision::Approve
+                && build.sha == review.sha
+                && build.report_digest == review.report_digest
+                && review.spec_digest == self.spec.digest,
+            "unapproved build"
+        );
+        if self.mode == Mode::Live {
+            review
+                .agent
+                .as_ref()
+                .context("missing reviewer attribution")?
+                .validate("reviewer")?;
+        }
+        ensure!(
+            !matches!(build.checks.as_str(), "pending" | "failure")
+                && build.platform_review != "changes_requested",
+            "platform not ready"
+        );
+        Ok(())
+    }
+    fn on_human(&mut self, command: &Human, actor: &str, source: &str, now: i64) -> Result<Change> {
+        use Change as C;
+        use Stage as S;
+        ensure!(
+            actor == self.input.sender,
+            "only designated Human may decide"
+        );
+        Ok(match command {
+            Human::Decide {
+                approve,
+                spec_digest,
+                revision,
+            } => {
+                ensure!(
+                    self.stage == S::AwaitingSpec && self.spec.approved_by.is_none(),
+                    "not awaiting approval"
+                );
+                ensure!(
+                    *spec_digest == self.spec.digest
+                        && *revision == self.spec.revision
+                        && now < self.spec.expires_ms,
+                    "stale or expired approval"
+                );
+                if *approve {
+                    self.spec.approved_by = Some(actor.into());
+                    self.spec.approval_event = Some(source.to_owned());
+                    self.modules = vec![
+                        format!("{} • 实现", self.project.title),
+                        "冻结测试".into(),
+                        "独立审查".into(),
+                        "发布与部署".into(),
+                    ];
+                    self.stage = S::Queued;
+                    C::new("plan", "succeeded", "spec_approved", 1)
+                } else {
+                    self.stage = S::NeedsRevision;
+                    C::new("spec", "blocked", "spec_denied", 0)
+                }
+            }
+            Human::Revise { body } => {
+                ensure!(
+                    matches!(self.stage, S::AwaitingSpec | S::NeedsRevision),
+                    "execution already authorized"
+                );
+                self.spec = make_spec(
+                    &self.id,
+                    &self.project,
+                    self.spec.revision + 1,
+                    body.trim().to_owned(),
+                    now,
+                )?;
+                self.stage = S::AwaitingSpec;
+                C::new("spec", "queued", "spec_revised", 1)
+            }
+            Human::Recover { note } => {
+                validate_text(note, 600)?;
+                ensure!(self.stage == S::Manual, "cannot recover this stage");
+                let job = self
+                    .retry
+                    .context("retry limit reached; start a new task")?;
+                self.stage = job.ready();
+                self.retry = None;
+                self.reason = Some(note.clone());
+                C::new(
+                    if job == Job::Rollback {
+                        "deploy"
+                    } else {
+                        job.name()
+                    },
+                    "queued",
+                    "manual_resume",
+                    0,
+                )
+            }
+            Human::Fail { note } => {
+                validate_text(note, 600)?;
+                ensure!(
+                    matches!(self.stage, S::Manual | S::AwaitingSpec | S::NeedsRevision),
+                    "task cannot be closed"
+                );
+                self.stage = S::Failed;
+                self.retry = None;
+                self.reason = Some(note.clone());
+                C::new("plan", "failed", "closed", 0)
+            }
+            Human::Rollback => {
+                ensure!(
+                    self.stage == S::Complete
+                        && self
+                            .deployment
+                            .as_ref()
+                            .is_some_and(|d| d.previous.is_some()),
+                    "no previous healthy release"
+                );
+                self.stage = S::RollbackReady;
+                C::new("deploy", "queued", "rollback_requested", 0)
+            }
+        })
+    }
+
+    fn on_built(&mut self, b: &Build) -> Result<Change> {
+        use Change as C;
+        use Stage as S;
+        ensure!(
+            self.stage == S::Executing
+                && is_sha(&b.sha)
+                && b.sha != self.project.baseline
+                && is_digest(&b.report_digest),
+            "bad execution result"
+        );
+        ensure!(
+            !b.pr.is_empty() && !b.commit_url.is_empty() && !b.report.is_empty(),
+            "missing work links"
+        );
+        ensure!(
+            matches!(
+                b.checks.as_str(),
+                "success" | "failure" | "none" | "pending"
+            ) && matches!(
+                b.platform_review.as_str(),
+                "none" | "pending" | "approved" | "changes_requested"
+            ),
+            "unknown platform status"
+        );
+        self.build = Some(b.clone());
+        self.review = None;
+        self.stage = S::ReviewReady;
+        Ok(C::new(
+            "execute",
+            if b.tests_passed {
+                "succeeded"
+            } else {
+                "failed"
+            },
+            "execution_result",
+            5,
+        ))
+    }
+
+    fn on_reviewed(&mut self, review: &Review) -> Result<Change> {
+        use Change as C;
+        use Stage as S;
+        ensure!(self.stage == S::Reviewing, "not in review");
+        let build = self.build.as_ref().context("no build")?;
+        ensure!(
+            build.sha == review.sha
+                && build.report_digest == review.report_digest
+                && review.spec_digest == self.spec.digest,
+            "review is for a different version"
+        );
+        validate_text(&review.reason, 1400)?;
+        if let Some(agent) = &review.agent {
+            ensure!(
+                self.mode == Mode::Live,
+                "rehearsal mode cannot claim a model"
+            );
+            agent.validate("reviewer")?;
+        }
+        match (&review.checks, &review.platform_review) {
+            (Some(checks), Some(platform)) if self.mode == Mode::Live => {
+                ensure!(
+                    matches!(checks.as_str(), "success" | "failure" | "none" | "pending")
+                        && matches!(
+                            platform.as_str(),
+                            "none" | "pending" | "approved" | "changes_requested"
+                        ),
+                    "unknown status"
+                );
+                let revised = self.build.as_mut().context("no report")?;
+                revised.checks.clone_from(checks);
+                revised.platform_review.clone_from(platform);
+            }
+            (None, None) if self.mode == Mode::Rehearsal => {}
+            _ => bail!("expected current platform observations"),
+        }
+        self.review = Some(review.clone());
+        let status = match review.verdict {
+            Decision::Approve => {
+                self.confirm_build()?;
+                self.stage = S::ReleaseReady;
+                "succeeded"
+            }
+            Decision::Reject if self.round < 2 => {
+                self.round += 1;
+                self.stage = S::Queued;
+                "failed"
+            }
+            Decision::Reject => {
+                self.stage = S::Manual;
+                self.retry = None;
+                self.reason = Some("已返工两次，禁止继续自动执行".to_owned());
+                "manual_intervention"
+            }
+            Decision::Blocked => {
+                self.stage = S::Manual;
+                self.retry = Some(Job::Review);
+                self.reason = Some(review.reason.clone());
+                "blocked"
+            }
+        };
+        Ok(C::new("review", status, "reviewer_verdict", 2))
+    }
+
+    fn on_released(&mut self, release: &Release) -> Result<Change> {
+        use Change as C;
+        use Stage as S;
+        ensure!(self.stage == S::Releasing, "not publishing");
+        self.confirm_build()?;
+        ensure!(
+            self.build.as_ref().is_some_and(|b| b.sha == release.sha)
+                && is_digest(&release.archive_digest)
+                && !release.url.is_empty()
+                && release.tag.starts_with('v'),
+            "release mismatch"
+        );
+        ensure!(
+            release.files.values().all(|hash| is_digest(hash)),
+            "invalid artifact digest"
+        );
+        if self.mode == Mode::Live {
+            ensure!(
+                ["release.tar.gz", "install.sh", "release.md"]
+                    .iter()
+                    .all(|f| release.files.contains_key(*f)),
+                "incomplete release"
+            );
+        }
+        self.release = Some(release.clone());
+        self.stage = S::DeployReady;
+        Ok(C::new("release", "succeeded", "release_issued", 1))
+    }
+
+    fn on_deployed(&mut self, d: &Deployment) -> Result<Change> {
+        use Change as C;
+        use Stage as S;
+        ensure!(
+            self.stage == S::Deploying
+                && d.healthy
+                && is_digest(&d.image)
+                && is_digest(&d.sbom_digest),
+            "bad receipt"
+        );
+        ensure!(
+            self.release
+                .as_ref()
+                .is_some_and(|r| r.sha == d.sha && r.tag == d.tag),
+            "deployment mismatch"
+        );
+        self.deployment = Some(d.clone());
+        self.stage = S::Reporting;
+        Ok(C::new("deploy", "succeeded", "deployed", 1))
+    }
+
+    fn on_reverted(&mut self, d: &Deployment) -> Result<Change> {
+        use Change as C;
+        use Stage as S;
+        ensure!(
+            is_sha(&d.sha)
+                && is_digest(&d.image)
+                && is_digest(&d.sbom_digest)
+                && !d.receipt_id.is_empty(),
+            "bad rollback receipt"
+        );
+        ensure!(
+            self.stage == S::RollingBack
+                && d.healthy
+                && self.deployment.as_ref().and_then(|v| v.previous.as_deref()) == Some(&d.tag),
+            "wrong rollback version"
+        );
+        self.rollback = Some(d.clone());
+        self.stage = S::RolledBack;
+        Ok(C::new("deploy", "succeeded", "rollback_verified", 1))
+    }
+
+    /// Apply one authorized transition and return the matching journal change.
+    ///
+    /// # Errors
+    /// Rejects stale or disallowed operations, inconsistent evidence and invalid human decisions.
+    pub fn advance(
+        &mut self,
+        action: &Action,
+        actor: &str,
+        source: &str,
+        now: i64,
+    ) -> Result<Change> {
+        use Change as C;
+        use Stage as S;
+        let mut next = self.clone();
+        let c = match action {
+            Action::Human(command) => next.on_human(command, actor, source, now)?,
+            Action::Start(job) => {
+                ensure!(
+                    self.stage.job() == Some(*job)
+                        && self.spec.approved_by.as_deref() == Some(&self.input.sender),
+                    "not ready for job"
+                );
+                if matches!(job, Job::Release | Job::Deploy) {
+                    self.confirm_build()?;
+                }
+                next.stage = job.active();
+                next.retry = None;
+                next.reason = None;
+                C::new(
+                    if *job == Job::Rollback {
+                        "deploy"
+                    } else {
+                        job.name()
+                    },
+                    "running",
+                    job.name(),
+                    0,
+                )
+            }
+            Action::Built(b) => next.on_built(b)?,
+            Action::Reviewed(review) => next.on_reviewed(review)?,
+            Action::Released(release) => next.on_released(release)?,
+            Action::Deployed(d) => next.on_deployed(d)?,
+            Action::Reported => {
+                ensure!(self.stage == S::Reporting, "no pending report");
+                next.stage = S::Complete;
+                C::new("deploy", "succeeded", "readback_verified", 0)
+            }
+            Action::Reverted(d) => next.on_reverted(d)?,
+            Action::Interrupted { reason } => {
+                let Some(job) = self.stage.active() else {
+                    bail!("no active job")
+                };
+                next.stage = S::Manual;
+                next.retry = Some(job);
+                next.reason = Some(reason.chars().take(500).collect());
+                C::new("plan", "blocked", "interrupted", 0)
+            }
+        };
+        next.tokens += c.delta;
+        next.updated_ms = now;
+        next.version += 1;
+        *self = next;
+        Ok(c)
+    }
+}

@@ -1,0 +1,153 @@
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use gitfab_platform::{bridge::Bridge, store::Store};
+use serde_json::json;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(about = "GitFab • independent delivery workshop")]
+struct Args {
+    #[arg(long, env = "GITFAB_HOME", default_value = "var/lab")]
+    home: PathBuf,
+    #[command(subcommand)]
+    command: Cmd,
+}
+#[derive(Subcommand)]
+enum Cmd {
+    /// Check identity and live board permission; never publishes anything.
+    Preflight,
+    /// Check Matrix events, task comments and the signed index as an independent Space member.
+    Anchors {
+        run: String,
+    },
+    /// Export a completed, verified run to a signed, private tar.gz archive.
+    Export {
+        run: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Offline verification. Supply public keys from a trusted channel.
+    Check {
+        archive: PathBuf,
+        #[arg(long)]
+        keys: PathBuf,
+        /// Cross-check the signed evidence index read back from Hagency.
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Cross-check the second member's signed Matrix observations.
+        #[arg(long, requires = "index")]
+        anchors: Option<PathBuf>,
+    },
+    /// Run one inbound + outbound sync cycle. First call records a starting cursor.
+    Sync,
+    /// List runs or read one run with its evidence index.
+    Status {
+        run: Option<String>,
+    },
+    /// Verify a signed history and recompute the ledger.
+    Verify {
+        run: String,
+    },
+    /// Search committed Git JSONL, checking it against SQLite first.
+    Search {
+        run: String,
+        #[arg(long)]
+        module: Option<String>,
+        #[arg(long)]
+        spec: Option<String>,
+        #[arg(long)]
+        contributor: Option<String>,
+    },
+    Step,
+    Serve,
+}
+fn main() -> Result<()> {
+    let args = Args::parse();
+    if let Cmd::Check {
+        archive,
+        keys,
+        index,
+        anchors,
+    } = &args.command
+    {
+        let report = if let Some(file) = index {
+            let report = gitfab_platform::handoff::verify_files(file, keys, archive)?;
+            if let Some(record) = anchors {
+                gitfab_platform::handoff::verify_anchors(record, file, keys)?;
+            }
+            report
+        } else {
+            gitfab_platform::bundle::check_file(archive, keys)?
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    let store = Store::open(&args.home)?;
+    let write = matches!(args.command, Cmd::Step | Cmd::Sync | Cmd::Serve);
+    if write && store.config.mode == gitfab_platform::Mode::Live {
+        anyhow::ensure!(
+            std::env::var("GITFAB_LIVE_WRITE").as_deref() == Ok("authorized"),
+            "live task and publication operations disabled"
+        );
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(store.home.join("service.lock"))?;
+    if write {
+        fs2::FileExt::try_lock_exclusive(&lock)
+            .context("another service is running in this directory")?;
+    }
+    let response = match args.command {
+        Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
+        Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
+        Cmd::Check { .. } => unreachable!(),
+        Cmd::Preflight => {
+            let board = if store.config.hagency.is_some() {
+                Bridge::new(store.clone())?.check()?
+            } else {
+                json!(null)
+            };
+            json!({"mode":store.config.mode,"projects":store.config.projects,"hagency":board})
+        }
+        Cmd::Sync => {
+            let mut bridge = Bridge::new(store.clone())?;
+            bridge.check()?;
+            let inbound = bridge.poll(100)?;
+            store.remember_new()?;
+            let outbound = bridge.flush()?;
+            for r in store.runs()? {
+                store.sync_git(&r.id)?;
+            }
+            json!({"inbound":inbound,"outbound":outbound})
+        }
+        Cmd::Status { run } => {
+            if let Some(id) = run {
+                json!(store.snapshot(&id)?)
+            } else {
+                json!(store.runs()?)
+            }
+        }
+        Cmd::Verify { run } => store.verify(&run)?.0,
+        Cmd::Search {
+            run,
+            module,
+            spec,
+            contributor,
+        } => json!(store.search(
+            &run,
+            module.as_deref(),
+            spec.as_deref(),
+            contributor.as_deref()
+        )?),
+        Cmd::Step => {
+            gitfab_platform::worker::reconcile(&store)?;
+            json!(gitfab_platform::worker::work_one(&store)?)
+        }
+        Cmd::Serve => return gitfab_platform::web::serve(store),
+    };
+    println!("{}", serde_json::to_string_pretty(&response)?);
+    Ok(())
+}

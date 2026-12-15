@@ -1,0 +1,700 @@
+//! Build and independently verify a flat, signed archive.
+//! The verifier never extracts files and never accepts a key from its untrusted input.
+use crate::{
+    Mode, digest,
+    domain::{Action, Decision, Deployment, Run, Stage},
+    is_digest, is_sha,
+    store::Store,
+};
+use anyhow::{Context, Result, bail, ensure};
+use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
+use gitfab_events::{canonical, identity, ledger::Ledger, schema, sign::Keyring};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
+
+const LIMIT: usize = 64 * 1024 * 1024;
+const FORMAT: &str = "gitfab.evidence.v1";
+type Files = BTreeMap<String, Vec<u8>>;
+
+fn check_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.starts_with('.')
+            && !name.is_empty()
+            && name.len() < 155
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)),
+        "unsupported filename"
+    );
+    Ok(())
+}
+pub(crate) fn bytes(path: &Path) -> Result<Vec<u8>> {
+    let m = path.symlink_metadata()?;
+    ensure!(
+        m.is_file() && m.len() <= LIMIT as u64,
+        "not a regular evidence file"
+    );
+    Ok(fs::read(path)?)
+}
+fn get<'a>(files: &'a Files, name: &str) -> Result<&'a [u8]> {
+    files
+        .get(name)
+        .map(Vec::as_slice)
+        .with_context(|| format!("missing {name}"))
+}
+fn read(files: &Files, name: &str) -> Result<Value> {
+    Ok(serde_json::from_slice(get(files, name)?)?)
+}
+fn put(files: &mut Files, name: &str, json: &Value) -> Result<()> {
+    files.insert(
+        name.into(),
+        (canonical::canonical(json)? + "\n").into_bytes(),
+    );
+    Ok(())
+}
+fn manifest_files(files: &Files) -> Value {
+    Value::Array(
+        files
+            .iter()
+            .filter(|(n, _)| n.as_str() != "manifest.json")
+            .map(
+                |(name, raw)| json!({"path":name,"size":raw.len(),"sha256":canonical::sha256(raw)}),
+            )
+            .collect(),
+    )
+}
+fn keyring(keys: &Path, who: &str) -> Result<Keyring> {
+    let mut ring = Keyring::default();
+    ring.insert(
+        who,
+        std::str::from_utf8(&bytes(&keys.join(format!("{who}.pub")))?)?.trim(),
+    )?;
+    Ok(ring)
+}
+
+fn verify_transition(
+    before: Option<Run>,
+    state: &Value,
+    now: &Run,
+    t: &Value,
+    m: &Value,
+) -> Result<()> {
+    let actor = t["actor_id"].as_str().context("actor")?;
+    let n = now.version;
+    if let Some(mut before) = before {
+        let action: Action = serde_json::from_value(state["operation"].clone())?;
+        let change = before.advance(
+            &action,
+            actor,
+            t["request_id"].as_str().context("request")?,
+            now.updated_ms,
+        )?;
+        ensure!(
+            json!(before) == state["state"]
+                && change.delta == m["token_delta"]
+                && change.action == m["action"]
+                && change.phase == t["phase"]
+                && change.status == t["status"],
+            "invalid transition at revision {n}"
+        );
+    } else {
+        ensure!(
+            now.stage == Stage::AwaitingSpec
+                && now.spec.approved_by.is_none()
+                && now.spec.revision == 1
+                && now.tokens == 1
+                && now.input.sender == actor
+                && now.id == Run::id_for(&now.input)?
+                && state["operation"] == json!(now.input)
+                && m["action"] == "task_created"
+                && m["token_delta"] == 1,
+            "invalid start"
+        );
+    }
+    Ok(())
+}
+
+fn check_ledger(files: &Files, run: &Run, events: &str) -> Result<Value> {
+    let mut ledger = Ledger::default();
+    ensure!(
+        ledger.read(events, 1).is_empty() && ledger.duplicates == 0,
+        "invalid event lines"
+    );
+    let summary = ledger
+        .summary()
+        .map_err(|_| anyhow::anyhow!("invalid ledger"))?;
+    ensure!(
+        summary == read(files, "ledger.json")? && summary["token_total"] == run.tokens,
+        "ledger does not reconcile"
+    );
+    Ok(summary)
+}
+
+fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
+    let events = std::str::from_utf8(get(files, "events.jsonl")?)?;
+    let context = std::str::from_utf8(get(files, "context.jsonl")?)?;
+    let summary = check_ledger(files, run, events)?;
+    let rows: Vec<Value> = events
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let mut iter = rows.iter();
+    let mut previous = run.project.prd_digest.clone();
+    let mut seen = BTreeSet::new();
+    let mut last: Option<Run> = None;
+    let mut n = 0u32;
+    for line in context.lines() {
+        n += 1;
+        let state: Value = serde_json::from_str(line)?;
+        let now: Run = serde_json::from_value(state["state"].clone())?;
+        ensure!(
+            now.id == run.id
+                && now.version == n
+                && now.mode == run.mode
+                && now.input == run.input
+                && now.project == run.project,
+            "context changed at revision {n}"
+        );
+        ensure!(
+            now.spec.digest == digest(&(&now.id, &now.project, now.spec.revision, &now.spec.body))?,
+            "Spec digest mismatch"
+        );
+        let output = digest(&state)?;
+        let t = iter.next().context("missing task event")?;
+        let m = iter.next().context("missing memory event")?;
+        ensure!(
+            t["schema_version"] == schema::TASK && m["schema_version"] == schema::MEMORY,
+            "invalid history order"
+        );
+        let id = format!("{}-{n}", run.id);
+        ensure!(
+            t["event_id"] == id
+                && m["event_id"] == format!("{id}-memory")
+                && t["actor_id"] == m["contributor"]
+                && t["project_id"] == run.project.id
+                && m["project"] == run.project.id
+                && t["spec_ref"] == now.spec.digest
+                && t["matrix_thread_event_id"] == run.input.root
+                && m["spec"] == now.spec.digest
+                && t["phase"] == m["module"]
+                && t["timestamp"] == m["timestamp"],
+            "wrong task binding at {n}"
+        );
+        for e in [t, m] {
+            ring.verify(e)?;
+            ensure!(
+                e["task_id"] == run.id
+                    && e["input_digest"] == previous
+                    && e["output_digest"] == output,
+                "chain failed at revision {n}"
+            );
+        }
+        let actor = t["actor_id"].as_str().context("actor")?;
+        let mut batch = vec![t, m];
+        if let Some(event) = schema::key_event_type(t) {
+            let identity = iter.next().context("missing identity record")?;
+            let role = if actor == run.input.sender {
+                "human"
+            } else if actor.starts_with("agent/") {
+                "agent"
+            } else {
+                "system"
+            };
+            let expected = identity::for_event(
+                t,
+                &format!("{id}-identity"),
+                t["timestamp"].as_str().context("date")?,
+                role,
+            );
+            ensure!(
+                expected.as_ref() == Some(identity),
+                "identity binding mismatch"
+            );
+            seen.insert(event);
+            batch.push(identity);
+        }
+        previous = digest(&batch)?;
+        verify_transition(last.take(), &state, &now, t, m)?;
+        last = Some(now);
+    }
+    ensure!(
+        iter.next().is_none() && n == run.version && json!(last) == json!(run),
+        "unexpected end of history"
+    );
+    ensure!(
+        schema::KEY_EVENT_TYPES.iter().all(|k| seen.contains(k)),
+        "missing required event classes"
+    );
+    Ok(summary)
+}
+
+fn check_deployment(
+    files: &Files,
+    run: &Run,
+    keys: &Keyring,
+    d: &Deployment,
+    rollback: bool,
+) -> Result<()> {
+    let prefix = if rollback { "rollback-" } else { "" };
+    let receipt = read(files, &format!("{prefix}receipt.json"))?;
+    ensure!(
+        schema::validate(&receipt)? == schema::RELEASE,
+        "invalid receipt schema"
+    );
+    keys.verify(&receipt)?;
+    let probe = &receipt["healthcheck"];
+    ensure!(
+        d.healthy
+            && receipt["project_id"] == run.project.id
+            && receipt["commit_sha"] == d.sha
+            && receipt["tag"] == d.tag
+            && receipt["image_ref"] == d.image_ref
+            && receipt["image_digest"] == d.image
+            && receipt["release_id"] == d.receipt_id
+            && receipt["sbom_digest"] == d.sbom_digest
+            && probe["result"] == "passed"
+            && probe["exit_code"] == 0
+            && probe["git_sha"] == d.sha
+            && probe["version"] == d.tag,
+        "deployment or health check mismatch"
+    );
+    if rollback {
+        let origin = run.deployment.as_ref().context("original deployment")?;
+        ensure!(
+            origin.previous.as_ref() == Some(&d.tag)
+                && receipt["rollback"]["result"] == "passed"
+                && receipt["rollback"]["from_release_id"] == origin.receipt_id
+                && receipt["rollback"]["exit_code"] == 0,
+            "rollback does not restore the expected release"
+        );
+    } else {
+        ensure!(
+            receipt["task_id"] == run.id
+                && receipt["repo_ref"] == run.project.repo
+                && receipt["git_backend"] == run.project.backend,
+            "bad deployment source"
+        );
+    }
+    let filename = receipt["sbom_ref"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("sbom/"))
+        .context("no SBOM reference")?;
+    check_name(filename)?;
+    let name = format!("{prefix}{filename}");
+    let body = get(files, &name)?;
+    let hash = canonical::sha256(body);
+    let sig = read(files, &format!("{name}.sig"))?;
+    keys.verify(&sig)?;
+    ensure!(
+        sig["schema_version"] == gitfab_runner::SBOM_ATTESTATION
+            && sig["image_digest"] == d.image
+            && sig["sbom_digest"] == hash
+            && hash == d.sbom_digest
+            && sig["tag"] == d.tag
+            && sig["commit_sha"] == d.sha
+            && sig["project_id"] == run.project.id
+            && sig["sbom_ref"] == receipt["sbom_ref"]
+            && sig["runner_id"] == receipt["runner_id"],
+        "SBOM attestation mismatch"
+    );
+    ensure!(
+        sig["base_images"].as_array().is_some_and(|a| !a.is_empty()
+            && a.iter()
+                .all(|v| v["digest"].as_str().is_some_and(is_digest))),
+        "base image has no digest"
+    );
+    let spdx: Value = serde_json::from_slice(body)?;
+    if !rollback {
+        let tests = read(files, &format!("tests-{}.json", run.round))?;
+        if let Some(graph) = tests.get("cargo") {
+            gitfab_runner::verify_inventory(&spdx, graph).map_err(anyhow::Error::msg)?;
+        }
+    }
+    ensure!(
+        spdx["spdxVersion"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("SPDX-")),
+        "bad SPDX"
+    );
+    ensure!(
+        get(files, &format!("{name}.sha256"))?
+            == format!("{}  {filename}\n", &hash[7..]).as_bytes(),
+        "SBOM checksum mismatch"
+    );
+    Ok(())
+}
+
+/// Inspect only regular release files under source/, without unpacking the nested tar.
+/// The release must actually contain the frozen PRD and the lockfile used for its inventory.
+fn check_source(archive: &[u8], run: &Run, tests: &Value) -> Result<()> {
+    use std::path::Component;
+    let mut tar = tar::Archive::new(GzDecoder::new(archive).take((LIMIT + 1) as u64));
+    let mut names = BTreeSet::new();
+    let mut expected = BTreeMap::from([("source/PRD.md", run.project.prd_digest.as_str())]);
+    if let Some(graph) = tests.get("cargo") {
+        expected.insert(
+            "source/Cargo.lock",
+            graph["lock_digest"].as_str().context("no lock digest")?,
+        );
+    } else {
+        ensure!(
+            run.mode == Mode::Rehearsal,
+            "missing live dependency inventory"
+        );
+    }
+    let mut size = 0;
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        let kind = entry.header().entry_type();
+        if kind.is_pax_global_extensions() {
+            continue;
+        }
+        let path = entry.path()?.into_owned();
+        ensure!(
+            path.starts_with("source")
+                && path.components().all(|c| matches!(c, Component::Normal(_)))
+                && path.to_str().is_some_and(|s| !s.contains('\\'))
+                && names.insert(path.clone())
+                && names.len() <= 4096,
+            "unsafe or repeated archive entry"
+        );
+        if kind.is_dir() {
+            continue;
+        }
+        size += usize::try_from(entry.size().min((LIMIT + 1) as u64))?;
+        ensure!(kind.is_file() && size <= LIMIT, "invalid release entry");
+        if let Some(digest) = expected.remove(path.to_str().context("invalid path")?) {
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data)?;
+            ensure!(
+                canonical::sha256(&data) == digest,
+                "frozen release input mismatch"
+            );
+        }
+    }
+    ensure!(
+        expected.is_empty()
+            && [
+                "source/Dockerfile",
+                "source/Cargo.toml",
+                "source/src/main.rs"
+            ]
+            .iter()
+            .all(|p| names.contains(Path::new(p))),
+        "incomplete source archive"
+    );
+    Ok(())
+}
+
+fn check_readback(run: &Run, snapshot: &Value) -> Result<()> {
+    let history = snapshot["events"]
+        .as_array()
+        .context("task event index missing")?;
+    ensure!(history.len() == run.version as usize, "missing task events");
+    if run.input.matrix {
+        ensure!(
+            snapshot["board_id"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("tsk_"))
+                && history.iter().all(|e| e["action"] == "readback_verified"
+                    || (e["comment"].as_str().is_some_and(|v| v.starts_with("cmt_"))
+                        && e["thread"].as_str().is_some_and(|v| v.starts_with('$')))),
+            "missing Hagency readback"
+        );
+    }
+    Ok(())
+}
+
+fn count_cases(tests: &Value) -> Result<u64> {
+    let mut passed = 0;
+    for section in tests["blackbox"]["sections"]
+        .as_object()
+        .context("no black box results")?
+        .values()
+    {
+        ensure!(section["failed"] == json!([]), "failing black box case");
+        passed += section["passed"].as_u64().context("no number of tests")?;
+    }
+    ensure!(passed > 0, "empty test run");
+    Ok(passed)
+}
+
+fn verify_files(files: &Files, keys: &Path) -> Result<Value> {
+    let manifest = read(files, "manifest.json")?;
+    let workshop = keyring(keys, "workshop")?;
+    let runner = keyring(keys, "runner")?;
+    workshop.verify(&manifest)?;
+    ensure!(
+        manifest["schema_version"] == FORMAT && manifest["files"] == manifest_files(files),
+        "manifest check failed"
+    );
+    for name in ["workshop.pub", "runner.pub"] {
+        ensure!(
+            get(files, name)? == bytes(&keys.join(name))?,
+            "pinned public key differs from copy"
+        );
+    }
+    let snapshot = read(files, "task.json")?;
+    let run: Run = serde_json::from_value(snapshot["run"].clone())?;
+    ensure!(
+        manifest["run"] == run.id
+            && manifest["project"] == run.project.id
+            && manifest["mode"] == json!(run.mode)
+            && snapshot["pending"] == 0
+            && matches!(run.stage, Stage::Complete | Stage::RolledBack),
+        "incomplete run"
+    );
+    let summary = check_history(files, &run, &workshop)?;
+    check_readback(&run, &snapshot)?;
+    let b = run.build.as_ref().context("no build")?;
+    let review = run.review.as_ref().context("no review")?;
+    let release = run.release.as_ref().context("no release")?;
+    let deployment = run.deployment.as_ref().context("no deployment")?;
+    ensure!(
+        b.tests_passed
+            && review.verdict == Decision::Approve
+            && is_sha(&b.sha)
+            && review.sha == b.sha
+            && release.sha == b.sha
+            && deployment.sha == b.sha
+            && release.tag == deployment.tag
+            && release.archive_digest == canonical::sha256(get(files, "release.tar.gz")?)
+            && json!(review) == read(files, &format!("review-{}.json", run.round))?,
+        "invalid reviewed release"
+    );
+    for (file, digest) in &release.files {
+        check_name(file)?;
+        ensure!(
+            canonical::sha256(get(files, file)?) == *digest,
+            "changed release file {file}"
+        );
+    }
+    let report = get(files, &format!("tests-{}.json", run.round))?;
+    let tests: Value = serde_json::from_slice(report)?;
+    ensure!(
+        b.report_digest == canonical::sha256(report)
+            && tests["sha"] == b.sha
+            && tests["tested_image"] == deployment.image
+            && tests["spec_digest"] == run.spec.digest
+            && tests["cases_digest"] == run.project.tests_digest
+            && tests["exit_code"] == 0
+            && tests["passed"] == true
+            && tests["blackbox"]["ok"] == true,
+        "test report or deployed image differs"
+    );
+    check_source(get(files, "release.tar.gz")?, &run, &tests)?;
+    let passed = count_cases(&tests)?;
+    let pr = read(files, &format!("comparison-{}.json", run.round))?;
+    match run.mode {
+        Mode::Rehearsal => ensure!(
+            pr["head"] == b.sha && pr["base"] == run.project.baseline && pr["mode"] == "rehearsal",
+            "wrong local branch"
+        ),
+        Mode::Live => {
+            ensure!(
+                pr["headSha"] == b.sha && pr["url"] == b.pr && run.input.matrix,
+                "wrong PR"
+            );
+            serde_json::from_value::<crate::domain::ModelCall>(tests["agent"].clone())?
+                .validate("implementer")?;
+            review
+                .agent
+                .as_ref()
+                .context("missing reviewer")?
+                .validate("reviewer")?;
+        }
+    }
+    check_deployment(files, &run, &runner, deployment, false)?;
+    if let Some(d) = &run.rollback {
+        check_deployment(files, &run, &runner, d, true)?;
+    }
+    ensure!(
+        (run.stage == Stage::RolledBack) == run.rollback.is_some(),
+        "missing rollback result"
+    );
+    Ok(
+        json!({"ok":true,"run":run.id,"project":run.project.id,"mode":run.mode,"board_id":snapshot["board_id"],
+        "stage":run.stage,"version":release.tag,"sha":b.sha,"image":deployment.image,"image_ref":deployment.image_ref,
+        "rollback":run.rollback,"tokens":summary["token_total"],"files":files.len(),"blackbox":passed,
+        "key_events":schema::KEY_EVENT_TYPES,"ledger_digest":summary["ledger_digest"]}),
+    )
+}
+
+fn collect(store: &Store, id: &str) -> Result<Files> {
+    let snap = store.snapshot(id)?;
+    let run = &snap.run;
+    ensure!(
+        matches!(run.stage, Stage::Complete | Stage::RolledBack) && snap.pending == 0,
+        "not ready to export"
+    );
+    let (ledger, events, context) = store.verify(id)?;
+    ensure!(
+        store.git_matches(id, &events, &context)?,
+        "Git history has not been committed"
+    );
+    let mut files = Files::new();
+    files.insert("events.jsonl".into(), events.into_bytes());
+    files.insert("context.jsonl".into(), context.into_bytes());
+    put(&mut files, "task.json", &json!(snap))?;
+    put(&mut files, "ledger.json", &ledger)?;
+    for name in ["workshop.pub", "runner.pub"] {
+        files.insert(name.into(), bytes(&store.home.join("keys").join(name))?);
+    }
+    let dir = store.home.join("artifacts").join(id);
+    let mut include = |name: &str| -> Result<()> {
+        check_name(name)?;
+        files.insert(name.into(), bytes(&dir.join(name))?);
+        Ok(())
+    };
+    for n in 0..=run.round {
+        for (prefix, ext) in [
+            ("tests", "json"),
+            ("review", "json"),
+            ("comparison", "json"),
+            ("changes", "diff"),
+        ] {
+            include(&format!("{prefix}-{n}.{ext}"))?;
+        }
+    }
+    for name in ["release.tar.gz", "release.md", "install.sh"] {
+        include(name)?;
+    }
+    for prefix in if run.rollback.is_some() {
+        &["", "rollback-"][..]
+    } else {
+        &[""][..]
+    } {
+        let name = format!("{prefix}receipt.json");
+        include(&name)?;
+        let value: Value = serde_json::from_slice(&bytes(&dir.join(name))?)?;
+        let sbom = value["sbom_ref"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("sbom/"))
+            .context("SBOM name")?;
+        check_name(sbom)?;
+        ensure!(sbom.ends_with(".spdx.json"), "bad SBOM name");
+        for suffix in ["", ".sha256", ".sig"] {
+            include(&format!("{prefix}{sbom}{suffix}"))?;
+        }
+    }
+    ensure!(
+        files.values().map(Vec::len).sum::<usize>() < LIMIT,
+        "archive too large"
+    );
+    let manifest = json!({"schema_version":FORMAT,"run":id,"project":run.project.id,"mode":run.mode,"files":manifest_files(&files)});
+    put(
+        &mut files,
+        "manifest.json",
+        &store.sign_manifest(&manifest)?,
+    )?;
+    Ok(files)
+}
+
+/// Verify the current evidence without writing to disk.
+///
+/// # Errors
+/// Fails if any required artifact has changed or has yet to be published.
+pub fn inspect(store: &Store, id: &str) -> Result<Value> {
+    let files = collect(store, id)?;
+    verify_files(&files, &store.home.join("keys"))
+}
+
+/// Build a signed archive with deterministic names, file modes and timestamps.
+///
+/// # Errors
+/// Rejects an incomplete, uncommitted or inconsistent run.
+pub fn archive(store: &Store, id: &str) -> Result<Vec<u8>> {
+    let files = collect(store, id)?;
+    verify_files(&files, &store.home.join("keys"))?;
+    let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    for (name, data) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(if name == "install.sh" { 0o700 } else { 0o600 });
+        header.set_cksum();
+        tar.append_data(&mut header, name, data.as_slice())?;
+    }
+    Ok(tar.into_inner()?.finish()?)
+}
+
+/// Verify an existing archive against independent trust anchors.
+///
+/// # Errors
+/// Rejects non-regular files, oversized input, invalid signatures or inconsistent metadata.
+pub fn check_file(path: &Path, keys: &Path) -> Result<Value> {
+    check(&bytes(path)?, keys)
+}
+
+/// Replay a signed archive without unpacking the source tree.
+///
+/// # Errors
+/// Fails on malformed entries, contradictory records or invalid signatures.
+pub fn check(data: &[u8], keys: &Path) -> Result<Value> {
+    ensure!(data.len() <= LIMIT, "archive too large");
+    let gz = GzDecoder::new(data);
+    let mut archive = tar::Archive::new(gz.take((LIMIT + 131_072) as u64));
+    let mut files = Files::new();
+    let mut remaining = LIMIT;
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        ensure!(
+            entry.header().entry_type().is_file() && files.len() < 100,
+            "unexpected archive entry"
+        );
+        let name = entry
+            .path()?
+            .to_str()
+            .context("invalid file name")?
+            .to_owned();
+        check_name(&name)?;
+        let size = usize::try_from(entry.size())?;
+        remaining = remaining.checked_sub(size).context("archive too large")?;
+        let mut raw = Vec::new();
+        entry.read_to_end(&mut raw)?;
+        ensure!(
+            raw.len() == size && files.insert(name, raw).is_none(),
+            "bad archive member"
+        );
+    }
+    // Read through the gzip trailer to detect partial downloads and appended archives.
+    let mut rest = archive.into_inner();
+    let mut padding = Vec::new();
+    rest.read_to_end(&mut padding)?;
+    ensure!(
+        rest.limit() > 0
+            && padding.iter().all(|&b| b == 0)
+            && rest.into_inner().into_inner().is_empty(),
+        "corrupted gzip trailer"
+    );
+    verify_files(&files, keys)
+}
+
+/// Write a verified archive to a new file.
+///
+/// # Errors
+/// Refuses existing files and incomplete runs, and propagates verification and I/O errors.
+pub fn export(store: &Store, id: &str, path: &Path) -> Result<Value> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let data = archive(store, id)?;
+    let mut report = check(&data, &store.home.join("keys"))?;
+    report["bundle_digest"] = json!(canonical::sha256(&data));
+    if path.exists() {
+        if bytes(path)? == data {
+            return Ok(report);
+        }
+        bail!("different file exists; select a new output path");
+    }
+    let mut out = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
+    out.write_all(&data)?;
+    out.sync_all()?;
+    Ok(report)
+}

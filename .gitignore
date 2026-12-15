@@ -1,0 +1,63 @@
+# Cargo workspaces and standalone demos. Keep Cargo.lock in version control.
+target/
+**/*.rs.bk
+
+# Workshop instances, audit records, release exports and local evidence
+/var/
+/dist/
+/acceptance/runs/
+/evidence/
+/reports/
+/output/
+/keys/
+/.gitfab/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+*.pid
+
+# Private runtime configuration. Track only the documented samples.
+.env
+.env.*
+!.env.example
+/config/*
+!/config/*.example.json
+*.local.json
+*.token
+*-token
+*.key
+*.pem
+*.p12
+*.pfx
+*.seed
+*.keyring
+*.private
+.secrets/
+.ssh/
+id_ed25519
+id_rsa
+.netrc
+.git-credentials
+
+# Python tools and browser regression tests
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+node_modules/
+playwright-report/
+test-results/
+
+# Developer tools and OS metadata
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

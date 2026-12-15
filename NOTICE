@@ -1,0 +1,21 @@
+GitFab Workshop
+Independent acceptance implementation, 2026
+
+本工程的工坊、用户界面、适配器和集成测试独立维护。Hagency 的名称、项目和
+接口仅用于说明兼容性。Hagency 产品未随本工程重新分发。
+
+下列内容依照开发工作区中的已有实现整理或改写。原有许可与署名继续适用。
+- gitfab-events、gitfab-runner、gitfab-forge，以及验收夹具和黑盒检查程序
+  来自早期 GitFab 服务端实验快照 909c2f060ebeb6f1c1fb58a6bdaf196f89acbab4。
+  本工程扩展了签名清单、SBOM、部署、平台访问、环境隔离和交付验证。
+- scripts/gitfab-git-credential 基于 gitfab-kit 快照 6551d4a 的凭据辅助程序。
+- scripts/lab_client.py 中的本地测试登录流程基于既有的桌面联调工具。
+- DEMO-01 的演练参考实现来自既有的独立示例。示例及无法确认的许可证条目
+  保留在项目依赖清单中，未确认的条目标注 NOASSERTION。
+
+公开版的验收清单根据本仓库的功能与测试用例独立编写，未包含项目专用工作表。
+
+本工程工作区 Cargo 清单标记 Apache-2.0。仓库内 LICENSE 保留该许可正文。
+第三方依赖、示例材料和外部品牌由其各自权利人依适用条款授权。
+随包 inventory 及项目 SPDX 列举依赖版本、来源、许可证和校验信息。
+对外分发前须复核示例、测试材料和未声明许可的条目。

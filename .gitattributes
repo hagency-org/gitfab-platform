@@ -1,0 +1,8 @@
+# The workshop and its shell entry points use LF on every platform.
+* text=auto eol=lf
+
+# Checksums and signatures depend on the exact fixture bytes.
+acceptance/fixtures/** -text
+demos/DEMO-05/tests/fixtures/** -text
+# The duplicate-heading case deliberately contains trailing spaces.
+acceptance/fixtures/DEMO-03/samples/duplicate-heading.md -text whitespace=-blank-at-eol

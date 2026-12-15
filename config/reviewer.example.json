@@ -1,0 +1,7 @@
+{
+  "role": "reviewer",
+  "endpoint": "https://model-provider.example/v1/chat/completions",
+  "model": "your-reviewer-model",
+  "key_file": "~/.config/gitfab/reviewer.token",
+  "timeout_seconds": 240
+}
