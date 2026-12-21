@@ -155,6 +155,20 @@ class AssuranceIntegration(unittest.TestCase):
         board.stage(root, root.name, "a" * 40)
         return root
 
+    @mock.patch.dict(os.environ, {"RUST_TEST_THREADS": "1"})
+    def test_serial_checks_preserve_cargo_test_result_lines(self):
+        root = self.prepare()
+        board.freeze(root)
+        _, data, passed = board.evaluate(
+            board.executable(os.environ["AGENT_SPEC_BIN"]),
+            board.executable(os.environ["AEL_BIN"]),
+            root,
+        )
+        self.assertTrue(passed)
+        proof = data["projects"][0]["ael_reports"][0]["assurance"]
+        self.assertEqual(proof["coverage"]["supported_scopes"], 2)
+        self.assertEqual(proof["coverage"]["critical_gaps"], 0)
+
     def test_broken_health_response_cannot_pass_or_publish_a_diagnostic(self):
         root = self.prepare()
         source = root / "src/main.rs"

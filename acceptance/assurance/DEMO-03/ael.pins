@@ -3,7 +3,7 @@
     "invariant.markdown_contract": {
       "verifier_files": {
         "checks/inputs.sha256": {
-          "content_hash": "45e77e38656c451b5a458ed5f7598d85eb52bb7085212e703b6ecf07738b2277"
+          "content_hash": "c29a74c910f7d6f1181a6be3c86b72fe846b64083e99d7124cf476a46f129eaf"
         }
       },
       "verifier_symbols": {

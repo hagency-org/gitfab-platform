@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  project: read
   repository: read
 defaults:
   run:
@@ -16,28 +17,26 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: [ubuntu-latest, x64, small]
+    runs-on: [ubuntu-latest, x64, slim]
     steps:
       - name: Checkout GitFab
         uses: checkout
-      - name: Build agent-spec and AEL
-        run: |
-          set -euo pipefail
-          export PATH="$HOME/.cargo/bin:$PATH"
-          if ! command -v rustup >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          fi
-          rustup show
-          bash scripts/build_assurance_tools.sh target/assurance-bin
+      - name: Prepare Rust, agent-spec and AEL
+        env:
+          GITFAB_CACHE_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        run: bash scripts/gitcode_tools.sh
       - name: Verify the five projects
         env:
           AGENT_SPEC_BIN: target/assurance-bin/agent-spec
           AEL_BIN: target/assurance-bin/ael
           CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_BUILD_JOBS: '1'
+          AEL_NO_DAEMON: '1'
         run: |
           set -euo pipefail
-          export PATH="$HOME/.cargo/bin:$PATH"
-          RUSTUP_TOOLCHAIN=1.100.0 python3 -B -m unittest discover -s tests -p test_agent_spec.py -v
+          export PATH="$PWD/target/rust-1.100.0/bin:$PATH"
+          export CARGO_HOME="$PWD/target/assurance-cargo"
+          python3 -B -m unittest discover -s tests -p test_agent_spec.py -v
           rc=0
           python3 -B scripts/agent_spec.py --output target/assurance || rc=$?
           test "$rc" -le 1

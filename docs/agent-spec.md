@@ -83,3 +83,28 @@ CARGO_NET_OFFLINE=true python3 -B scripts/agent_spec.py --trusted-suite "$SUITE"
 ```sh
 python3 -B -m unittest discover -s tests -p test_agent_spec.py -v
 ```
+
+### 在 GitCode 触发和排查
+
+推送到 `main` 后可在仓库 Actions 查看运行记录。手动触发需要个人访问令牌具备该项目的访问权限和 **Action 读写** 权限。只有 `read_action` 时可以列出工作流，手动运行可能返回 HTTP 403。下面的命令只给本次调用传入已设置的环境变量。
+
+```sh
+# 将 owner/repo 换成自己的仓库路径。
+repo=owner/repo
+GC_TOKEN="${ATOMGIT_TOKEN:?请先在本机设置 ATOMGIT_TOKEN}" \
+  gitcode actions workflow run agent-spec-dashboard.yml -R "$repo" --ref main --json
+```
+
+获取 `workflow_run_id` 后可以用 `gitcode actions run watch` 跟踪。返回排队提示时先查运行列表，避免重复提交。任务结束后下载两个制品，核对回执中的 `gitfab_commit`、`passed` 和 `index_sha256`。项目里的人工验收项仍需单独签收。
+
+**执行机使用平台自动生成的短期令牌。** 工作流只给它 `project: read` 和 `repository: read`，用于读取项目和私有 Release 附件。请勿把个人令牌写入 YAML、源码或缓存。
+
+[Linux 准备脚本](../scripts/gitcode_tools.sh)按[固定摘要](../.gitcode/rust-linux.sha256)核验 Rust 组件，在项目的 `target/` 里安装工具链。它优先读取本项目 Release 中的工具缓存，校验归档、可执行文件和五份 Cargo.lock，随后由执行机编译受测代码、执行用例并生成新报告。缓存只包含验证工具、锁定的依赖和构建说明。下载不到缓存时，脚本会按固定提交从源码构建工具，需要能访问 GitHub 和 Cargo 依赖源。缓存内容校验失败会终止运行。
+
+维护缓存时，使用 Linux x86_64 的干净构建目录。按 `scripts/build_assurance_tools.sh` 的两个提交编译工具，执行 `cargo vendor --locked --versioned-dirs`，通过 `--manifest-path` 和四个 `--sync` 纳入全部示例。缓存的根目录应包含以下内容。
+
+- `bin/agent-spec`、`bin/ael` 和 `vendor/`，以及许可证、来源与构建参数说明。
+- `build.sha256` 记录两个工具和工具锁文件相对于缓存根目录的摘要。
+- `demos.sha256` 记录五个 `demos/DEMO-*/Cargo.lock` 相对于仓库根目录的摘要。
+
+核对内容后打包为 `gitfab-assurance-linux-x86_64.tar.xz`，使用归档 SHA-256 的前 12 位组成 Release 标签 `ci-tools-<前12位>`。将完整摘要写入准备脚本的 `pin` 并复核变更。工具来源或应用依赖更新时应重新构建。为减少外部下载，也可以把固定版本的 Rust 组件原包作为同一 Release 的独立附件。脚本先检查项目缓存，再尝试镜像和 Rust 官方源，所有来源均使用相同的 SHA-256 清单。已知可信的本地缓存也可以通过 `GITFAB_TOOLS_ARCHIVE` 指定。`GITFAB_RUST_ARCHIVES` 可指向存放固定版本三个 Rust 组件的目录。

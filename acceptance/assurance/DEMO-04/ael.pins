@@ -3,7 +3,7 @@
     "invariant.release_contract": {
       "verifier_files": {
         "checks/inputs.sha256": {
-          "content_hash": "48eba1dd5eb5c4c01dc6be97170e0ed15a69b950c6beb77340ef0358eb08bade"
+          "content_hash": "ac77cadb19bd3b1d46a5c5dffada22bb44475c203f1b1b6e754eff16278abd68"
         }
       },
       "verifier_symbols": {

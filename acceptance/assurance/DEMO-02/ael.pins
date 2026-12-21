@@ -3,7 +3,7 @@
     "invariant.tasks_contract": {
       "verifier_files": {
         "checks/inputs.sha256": {
-          "content_hash": "a33190e47604f167ed456d93ccd5bc0515c59f42a68c059fc29c77aec5ee3abf"
+          "content_hash": "782c74d425d6b0b6e6c4a53c42ef8a876ae90b158b34cc0e8269a52d2e1bca23"
         }
       },
       "verifier_symbols": {

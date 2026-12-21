@@ -3,7 +3,7 @@
     "invariant.ledger_contract": {
       "verifier_files": {
         "checks/inputs.sha256": {
-          "content_hash": "756370950a5eeb36349e4f53a9b285d3d278cd8614e4f93abdf6b64c77ca7660"
+          "content_hash": "ba815ba8be78b1341743d3b21aa11542777190720ce5b9e0bbccf4d29b6bb4f6"
         }
       },
       "verifier_symbols": {
