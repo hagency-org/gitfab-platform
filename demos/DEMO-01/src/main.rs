@@ -145,6 +145,7 @@ mod tests {
         .unwrap()
     }
 
+    // @spec: behavior/valid_config_defaults_the_port
     #[test]
     fn valid_config_defaults_the_port() {
         assert_eq!(cfg().port, 8080);
@@ -157,6 +158,7 @@ mod tests {
         assert_eq!(c.port, 9000);
     }
 
+    // @spec: behavior/missing_values_are_named
     #[test]
     fn missing_values_are_named() {
         let e = load(env(&[("DEMO_GIT_SHA", SHA)])).unwrap_err();
@@ -165,6 +167,7 @@ mod tests {
         assert!(e.starts_with("DEMO_GIT_SHA "));
     }
 
+    // @spec: behavior/malformed_values_are_refused_without_echo
     #[test]
     fn malformed_values_are_refused_without_echo() {
         for (k, v) in [
@@ -189,6 +192,7 @@ mod tests {
         );
     }
 
+    // @spec: behavior/short_admin_token_is_refused_without_echo
     #[test]
     fn short_admin_token_is_refused_without_echo() {
         let e = load(env(&[
@@ -210,6 +214,7 @@ mod tests {
         );
     }
 
+    // @spec: behavior/health_and_version
     #[test]
     fn health_and_version() {
         assert_eq!(
@@ -225,6 +230,7 @@ mod tests {
         );
     }
 
+    // @spec: behavior/unknown_path_and_wrong_method
     #[test]
     fn unknown_path_and_wrong_method() {
         assert_eq!(route("GET", "/does-not-exist", &cfg()).0, 404);
@@ -235,6 +241,7 @@ mod tests {
         assert_eq!(route("DELETE", "/version", &cfg()).0, 405);
     }
 
+    // @spec: behavior/serves_over_tcp
     #[test]
     fn serves_over_tcp() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

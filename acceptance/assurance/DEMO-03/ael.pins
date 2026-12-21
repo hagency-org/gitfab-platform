@@ -1,0 +1,23 @@
+{
+  "entities": {
+    "invariant.markdown_contract": {
+      "verifier_files": {
+        "checks/inputs.sha256": {
+          "content_hash": "45e77e38656c451b5a458ed5f7598d85eb52bb7085212e703b6ecf07738b2277"
+        }
+      },
+      "verifier_symbols": {
+        "tests::contract::file_diagnostics": {
+          "file": "tests/contract.rs",
+          "signature_hash": "8fd66fa294f72b70b2c2092bcecf11741d96b2c15fab32e7d3453d0e250830f4",
+          "body_hash": "13ef3c514420d6c5fef7c1b085e54a0a9abcada8dd2f867f6ac169ce99162adf"
+        },
+        "tests::contract::stdin_diagnostics": {
+          "file": "tests/contract.rs",
+          "signature_hash": "d5909820752eab33b7e0d98e723273eab32823f76f2b3c193d892b75028b3158",
+          "body_hash": "879a8770550010c53570cd98abb2b02788bcec03731157248fd5dc0beab65a42"
+        }
+      }
+    }
+  }
+}

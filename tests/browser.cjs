@@ -147,6 +147,9 @@ async function main() {
     await page.click("nav [data-view=acceptance]");
     await page.waitForSelector(".check-grid");
     await viewport(390, 844);
+    const reference = page.locator('.check-nav a[href*="view=ael"]');
+    assert.equal(await reference.getAttribute("href"), "https://hagency-org.github.io/gitfab-platform/?view=ael&lang=zh");
+    assert.equal(await reference.getAttribute("rel"), "noopener noreferrer");
     await page.click("[data-section=info]");
     assert.equal(await page.locator(".check-line").count(), 10);
     await page.click('[data-annotate="info-0"]');

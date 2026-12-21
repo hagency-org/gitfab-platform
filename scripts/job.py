@@ -470,7 +470,8 @@ def execute():
         else:
             # This is a fixture replay, never reported as an LLM run.
             for f in (REPO / "demos" / DEMO).iterdir():
-                if f.name.startswith(".git") or f.name == "target":
+                # Keep verifier inputs and local receipts out of the delivery tree.
+                if f.name.startswith(".git") or f.name in {"target", "milestones", ".agent-spec", ".ael"}:
                     continue
                 if f.is_dir():
                     shutil.copytree(

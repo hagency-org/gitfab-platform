@@ -1,0 +1,23 @@
+{
+  "entities": {
+    "invariant.ledger_contract": {
+      "verifier_files": {
+        "checks/inputs.sha256": {
+          "content_hash": "756370950a5eeb36349e4f53a9b285d3d278cd8614e4f93abdf6b64c77ca7660"
+        }
+      },
+      "verifier_symbols": {
+        "tests::contract::ledger_totals": {
+          "file": "tests/contract.rs",
+          "signature_hash": "837854ef239919865b3558a08428e16943b36c081da123577c0a1fe8c2c59d71",
+          "body_hash": "ddc84d679968b1d321e4c319b5f0fc3bf14789056bdb2c273a902c4e750db77c"
+        },
+        "tests::contract::reject_invalid_events": {
+          "file": "tests/contract.rs",
+          "signature_hash": "7690758032eee6c897acb59da2c996fb46219415a8575ac3ce93b15ef9081486",
+          "body_hash": "a42f22efde74145a43810b9a3f8296796c75e3f4ed69d5f120314e24537731f3"
+        }
+      }
+    }
+  }
+}

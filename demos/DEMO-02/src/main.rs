@@ -81,6 +81,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // @spec: behavior/create_complete_delete
     #[test]
     fn create_complete_delete() {
         let mut tasks = Tasks::default();
@@ -95,6 +96,7 @@ mod tests {
         assert_eq!(tasks.api("GET", "/tasks/1", b"").0, 404);
         assert_eq!(tasks.create(br#"{"title":"next"}"#).1["id"], 2);
     }
+    // @spec: behavior/malformed_inputs_do_not_create
     #[test]
     fn malformed_inputs_do_not_create() {
         let mut tasks = Tasks::default();
@@ -120,6 +122,7 @@ mod tests {
         }
         assert_eq!(tasks.api("GET", "/tasks", b""), (200, json!([])))
     }
+    // @spec: behavior/title_uses_scalar_length
     #[test]
     fn title_uses_scalar_length() {
         let mut tasks = Tasks::default();

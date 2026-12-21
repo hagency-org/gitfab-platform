@@ -74,7 +74,9 @@ function worksheet() {
  )}
  ${metric("回退已匹配", projects.filter(matchRollback).length + " / " + projects.length, "版本、提交与镜像一致", "time", "violet")}
  ${metric("人工已核验", countDone(items) + " / " + items.length, `受阻 ${count(items, "受阻")}　未通过 ${count(items, "未通过")}`, "check", "orange")}</div>
- <div class="check-grid"><aside class="panel check-nav"><h3>按验收环节查看</h3>${nav}<button class="check-section info-link ${groupInfo ? "current" : ""}" data-section="info">${icon("file")} 批次资料</button></aside>
+ <div class="check-grid"><aside class="panel check-nav"><h3>按验收环节查看</h3>${nav}<button class="check-section info-link ${groupInfo ? "current" : ""}" data-section="info">${icon("file")} 批次资料</button>
+ <a class="check-section" href="https://hagency-org.github.io/gitfab-platform/?view=ael&amp;lang=zh" target="_blank" rel="noopener noreferrer">
+ ${icon("seal")} 参考项目 AEL 保障 ${icon("arrow")}</a></aside>
  <section class="panel slab check-body">${panel}</section></div>`;
 }
 function checkRow(id, title, num, task) {

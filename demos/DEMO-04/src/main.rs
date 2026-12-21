@@ -142,6 +142,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // @spec: behavior/labels_before_prefix
     #[test]
     fn labels_before_prefix() {
         assert_eq!(group(&["fix", "enhancement"], "docs: x"), 0);
@@ -149,6 +150,7 @@ mod tests {
         assert_eq!(group(&[], "FEAT(search): z"), 0);
         assert_eq!(group(&[], "featuring"), 3);
     }
+    // @spec: behavior/stable_order_and_first_wins
     #[test]
     fn stable_order_and_first_wins() {
         let data = br##"[
@@ -163,6 +165,7 @@ mod tests {
         );
         assert_eq!(render(data, "v1", "2026-04-01").unwrap(), notes)
     }
+    // @spec: behavior/empty_and_digest
     #[test]
     fn empty_and_digest() {
         assert_eq!(
@@ -174,6 +177,7 @@ mod tests {
             "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
+    // @spec: behavior/errors_locate_bad_record
     #[test]
     fn errors_locate_bad_record() {
         assert!(

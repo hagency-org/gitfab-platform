@@ -266,6 +266,7 @@ mod tests {
         .unwrap()
         .0
     }
+    // @spec: behavior/valid_and_duplicate
     #[test]
     fn valid_and_duplicate() {
         let valid = check("valid");
@@ -276,6 +277,7 @@ mod tests {
         assert_eq!(duplicate["duplicates"], 1);
         assert_eq!(duplicate["total"], 13);
     }
+    // @spec: behavior/conflicts_exclude_total
     #[test]
     fn conflicts_exclude_total() {
         let result = check("conflict");
@@ -285,6 +287,7 @@ mod tests {
         );
         assert!(result.get("total").is_none())
     }
+    // @spec: behavior/invalid_amounts_or_signatures
     #[test]
     fn invalid_amounts_or_signatures() {
         assert_eq!(
@@ -296,6 +299,7 @@ mod tests {
             json!({"code":"bad_signature","line":1})
         )
     }
+    // @spec: behavior/no_keys_no_credit
     #[test]
     fn no_keys_no_credit() {
         let mut ledger = Ledger::default();

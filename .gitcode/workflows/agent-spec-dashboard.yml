@@ -1,0 +1,56 @@
+name: GitFab assurance
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  repository: read
+defaults:
+  run:
+    shell: bash
+concurrency:
+  enable: true
+  max: 1
+  exceed-action: QUEUE
+
+jobs:
+  verify:
+    runs-on: [ubuntu-latest, x64, small]
+    steps:
+      - name: Checkout GitFab
+        uses: checkout
+      - name: Build agent-spec and AEL
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          fi
+          rustup show
+          bash scripts/build_assurance_tools.sh target/assurance-bin
+      - name: Verify the five projects
+        env:
+          AGENT_SPEC_BIN: target/assurance-bin/agent-spec
+          AEL_BIN: target/assurance-bin/ael
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          RUSTUP_TOOLCHAIN=1.100.0 python3 -B -m unittest discover -s tests -p test_agent_spec.py -v
+          rc=0
+          python3 -B scripts/agent_spec.py --output target/assurance || rc=$?
+          test "$rc" -le 1
+          test -s target/assurance/site/index.html
+      - name: Upload only the redacted dashboard
+        uses: upload-artifact
+        with:
+          name: agent-spec-dashboard
+          path: target/assurance/site/
+      - name: Upload the redacted evidence receipt
+        uses: upload-artifact
+        with:
+          name: gitfab-assurance
+          path: target/assurance/receipt.json
+      - name: Propagate failed verification
+        run: grep -qx passed target/assurance/verification

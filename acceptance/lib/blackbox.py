@@ -92,7 +92,7 @@ def env_args(env):
     return out
 
 
-def run_startup(cases, image, names, service_env):
+def run_startup(cases, image, names, service_env, *, binary=None):
     """Each case runs with exactly its own environment: a variable the service or another case sets but
     this case omits is passed empty, since the image itself may carry a value (a Release baked in)."""
     known = set(service_env)
@@ -105,8 +105,13 @@ def run_startup(cases, image, names, service_env):
         env.update(case.get("env", {}))
         name = f"{PREFIX}-startup-{int(time.time() * 1000)}"
         try:
-            p = docker("run", "--rm", "--name", name, *env_args(env), image, timeout=30)
+            if binary is None:
+                p = docker("run", "--rm", "--name", name, *env_args(env), image, timeout=30)
+            else:
+                p = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=10)
         except subprocess.TimeoutExpired:
+            if binary is not None:
+                raise
             docker("rm", "-f", name)
             failed.append({"case": case["name"], "why": "still running after 30 s; expected it to exit"})
             continue
@@ -195,9 +200,9 @@ def fixture(root, ref):
     return data
 
 
-def run_cli(cases, image, root, names):
+def run_cli(cases, image, root, names, *, binary=None):
     failed = []
-    names = dict(names, fixtures="/fixtures")
+    names = dict(names, fixtures="/fixtures" if binary is None else str(root))
     for case in cases:
         case = substitute(case, names)
         why = []
@@ -206,6 +211,10 @@ def run_cli(cases, image, root, names):
             name = f"{PREFIX}-cli-{int(time.time() * 1000)}"
             cmd = ["docker", "run", "--rm", "-i", "--name", name, "-v", f"{root}:/fixtures:ro",
                    "--entrypoint", case["command"], image, *case.get("args", [])]
+            if binary is not None:
+                if case["command"] != os.path.basename(binary):
+                    raise ValueError("case targets a different executable")
+                cmd = [binary, *case.get("args", [])]
             p = subprocess.run(cmd, input=stdin, capture_output=True, timeout=60)
         except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
             failed.append({"case": case["name"], "why": f"could not run: {e}"})

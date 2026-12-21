@@ -4,7 +4,7 @@ GitFab 是一套用 Rust 和 [Topcoat](https://github.com/tokio-rs/topcoat) 构�
 
 工坊独立构建和部署，通过 Matrix 与 Hagency 接口协作。仓库包含 Web 工作台、监控大屏、编排服务、命令行工具和五个 Rust 示例项目。预览界面和复算示例账本均可在本机完成，无需 Hagency 账号、模型或 Docker。
 
-[快速开始](#快速开始) · [架构](docs/architecture.md) · [部署](docs/operations.md) · [示例项目](docs/demos.md) · [验收与复验](docs/acceptance.md) · [提示词指南](docs/prompts.md)
+[快速开始](#快速开始) · [架构](docs/architecture.md) · [部署](docs/operations.md) · [示例项目](docs/demos.md) · [验收与复验](docs/acceptance.md) · [agent-spec 保障](docs/agent-spec.md) · [提示词指南](docs/prompts.md)
 
 ## 快速开始
 
@@ -75,6 +75,12 @@ sample=acceptance/fixtures/DEMO-05
 | [DEMO-05 账本校验器](demos/DEMO-05/) | GitHub | 验签、重复和冲突、整数校验与汇总 |
 
 [示例清单](acceptance/worksheet.json)含 60 项检查和 10 个批次字段，可在 Web 中填写、查看历史并导出 JSON。它随程序编译。请为新的清单或[测试材料](acceptance/fixtures/README.md)建立独立运行目录，保留旧版本及其原始证据。
+
+## agent-spec 与 AEL
+
+在工坊的「验收清单」中打开「参考项目 AEL 保障」，也可直接查看[五项目看板](https://hagency-org.github.io/gitfab-platform/)和[AEL 保障视图](https://hagency-org.github.io/gitfab-platform/?view=ael&lang=zh)。公开看板按提交验证参考实现的 22 项里程碑测试和 42 个原生黑盒用例。容器检查、签名批次和人工签收分别记录。
+
+[本地复验与发布指南](docs/agent-spec.md)说明如何验证真实交付包，在 GitHub Pages 发布看板，或通过 GitCode 流水线生成可下载的看板与回执。
 
 ## 构建与测试
 

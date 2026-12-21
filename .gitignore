@@ -61,3 +61,7 @@ Thumbs.db
 .vscode/
 *.swp
 *~
+
+# Local agent-spec receipts and AEL's generated KCL packages
+.agent-spec/
+.ael/.gen/

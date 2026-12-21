@@ -1,0 +1,84 @@
+name: GitFab assurance
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: gitfab-pages
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    outputs:
+      artifact: ${{ steps.result.outputs.artifact }}
+      status: ${{ steps.result.outputs.status }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Use the repository Rust toolchain
+        run: rustup show
+      - name: Restore the two pinned CLIs
+        uses: actions/cache@v5
+        id: tools
+        with:
+          path: target/assurance-bin
+          key: gitfab-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_assurance_tools.sh') }}
+      - if: steps.tools.outputs.cache-hit != 'true'
+        name: Build agent-spec and AEL
+        run: bash scripts/build_assurance_tools.sh target/assurance-bin
+      - name: Check the dashboard integration
+        env:
+          AGENT_SPEC_BIN: target/assurance-bin/agent-spec
+          AEL_BIN: target/assurance-bin/ael
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: python3 -B -m unittest discover -s tests -p test_agent_spec.py -v
+      - name: Verify DEMO-01 through DEMO-05
+        id: result
+        env:
+          AGENT_SPEC_BIN: target/assurance-bin/agent-spec
+          AEL_BIN: target/assurance-bin/ael
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          set -euo pipefail
+          rc=0
+          python3 -B scripts/agent_spec.py --output target/assurance || rc=$?
+          test "$rc" -le 1
+          test -s target/assurance/site/index.html
+          echo "status=$(cat target/assurance/verification)" >> "$GITHUB_OUTPUT"
+          echo "artifact=github-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Keep the redacted project reports and page digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitfab-assurance-${{ github.run_attempt }}
+          path: target/assurance/receipt.json
+          if-no-files-found: error
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          name: ${{ steps.result.outputs.artifact }}
+          path: target/assurance/site
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: pages
+        with:
+          artifact_name: ${{ needs.verify.outputs.artifact }}
+      - name: Preserve failed checks after publishing a valid negative report
+        env:
+          STATUS: ${{ needs.verify.outputs.status }}
+        run: test "$STATUS" = passed

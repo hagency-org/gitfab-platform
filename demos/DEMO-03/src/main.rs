@@ -187,6 +187,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // @spec: behavior/empty_and_mixed
     #[test]
     fn empty_and_mixed() {
         assert_eq!(inspect("").1["summary"]["error"], 1);
@@ -196,18 +197,21 @@ mod tests {
         assert_eq!(data["findings"][0]["rule_id"], "MD001");
         assert_eq!(data["findings"][3]["line"], 4);
     }
+    // @spec: behavior/ignores_code
     #[test]
     fn ignores_code() {
         let doc = "# 标题\n``a ` [x]()``\n```rs\n# 标题\n[y]( )\n```";
         assert_eq!(inspect(doc).1["findings"], json!([]));
         assert_eq!(empty_links("`x` [x]() `[y]()` [z](  )"), 2);
     }
+    // @spec: behavior/warnings_do_not_fail
     #[test]
     fn warnings_do_not_fail() {
         let (status, result) = inspect("# A\n## A\n## A ");
         assert_eq!(status, 0);
         assert_eq!(result["summary"]["warning"], 1);
     }
+    // @spec: behavior/bounded
     #[test]
     fn bounded() {
         assert!(read_input(&vec![b'x'; LIMIT][..]).is_ok());

@@ -1,0 +1,23 @@
+{
+  "entities": {
+    "invariant.release_contract": {
+      "verifier_files": {
+        "checks/inputs.sha256": {
+          "content_hash": "48eba1dd5eb5c4c01dc6be97170e0ed15a69b950c6beb77340ef0358eb08bade"
+        }
+      },
+      "verifier_symbols": {
+        "tests::contract::notes_bytes": {
+          "file": "tests/contract.rs",
+          "signature_hash": "7c8b44489714a41047af1ce6abe2020481a474d42a30121940199c8b4dab0208",
+          "body_hash": "0bc8518a858197181fe1e8df835a8a7fcec03a03b82fa4eaedb9f12d6beb4837"
+        },
+        "tests::contract::notes_digest": {
+          "file": "tests/contract.rs",
+          "signature_hash": "6019249e96758043d0667c645e82299329ee150b6107cbf658e7dfb430707f6f",
+          "body_hash": "d3f38be331a6b26917ad7ad279820a6ce8c781c39867b5b11cca82c92cdbf3b5"
+        }
+      }
+    }
+  }
+}
