@@ -240,7 +240,8 @@ function createTable() {
 function select(p, view, scroll = false) {
   selected = p;
   pane = view;
-  if (location.hash !== "#" + p.id) history.replaceState(null, "", "#" + p.id);
+  const hash = "#" + p.id + (view === "app" ? "" : "/" + view);
+  if (location.hash !== hash) history.replaceState(null, "", hash);
   for (const [id, parts] of nodes) {
     parts.row.classList.toggle("active", id === p.id);
     parts.choose.setAttribute("aria-pressed", String(id === p.id));
@@ -259,10 +260,14 @@ function select(p, view, scroll = false) {
 document
   .querySelectorAll("[data-pane]")
   .forEach((b) => (b.onclick = () => select(selected, b.dataset.pane)));
-window.addEventListener("hashchange", () => {
-  const p = board?.projects.find((p) => "#" + p.id === location.hash);
-  if (p) select(p, "app", true);
-});
+function selectLocation(initial) {
+  if (!board) return;
+  const match = /^#(DEMO-0[1-5])(?:\/(spec|proof))?$/.exec(location.hash);
+  const project = match && board.projects.find((p) => p.id === match[1]);
+  if (project) select(project, match[2] || "app", !initial || !!match[2]);
+  else if (initial) select(board.projects[0], "app");
+}
+window.addEventListener("hashchange", () => selectLocation(false));
 function statusOf(id) {
   return runtime.get(id) || { state: "unknown" };
 }
@@ -474,6 +479,45 @@ function proposalContent(text) {
   container.append(detail("展开原始提案和来源", text));
   return container;
 }
+function modulePanel(items, actual) {
+  const titles = new Map(
+    items.map((row, i) => [row.key, String(i + 1).padStart(2, "0")]),
+  );
+  const box = elt(
+    "section",
+    "module-preview",
+    elt("header", "", elt("h3", "", actual ? "模块交付记录" : "模块拆解预览"),
+      actual ? tag("已回读", "good") : tag("尚未派工", "warn")),
+    note(actual ? "按签名记录核对原看板子卡、执行方和测试依据。" :
+      "确认后生成五张子卡。前两项由同一位实现者在一个 PR 中完成，共用测试和审查。"),
+  );
+  for (const [index, item] of items.entries()) {
+    const label = titles.get(item.key);
+    const dependencies = item.requires.length
+      ? "依赖 " + item.requires.map((key) => titles.get(key)).join("、")
+      : actual ? "Spec 已确认" : "等待确认 Spec";
+    const row = elt(
+      "details",
+      "",
+      elt(
+        "summary",
+        "",
+        elt("span", "module-no", label),
+        elt("strong", "", item.title),
+        elt("small", "", item.capability),
+      ),
+      note(item.scope),
+      pairs([
+        ["前置条件", dependencies],
+        [actual ? "执行方" : "计划执行方", item.route],
+        ...(actual ? [["项目子卡", code(actual.ids[index])],["状态", actual.cards[index].status]] : []),
+        ["验收依据", code(item.test)],
+      ]),
+    );
+    box.append(row);
+  }
+  return box;
+}
 function specView(p) {
   const c = p.candidate,
     proposal = c.proposal;
@@ -484,6 +528,8 @@ function specView(p) {
       ? "agent-spec 2.0 · 原始提案。已确认的完整 Spec 请按右侧任务和摘要在 Hagency 原线程核对。"
       : "agent-spec 2.0 · 尚未发起",
   );
+  if (n?.modules) left.append(modulePanel(n.modules.items, n.modules));
+  else if (!n && c.draft && c.modulePreview?.length) left.append(modulePanel(c.modulePreview));
   left.append(proposalContent(proposal), pairs([["提案摘要", code(c.digest)]]));
   if (c.criteria)
     left.append(
@@ -1011,7 +1057,7 @@ async function init() {
   try {
     board = (await api({ op: "board" })).board;
     createTable();
-    select(board.projects.find((p) => "#" + p.id === location.hash) || board.projects[0], "app");
+    selectLocation(true);
     await refresh();
   } catch {
     $("explain").textContent = "未取得可核验的交付记录。";

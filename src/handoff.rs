@@ -152,6 +152,8 @@ pub(crate) fn validate_anchors(anchors: &Value, ix: &Value, keys: &Path) -> Resu
             && anchors["bundle_digest"] == ix["bundle_digest"]
             && anchors["revision"] == ix["revision"]
             && anchors["spec"] == ix["spec"]
+            && anchors["module_plan"] == report["module_plan"]
+            && anchors["subtasks"] == report["subtasks"]
             && ["project", "mode", "run", "board_id"]
                 .iter()
                 .all(|k| anchors[*k] == report[*k]),

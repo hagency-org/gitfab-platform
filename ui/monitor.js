@@ -129,7 +129,7 @@ function monitor(s) {
   const head = `<div class="panel detail focusbox">
     <div class="between"><div class="row">${selectTask()}${chip(r.stage)}${revision ? btn("now", "回到最新") : ""}</div>
     <small>${revision ? "回放 v" + revision : "更新于 " + time(model.now)}</small></div>
-    <h2>${esc(orderTitle(r))}</h2>${stagesUI(r)}</div>`;
+    <h2>${esc(orderTitle(r))}</h2>${stagesUI(r)}${r.module_plan ? moduleDetails(r, model.module_view, true) : ""}</div>`;
   if (!a?.verified || a.tokens !== r.tokens)
     return (
       `<div class="panel detail focusbox"><div class="row">${selectTask()}${revision ? btn("now", "回到最新") : ""}</div></div>` +

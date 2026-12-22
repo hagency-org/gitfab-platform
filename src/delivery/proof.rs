@@ -342,7 +342,7 @@ pub(super) fn load(dir: &Path, keys: &Path) -> Result<Board> {
         }
         if input["drafts"] == true {
             let draft = snapshot.json(&format!("{id}/preview.json"))?;
-            crate::production::preview::check(&p, &draft)?;
+            candidate["modulePreview"] = json!(crate::production::preview::check(&p, &draft)?);
             candidate["draft"] = draft;
         }
         if input["negative"] == true {

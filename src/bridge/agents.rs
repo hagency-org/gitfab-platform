@@ -96,9 +96,10 @@ pub(crate) fn prompt(run: &Run, instructions: &str, data: &Value) -> Result<Valu
             "implementation request does not match project"
         );
     }
-    let ticket = json!({"task_id":run.id,"role":role,"round":run.round,
+    let mut ticket = json!({"task_id":run.id,"role":role,"round":run.round,
         "spec_digest":run.spec.digest,"revision":run.spec.revision,"attempt":run.version});
-    envelope(&run.project.id, role, mxid, instructions, data, &ticket)
+    let instructions = run.assignment(role, &mut ticket, instructions)?;
+    envelope(&run.project.id, role, mxid, &instructions, data, &ticket)
 }
 
 pub(crate) fn envelope(

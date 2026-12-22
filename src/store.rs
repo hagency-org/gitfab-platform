@@ -1,4 +1,5 @@
 //! SQLite is the transaction boundary. The signed Git journal and Hagency are projections.
+pub(crate) mod modules;
 mod monitor;
 pub(crate) mod signals;
 use crate::{
@@ -286,6 +287,14 @@ impl Store {
         ensure!(run.version == version, "revision conflict");
         if matches!(action, Action::Start(_) | Action::Reported) {
             ensure!(!is_pending(&tx, id)?, "waiting for Hagency readback");
+            if run.module_plan.is_some() {
+                let parent: String =
+                    tx.query_row("SELECT board_id FROM runs WHERE id=?", [id], |r| r.get(0))?;
+                ensure!(
+                    self.read_modules(&tx, &run, &parent)?.is_some(),
+                    "missing verified child tasks"
+                );
+            }
             ensure!(
                 self.config.project(&run.project.id)? == &run.project,
                 "project baseline/configuration changed"
@@ -377,6 +386,9 @@ impl Store {
             "input_digest":input,"output_digest":output,"artifact_refs":links,"request_id":request,"signature":null,
             "round":if c.action=="reviewer_verdict" && run.stage==Stage::Queued {run.round-1} else {run.round},
             "modules":run.modules});
+        if run.module_plan.is_some() {
+            task["modules"] = json!(run.module_cards());
+        }
         if let Some(b) = build {
             task["commit_sha"] = json!(b.sha);
         }
@@ -572,6 +584,12 @@ impl Store {
                     && batch[1]["event_id"] == format!("{id}-{n}-memory"),
                 "wrong event key"
             );
+            if n == run.version && run.module_plan.is_some() {
+                ensure!(
+                    batch[0]["modules"] == json!(run.module_cards()),
+                    "signed module state mismatch"
+                );
+            }
             let actor = batch[0]["actor_id"].as_str().context("actor missing")?;
             let role = if actor == run.input.sender {
                 "human"
@@ -780,7 +798,6 @@ impl Store {
         for line in events.lines() {
             let e: Value = serde_json::from_str(line)?;
             if e["schema_version"] == schema::MEMORY
-                && module.is_none_or(|v| e["module"] == v)
                 && spec.is_none_or(|v| e["spec"] == v)
                 && contributor.is_none_or(|v| e["contributor"] == v)
             {
@@ -797,7 +814,9 @@ impl Store {
                         .get(n.saturating_sub(1))
                         .context("missing decision")?,
                 )?;
-                found.push(json!({"event":e,"context":detail}));
+                if module.is_none_or(|name| modules::matches(name, &e, &detail["state"])) {
+                    found.push(json!({"event":e,"context":detail}));
+                }
             }
         }
         Ok(found)

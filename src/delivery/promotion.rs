@@ -290,7 +290,7 @@ impl Evidence {
             .current_deployment()
             .context("missing current target")?
             .clone();
-        let view = json!({"run":r.id,"revision":r.version,"state":state.name(),"spec":r.spec.digest,
+        let mut view = json!({"run":r.id,"revision":r.version,"state":state.name(),"spec":r.spec.digest,
             "commit":b.sha,"tag":release.tag,"proposal":row["candidate"]["digest"],"approval":r.spec.approval_event,
             "implementer":order.agents.implementer,"reviewer":order.agents.reviewer,
             "confirmedBy":r.spec.approved_by,"specRevision":r.spec.revision,"root":r.input.root,"room":r.input.room,
@@ -301,6 +301,10 @@ impl Evidence {
             "tests":summary["blackbox"],"tokens":summary["tokens"],"evidence":anchors["events"].as_array().context("empty observation")?.len(),
             "deployed":receipt["deployed_at"],"image":d.image,"sbom":d.sbom_digest,
             "receipt":d.receipt_id,"active":current});
+        if let Some(plan) = &r.module_plan {
+            view["modules"] =
+                json!({"items":plan.items,"ids":summary["subtasks"],"cards":r.module_cards()});
+        }
         Ok(Accepted {
             slot: pos,
             step: state,

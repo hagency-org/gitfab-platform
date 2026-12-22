@@ -62,11 +62,11 @@ fn draft(p: &Project, request: &str) -> Result<(String, Order)> {
     Ok((body, order))
 }
 
-pub(crate) fn check(p: &Project, record: &Value) -> Result<()> {
+pub(crate) fn check(p: &Project, record: &Value) -> Result<Vec<super::modules::Module>> {
     let request = record["request"]
         .as_str()
         .context("preview request absent")?;
-    let (body, _) = draft(p, request)?;
+    let (body, order) = draft(p, request)?;
     ensure!(
         record.as_object().is_some_and(|o| o.len() == 9)
             && record["schema"] == "gitfab.preview.v1"
@@ -95,7 +95,8 @@ pub(crate) fn check(p: &Project, record: &Value) -> Result<()> {
         record["remaining_bytes"] == remaining,
         "incorrect residual size"
     );
-    Ok(())
+    // Expose draft criteria only. Never expose a task ID or a decision in the preview.
+    Ok(super::modules::Plan::from_spec(p, &order.agents, &body, "preview", 1, "preview")?.items)
 }
 
 /// Estimate the initial payload with explicit placeholders and the same serializers as dispatch.
@@ -116,13 +117,15 @@ pub fn preview(raw: &[u8]) -> Result<Value> {
         rpc.len() <= 46_000,
         "initial packet exceeds worker capacity"
     );
-    let ticket = json!({"task_id":"preview","role":"implementer","round":0,
+    let mut ticket = json!({"task_id":"preview","role":"implementer","round":0,
          "spec_digest":"preview","revision":1,"attempt":0});
+    let plan = super::modules::Plan::from_spec(p, &order.agents, &body, "preview", 1, "preview")?;
+    let instructions = plan.annotate("implementer", &mut ticket, &d.instructions)?;
     let event = envelope(
         &p.id,
         "implementer",
         &order.agents.implementer,
-        &d.instructions,
+        &instructions,
         &data,
         &ticket,
     )?;

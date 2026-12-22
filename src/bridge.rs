@@ -5,6 +5,8 @@ pub(crate) mod agents;
 mod anchors;
 pub(crate) mod recovery;
 mod space;
+pub(crate) mod subtasks;
+pub(crate) use subtasks::child_id;
 
 use crate::{
     Hagency, Mode,
@@ -252,6 +254,8 @@ impl Bridge {
                 .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
             "malformed board id"
         );
+        r.check_modules()?;
+        self.sync_modules(item, &board_id)?;
         let path = format!("/tasks/{board_id}");
         let task = self.board(true, &path, None)?;
         let wanted = if r.stage == Stage::Reporting {
@@ -266,10 +270,11 @@ impl Bridge {
             self.board(false,&format!("{path}/move"),Some(json!({"idempotencyKey":format!("{key}-move-{version}"),"expectedVersion":version,"state":wanted,"position":"append"})))?;
         }
         let body = message(r, &board_id, &item.action, &self.store.config.public_url);
+        let comment = board_comment(r, &body);
         let result = self.board(
             false,
             &format!("{path}/comments"),
-            Some(json!({"idempotencyKey":format!("{key}-comment"),"body":body})),
+            Some(json!({"idempotencyKey":format!("{key}-comment"),"body":comment})),
         )?;
         let comment_id = txt(&result["comment"], "id")?;
         let detail = self.board(true, &path, None)?;
@@ -290,7 +295,7 @@ impl Bridge {
                         && row["author"] == self.h.coordinator
                         // Hagency normalizes board comments. Matrix and the signed
                         // milestone must retain every original byte, including LF.
-                        && row["body"] == body.trim()
+                        && row["body"] == comment.trim()
                 })
             }) {
                 break;
@@ -494,7 +499,25 @@ impl Bridge {
     }
 }
 
-fn message(run: &Run, board_id: &str, action: &str, url: &str) -> String {
+pub(crate) fn board_comment(run: &Run, body: &str) -> String {
+    if body.len() <= 8192 {
+        return body.to_owned();
+    }
+    // Keep the full original in the room, not a truncated approval or partial URL.
+    format!(
+        "{} · {} · {} · v{}\nSpec v{} · {}\n长消息请核对原讨论串 {} 的完整内容。\n完整消息摘要 {}",
+        run.project.id,
+        run.id,
+        run.stage.title(),
+        run.version,
+        run.spec.revision,
+        run.spec.digest,
+        run.input.root,
+        gitfab_events::canonical::sha256(body.as_bytes())
+    )
+}
+
+pub(crate) fn message(run: &Run, board_id: &str, action: &str, url: &str) -> String {
     use std::fmt::Write as _;
     let mode = match run.mode {
         Mode::Rehearsal => "隔离演练",
@@ -524,6 +547,16 @@ fn message(run: &Run, board_id: &str, action: &str, url: &str) -> String {
     );
     if run.stage == Stage::AwaitingSpec {
         let _ = write!(out, "\n\n{}", run.spec.body);
+    }
+    if let Some(plan) = &run.module_plan {
+        for (m, card) in plan.items.iter().zip(run.module_cards()) {
+            let _ = write!(
+                out,
+                "\n{} · {}",
+                m.title,
+                card["status"].as_str().unwrap_or("等待同步")
+            );
+        }
     }
     if let Some(b) = &run.build {
         let label = if run.ui_order() {
@@ -592,6 +625,10 @@ pub fn card(run: &Run, board_id: &str, body: &str) -> Result<Value> {
         "m.mentions":{"user_ids":[]},
         "io.gitfab.task.v1":{"task_id":run.id,"board_id":board_id,"project":run.project.id,"stage":run.stage,"round":run.round,
             "owner":run.input.sender,"supervisor":"GitFab","spec":run.spec.digest,"tokens":run.tokens,"version":run.version}});
+    if let Some(plan) = &run.module_plan {
+        c["io.gitfab.task.v1"]["module_plan"] = json!(crate::digest(plan)?);
+        c["io.gitfab.task.v1"]["modules"] = json!(run.module_cards());
+    }
     if let Some(d) = run
         .current_deployment()
         .filter(|_| run.project.production.is_some() || run.restored.is_some())

@@ -47,7 +47,19 @@ async function start(browser, project) {
 async function save(page, name) {
   if (saved) {
     fs.mkdirSync(saved, { recursive: true, mode: 0o700 });
-    await page.screenshot({ path: path.join(saved, name + ".png"), fullPage: true });
+    // Capture a single painted viewport. Some headless hosts repeat the first tile
+    // when Chromium composites a tall full-page capture from multiple surfaces.
+    const size = page.viewportSize();
+    const offset = await page.evaluate(() => [scrollX, scrollY]);
+    const height = await page.evaluate(() => document.documentElement.scrollHeight);
+    try {
+      await page.setViewportSize({ width: size.width, height: Math.max(size.height, height) });
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.screenshot({ path: path.join(saved, name + ".png") });
+    } finally {
+      await page.setViewportSize(size);
+      await page.evaluate(([x,y]) => scrollTo(x, y), offset);
+    }
   }
 }
 async function fits(page) {
@@ -62,7 +74,7 @@ async function main() {
   const browser = await chromium.launch({
     executablePath: chrome,
     headless: true,
-    args: ["--no-proxy-server"],
+    args: ["--no-proxy-server", "--disable-gpu"],
   });
   try {
     const p = await start(browser, "DEMO-01");
@@ -101,6 +113,27 @@ async function main() {
         assert.ok(body.includes("# " + id + " · ") && body.includes("对照测试摘要"));
         (rows.previews ||= {})[id] = hash;
         if (id === "DEMO-01") await save(p, "draft");
+        assert.equal(new URL(p.url()).hash, "#" + id + "/spec");
+        const cards = p.locator(".module-preview details");
+        assert.equal(await cards.count(), 5);
+        assert.match(await p.locator(".module-preview").textContent(), /尚未派工/);
+        for (let m = 0; m < 5; m++) {
+          const part = cards.nth(m);
+          await part.locator("summary").click();
+          assert.equal(await part.getAttribute("open"), "");
+          const title = await part.locator("summary").textContent();
+          assert.ok(title.includes(["强编码", "强编码", "强测试", "强审查", "发布与探活"][m]));
+          if (m < 2) assert.ok(body.includes(await part.locator(".note").textContent()));
+        }
+        assert.match(await cards.nth(2).textContent(), /依赖 01、02/);
+        (rows.modules ||= {})[id] = await cards.count();
+        await p.getByText("展开完整 Spec 预览", { exact: true }).click();
+        for (const size of sizes) {
+          await p.setViewportSize(size);
+          await fits(p);
+        }
+        await p.setViewportSize(sizes[0]);
+        if (id === "DEMO-01") await save(p, "module-preview");
       }
       const draft = await p.locator("#detail pre").last().textContent();
       assert.ok(draft.startsWith("@") && draft.includes(" " + id + " ") && !draft.includes(" UI "));

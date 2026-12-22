@@ -385,7 +385,7 @@ function overview(s) {
  ${kv("Spec 版本", `v${r.spec.revision}　${r.spec.approved_by ? "已确认 " + esc(r.spec.approved_by) : "待确认"}`)}
  ${teamSummary(r)}
  ${checksSummary(r)}
- ${kv("任务拆解", r.modules.length ? r.modules.map((x) => tag(lab && x === "独立审查" ? "规则审查" : x)).join(" ") : "确认 Spec 后生成")}
+ ${r.module_plan ? moduleDetails(r,model.module_view) : kv("任务拆解", r.modules.length ? r.modules.map((x) => tag(lab && x === "独立审查" ? "规则审查" : x)).join(" ") : "确认 Spec 后生成")}
  ${r.order?.ui ? orderSummary(r) : kv("仓库", esc(r.project.repo) + "　" + tag(lab ? "本地 Git" : r.project.backend, "blue"))}
  ${b && !r.order?.ui ? kv("代码与测试", freshLink(b.commit_url, b.sha.slice(0, 10)) + "　" + freshLink(b.pr, lab ? "分支差异" : "PR") + "　" + freshLink(b.report, b.tests_passed ? "测试通过" : "测试失败")) : ""}
  ${b && !lab && !r.order?.ui ? kv("平台检查", esc({ none: "未配置", success: "通过", pending: "等待中", failure: "失败" }[b.checks] || b.checks) + " · 审查 " + esc(b.platform_review)) : ""}
@@ -462,11 +462,13 @@ function audit(s) {
   const refs = obs
     ? `<p>独立成员已核对 ${obs.events.length} 对消息与看板评论，审批绑定 Spec v${r.spec.revision}。</p>`
     : "";
+  const moduleLabels = new Map((r.module_plan?.items || []).map((m) => ["card/" + m.key, m.title]));
+  const searchModules = { ...l.by_module, ...Object.fromEntries(moduleLabels) };
   const selector = (field, label, options) =>
     `<label>${label}<select id="search-${field}"><option value="">全部</option>${Object.keys(options)
       .map(
         (x) =>
-          `<option value="${esc(x)}" ${searchParams[field] === x ? "selected" : ""}>${esc(x)}</option>`,
+          `<option value="${esc(x)}" ${searchParams[field] === x ? "selected" : ""}>${esc(field === "module" && moduleLabels.has(x) ? "子任务 · " + moduleLabels.get(x) : x)}</option>`,
       )
       .join("")}</select></label>`;
   const download = evidence.bundle?.ok
@@ -500,7 +502,8 @@ function audit(s) {
  <div class="panel slab">${download}<div class="between"><h3>交付文件</h3><small>${files.length} 个文件</small></div>
  ${files.map((f) => `<div class="file">${icon("file")}<a href="${artifact(f)}" rel="noopener" target="_blank">${esc(f)}</a><a class="dl" href="${artifact(f, true)}" aria-label="下载 ${esc(f)}" download>${icon("down")}</a></div>`).join("")}</div></div>
  <section class="panel slab lookup"><div class="between"><h3>Git 记忆检索</h3><small>${findings ? findings.length + " 条匹配记录" : "按本次运行筛选"}</small></div>
- <div class="lookup-form">${selector("module", "模块", l.by_module)}${selector("spec", "Spec", l.by_spec)}${selector("contributor", "贡献者", l.by_contributor)}${btn("search", "检索", "primary", "list")}</div>
+ <div class="lookup-form">${selector("module", "模块", searchModules)}${selector("spec", "Spec", l.by_spec)}${selector("contributor", "贡献者", l.by_contributor)}${btn("search", "检索", "primary", "list")}</div>
+ ${searchParams.module?.startsWith("card/") ? "<p>同一轮实现与测试共用签名事件。跨子任务核对计量时请按事件编号去重。</p>" : ""}
  ${findings ? findings.map(({ event, context }) => `<details><summary>${esc(event.module)} · ${esc(actions[event.action] || event.action)} · ${esc(event.contributor)} <code>+${event.token_delta}</code></summary><pre>${esc(JSON.stringify({ event, operation: context.operation }, null, 2))}</pre></details>`).join("") || "<p>没有符合条件的记录。</p>" : ""}
  </section>`;
 }

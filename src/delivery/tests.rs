@@ -276,6 +276,19 @@ fn the_board_does_not_upgrade_preview_or_control_to_approval() {
         assert_eq!(d["project"], r["id"]);
         assert!(r["newTask"].is_null());
         assert_eq!(d["mode"], "preview");
+        let modules = r["candidate"]["modulePreview"].as_array().unwrap();
+        assert_eq!(modules.len(), 5);
+        assert_eq!(modules[2]["requires"], json!(["behavior", "limits"]));
+        assert!(modules.iter().all(|m| m.get("task_id").is_none()
+            && m.get("state").is_none()
+            && m.get("spec_digest").is_none()));
+        assert!(modules[0]["route"].as_str().unwrap().contains("待授权"));
+        assert!(
+            d["body"]
+                .as_str()
+                .unwrap()
+                .contains(modules[0]["scope"].as_str().unwrap())
+        );
     }
     b.update("DEMO-01/preview.json", |v| {
         v["body"] = json!("pretend approval");

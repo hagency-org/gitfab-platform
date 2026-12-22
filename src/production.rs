@@ -1,5 +1,6 @@
 //! Extra invariants for projects delivered from an existing, approved application tree.
 pub(crate) mod increments;
+pub(crate) mod modules;
 pub(crate) mod preview;
 use crate::{
     Config, Mode, digest,

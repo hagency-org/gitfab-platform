@@ -816,3 +816,214 @@ fn validate_request_and_wire_size_after_utf8_and_json_escaping() {
     d["current"] = json!("ghp_forbidden");
     assert!(prompt(&r, "核对", &d).is_err());
 }
+
+// @spec: modules/contract
+#[test]
+fn five_plans_are_bound_to_approved_business_tests_and_dependencies() {
+    let mut captured = BTreeSet::new();
+    for n in 1..=5 {
+        let (mut c, mut i) = scoped();
+        let id = format!("DEMO-0{n}");
+        let p = &mut c.projects[0];
+        p.id.clone_from(&id);
+        i.project.clone_from(&id);
+        let pin = p.production.as_mut().unwrap();
+        pin.proposal = pin.proposal.replace("DEMO-01", &id);
+        pin.proposal_digest = sha256(pin.proposal.as_bytes());
+        let mut r = Run::new(&c, i, 100).unwrap();
+        assert!(r.module_plan.is_none());
+        r.advance(
+            &Action::Human(Human::Decide {
+                approve: false,
+                revision: 1,
+                spec_digest: r.spec.digest.clone(),
+            }),
+            OWNER,
+            "$denied",
+            110,
+        )
+        .unwrap();
+        assert!(r.module_plan.is_none());
+        r.advance(
+            &Action::Human(Human::Revise {
+                body: "补充一个边界条件".into(),
+            }),
+            OWNER,
+            "$revision",
+            120,
+        )
+        .unwrap();
+        assert!(r.module_plan.is_none());
+        r.advance(&decision(&r), OWNER, "$approved", 130).unwrap();
+        let plan = r.module_plan.as_ref().unwrap();
+        assert_eq!(plan.revision, 2);
+        assert_eq!(plan.spec_digest, r.spec.digest);
+        assert_eq!(plan.task_id, r.id);
+        assert_eq!(plan.items.len(), 5);
+        let mut seen = BTreeSet::new();
+        for m in &plan.items {
+            assert!(m.requires.iter().all(|k| seen.contains(k)));
+            assert!(seen.insert(m.key));
+            assert!(!m.capability.is_empty() && !m.route.is_empty() && !m.scope.is_empty());
+            assert_ne!(m.test, "");
+        }
+        assert_eq!(plan.items[2].requires.len(), 2);
+        for m in &plan.items[..2] {
+            assert!(r.spec.body.contains(&m.scope));
+            assert!(captured.insert(m.test.clone()));
+            assert!(increments::definition(&id).unwrap().text.contains(&m.scope));
+        }
+        assert_eq!(
+            plan.items[0].route,
+            r.order.as_ref().unwrap().agents.implementer
+        );
+        assert_eq!(
+            plan.items[3].route,
+            r.order.as_ref().unwrap().agents.reviewer
+        );
+        assert_ne!(plan.items[0].route, plan.items[3].route);
+        for k in 0..5 {
+            let mut bad = r.clone();
+            let p = bad.module_plan.as_mut().unwrap();
+            match k {
+                0 => p.items[0].test.clear(),
+                1 => p.items[3].route.clone_from(&plan.items[0].route),
+                2 => p.revision -= 1,
+                3 => p.items[2].requires.clear(),
+                _ => bad.module_plan = None,
+            }
+            assert!(
+                bad.advance(&Action::Start(Job::Execute), "supervisor", "start", 140)
+                    .is_err()
+            );
+        }
+    }
+    assert_eq!(captured.len(), 10);
+}
+
+// @spec: modules/route
+#[test]
+fn one_ticket_per_role_and_shared_frozen_plan() {
+    use crate::bridge::agents::prompt;
+    let r = in_progress();
+    let d = json!({"spec":r.spec,"project":r.project,"round":0});
+    let event = prompt(&r, "实现", &d).unwrap();
+    let it = &event["io.gitfab.assignment.v1"];
+    assert_eq!(it["modules"], json!(["behavior", "limits"]));
+    let (mut review, v) = candidate();
+    let packet = json!({"spec":review.spec,"binding":{"sha":v.sha,"report_digest":v.report_digest,
+        "spec_digest":v.spec_digest}});
+    let second = prompt(&review, "复核", &packet).unwrap();
+    let rt = &second["io.gitfab.assignment.v1"];
+    assert_eq!(rt["modules"], json!(["review"]));
+    assert_eq!(it["module_plan"], rt["module_plan"]);
+    assert_eq!(it["module_plan"], digest(&r.module_plan).unwrap());
+    assert_ne!(it["role"], rt["role"]);
+    assert!(
+        event["body"]
+            .as_str()
+            .unwrap()
+            .contains("compare_complete_sha")
+    );
+    assert!(
+        second["body"]
+            .as_str()
+            .unwrap()
+            .contains("reject_malformed_sha")
+    );
+    review.round = 1;
+    assert!(prompt(&review, "复核", &packet).is_err());
+    review.round = 0;
+    review.module_plan.as_mut().unwrap().items.swap(0, 1);
+    assert!(prompt(&review, "复核", &packet).is_err());
+    let mut bad = r.clone();
+    bad.module_plan = None;
+    assert!(prompt(&bad, "实现", &d).is_err());
+    assert!(
+        prompt(
+            &r,
+            "实现",
+            &json!({"spec":r.spec,"project":r.project,"round":1})
+        )
+        .is_err()
+    );
+}
+
+// @spec: modules/progress
+#[test]
+fn a_returned_round_must_not_inherit_a_pass_or_issue_a_second_order() {
+    let mut r = in_progress();
+    let states = |r: &Run| {
+        r.module_cards()
+            .iter()
+            .map(|v| v["state"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        states(&r),
+        ["in_progress", "in_progress", "todo", "todo", "todo"]
+    );
+    r.advance(
+        &Action::Interrupted {
+            reason: "网络中断".into(),
+        },
+        "supervisor",
+        "stop",
+        125,
+    )
+    .unwrap();
+    assert_eq!(
+        states(&r),
+        ["blocked", "blocked", "blocked", "todo", "todo"]
+    );
+    r.advance(
+        &Action::Human(Human::Fail {
+            note: "已核实".into(),
+        }),
+        OWNER,
+        "$end",
+        126,
+    )
+    .unwrap();
+    assert_eq!(states(&r), ["blocked"; 5]);
+    let (mut r, mut v) = candidate();
+    assert_eq!(states(&r), ["done", "done", "done", "in_review", "todo"]);
+    let plan = r.module_plan.clone();
+    v.verdict = Decision::Reject;
+    r.advance(&Action::Reviewed(v), "agent/reviewer", "review-1", 150)
+        .unwrap();
+    assert_eq!(states(&r), ["todo"; 5]);
+    assert_eq!(r.round, 1);
+    assert_eq!(r.module_plan, plan);
+    assert!(r.module_cards().iter().all(|v| v["round"] == 1));
+    r.advance(&Action::Start(Job::Execute), "supervisor", "job-2", 160)
+        .unwrap();
+    assert_eq!(
+        states(&r),
+        ["in_progress", "in_progress", "todo", "todo", "todo"]
+    );
+    let mut failed = r.build.clone().unwrap();
+    failed.tests_passed = false;
+    failed.agent = Some(Box::new(call(&r, "implementer")));
+    r.advance(&Action::Built(failed), "supervisor", "result-2", 170)
+        .unwrap();
+    assert_eq!(
+        states(&r),
+        ["blocked", "blocked", "blocked", "todo", "todo"]
+    );
+    let (mut r, v) = candidate();
+    r.advance(&Action::Reviewed(v), "agent/reviewer", "approved", 150)
+        .unwrap();
+    assert_eq!(states(&r), ["done", "done", "done", "done", "blocked"]);
+    for (phase, expected) in [
+        (Stage::Releasing, "in_progress"),
+        (Stage::Complete, "done"),
+        (Stage::RolledBack, "blocked"),
+        (Stage::Restoring, "in_progress"),
+    ] {
+        r.stage = phase;
+        assert_eq!(states(&r)[4], expected);
+    }
+}
+
+mod module_cases;

@@ -159,13 +159,7 @@ impl Bridge {
             "expected a published task in this room"
         );
         let board = state.board_id.context("no task card")?;
-        ensure!(
-            board.starts_with("tsk_")
-                && board
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-            "invalid task id"
-        );
+        ensure!(super::child_id(&board), "invalid task id");
         let path = format!("/tasks/{board}");
         let detail = self.board(true, &path, None)?;
         ensure!(
@@ -200,7 +194,7 @@ impl Bridge {
             let expected = card(&saved, &board, &body)?;
             ensure!(
                 linked["author"] == self.h.coordinator
-                    && linked["body"] == body.trim()
+                    && linked["body"] == super::board_comment(&saved, &body).trim()
                     && content["body"] == body
                     && content["io.gitfab.task.v1"] == expected["io.gitfab.task.v1"]
                     && content["m.relates_to"]["rel_type"] == "m.thread"
@@ -233,6 +227,11 @@ impl Bridge {
         if run.project.production.is_some() {
             evidence["origin"] = json!({"base":self.h.base,"project":self.h.project,
                  "space":space.context("production requires a verified Space origin")?});
+        }
+        if let Some(plan) = &run.module_plan {
+            let ids = self.verify_modules(run, &board)?;
+            evidence["module_plan"] = json!(crate::digest(plan)?);
+            evidence["subtasks"] = json!(ids);
         }
         let observation = self.store.sign_manifest(&evidence)?;
         handoff::validate_anchors(

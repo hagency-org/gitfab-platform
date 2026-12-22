@@ -264,6 +264,8 @@ pub struct Run {
     pub stage: Stage,
     pub spec: Spec,
     pub modules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) module_plan: Option<crate::production::modules::Plan>,
     pub round: u8,
     pub build: Option<Build>,
     pub review: Option<Review>,
@@ -464,6 +466,7 @@ impl Run {
             stage: Stage::AwaitingSpec,
             spec,
             modules: vec![],
+            module_plan: None,
             round: 0,
             build: None,
             review: None,
@@ -612,7 +615,13 @@ impl Run {
                     self.check_production_approval(actor, source)?;
                     self.spec.approved_by = Some(actor.into());
                     self.spec.approval_event = Some(source.to_owned());
-                    self.modules = self.plan_modules();
+                    if self.project.production.is_some() {
+                        let plan = crate::production::modules::Plan::make(self)?;
+                        self.modules = plan.titles();
+                        self.module_plan = Some(plan);
+                    } else {
+                        self.modules = self.plan_modules();
+                    }
                     self.stage = S::Queued;
                     C::new("plan", "succeeded", "spec_approved", 1)
                 } else {
@@ -919,6 +928,7 @@ impl Run {
     ) -> Result<Change> {
         use Change as C;
         use Stage as S;
+        self.check_modules()?;
         let mut next = self.clone();
         let c = match action {
             Action::Human(command) => next.on_human(command, actor, source, now)?,

@@ -86,6 +86,13 @@ fn verify_transition(
 ) -> Result<()> {
     let actor = t["actor_id"].as_str().context("actor")?;
     let n = now.version;
+    if now.module_plan.is_some() {
+        ensure!(
+            t["modules"] == json!(now.module_cards()),
+            "inconsistent module progress"
+        );
+    }
+
     if let Some(mut before) = before {
         let action: Action = serde_json::from_value(state["operation"].clone())?;
         let change = before.advance(
@@ -519,6 +526,15 @@ fn verify_files(files: &Files, keys: &Path) -> Result<Value> {
         "stage":run.stage,"version":release.tag,"sha":b.sha,"image":deployment.image,"image_ref":deployment.image_ref,
         "rollback":run.rollback,"tokens":summary["token_total"],"files":files.len(),"blackbox":passed,
         "key_events":schema::KEY_EVENT_TYPES,"ledger_digest":summary["ledger_digest"]});
+    if let Some(plan) = &run.module_plan {
+        let ids: Vec<String> = serde_json::from_value(snapshot["subtasks"].clone())?;
+        let parent = snapshot["board_id"]
+            .as_str()
+            .context("no parent for module tasks")?;
+        crate::store::modules::binding(&run, parent, &ids)?;
+        report["module_plan"] = json!(digest(plan)?);
+        report["subtasks"] = json!(ids);
+    }
     if let Some(d) = &run.restored {
         report["restored"] = json!(d);
     }
@@ -540,7 +556,16 @@ fn collect(store: &Store, id: &str) -> Result<Files> {
     let mut files = Files::new();
     files.insert("events.jsonl".into(), events.into_bytes());
     files.insert("context.jsonl".into(), context.into_bytes());
-    put(&mut files, "task.json", &json!(snap))?;
+    let mut task = json!(snap);
+    if run.module_plan.is_some() {
+        let parent = snap.board_id.as_deref().context("missing parent task")?;
+        task["subtasks"] = json!(
+            store
+                .module_ids(run, parent)?
+                .context("missing module binding")?
+        );
+    }
+    put(&mut files, "task.json", &task)?;
     put(&mut files, "ledger.json", &ledger)?;
     for name in ["workshop.pub", "runner.pub"] {
         files.insert(name.into(), bytes(&store.home.join("keys").join(name))?);

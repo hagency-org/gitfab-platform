@@ -12,7 +12,7 @@ const KEYS: [&str; 2] = ["behavior", "limits"];
 pub(crate) struct Gate {
     pub(crate) text: &'static str,
     pub(crate) digest: String,
-    tests: [&'static str; 2],
+    pub(super) tests: [&'static str; 2],
 }
 
 macro_rules! project {

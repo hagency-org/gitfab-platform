@@ -61,3 +61,14 @@ CREATE TRIGGER IF NOT EXISTS assignment_observations_frozen BEFORE UPDATE ON ass
 BEGIN SELECT RAISE(ABORT,'append only'); END;
 CREATE TRIGGER IF NOT EXISTS assignment_observations_keep BEFORE DELETE ON assignment_observations
 BEGIN SELECT RAISE(ABORT,'append only'); END;
+
+-- Child cards mirror a single approved order. The signed mapping is retained
+-- across retries so a missing or unlinked child can never trigger a replacement.
+CREATE TABLE IF NOT EXISTS module_bindings(
+ run TEXT PRIMARY KEY REFERENCES runs(id),
+ binding TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS module_bindings_fixed BEFORE UPDATE ON module_bindings
+BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TRIGGER IF NOT EXISTS module_bindings_retained BEFORE DELETE ON module_bindings
+BEGIN SELECT RAISE(ABORT,'append only'); END;
