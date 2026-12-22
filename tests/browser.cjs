@@ -64,6 +64,14 @@ async function main() {
     assert.match(await page.locator("article").innerText(), new RegExp(run));
     assert.equal(await page.locator("#role").innerText(), "只读 · 登录");
     await shot("studio");
+    await page.click("[data-action=runtime]");
+    await page.waitForSelector("#probe .badge");
+    assert.ok((await page.locator("#probe").innerText()).includes(selected.run.project.port));
+    assert.equal(await page.locator('#probe a[href$="/health"]').count(), 1);
+    assert.equal(await page.locator('#probe a[href$="/version"]').count(), 1);
+    await viewport(390, 844);
+    await page.click("#cancel");
+    await viewport(1440, 960);
     const picker = page.locator(".project-picker");
     const cards = picker.locator("button");
     const visibleRuns = () =>
@@ -108,6 +116,7 @@ async function main() {
     await page.click('[data-revision="1"]');
     await page.waitForSelector("[data-action=now]");
     assert.equal(await page.locator("article .controls button").count(), 0);
+    assert.equal(await page.locator("[data-action=runtime]").count(), 0);
     assert.match(await page.locator("article").innerText(), /历史回放/);
     await page.click("[data-action=now]");
     await page.waitForSelector("[data-action=audit]");
@@ -115,6 +124,7 @@ async function main() {
     await page.waitForSelector(".monitor");
     assert.equal(await page.locator(".monitor strong").innerText(), String(selected.run.tokens));
     assert.equal(await page.locator(".projects button").count(), all.projects.length);
+    assert.equal(await page.locator(".monitor [data-action=runtime]").count(), 1);
     await shot("monitor");
     await viewport(1366, 768);
     await shot("monitor-1366");
@@ -210,6 +220,17 @@ async function main() {
     assert.equal(sheet.mode, "rehearsal");
     const deliver = sheet.links.filter((l) => l.kind === "delivery" && l.verified_index);
     const restored = sheet.links.filter((l) => l.kind === "rollback" && l.verified_index);
+    assert.ok([...deliver, ...restored].every((l) => l.matrix));
+    // Local exercises must remain visible without replacing the latest room evidence.
+    const latest = new Map();
+    for (const r of all.runs) {
+      if (r.pending || !["complete", "rolled_back"].includes(r.stage)) continue;
+      const state = await (await context.request.get(base + "api/state?run=" + r.id)).json();
+      const matrix = state.selected.run.input.matrix;
+      const key = [r.project, r.stage, matrix].join("/");
+      if (!latest.has(key)) latest.set(key, r.id);
+    }
+    assert.deepEqual(sheet.links.map((l) => l.id).sort(), [...latest.values()].sort());
     const pairs = deliver.filter((d) =>
       restored.some(
         (b) =>

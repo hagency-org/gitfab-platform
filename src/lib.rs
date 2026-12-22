@@ -5,6 +5,7 @@ pub mod checklist;
 pub mod domain;
 pub mod handoff;
 pub mod reports;
+mod runtime;
 pub mod store;
 pub mod web;
 pub mod worker;

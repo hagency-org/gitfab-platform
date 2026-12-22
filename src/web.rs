@@ -248,6 +248,7 @@ async fn dashboard(cx: &Cx) -> Result<impl View> {
           <dialog id="modal"></dialog>
           <div id="toast" role="status"></div>
           <script>(Unescaped::new_unchecked(include_str!("../ui/checklist.js")))</script>
+          <script>(Unescaped::new_unchecked(include_str!("../ui/runtime.js")))</script>
           <script>(Unescaped::new_unchecked(include_str!("../ui/app.js")))</script>
         </body>
       </html>
@@ -285,6 +286,18 @@ async fn state(cx: &Cx) -> Result<Json<Value>> {
 async fn acceptance(cx: &Cx) -> Result<Json<Value>> {
     let store = app(cx)?.store;
     perform(move || crate::checklist::snapshot(&store)).await
+}
+#[route(GET "./api/runtime")]
+async fn runtime(cx: &Cx) -> Result<Json<Value>> {
+    let store = app(cx)?.store;
+    let id = param(cx, "run")?;
+    perform(move || crate::runtime::inspect(&store, &id)).await
+}
+
+#[route(POST "./api/samples")]
+async fn samples(cx: &Cx, Json(request): Json<crate::runtime::Example>) -> Result<Json<Value>> {
+    let store = authed(cx)?.store;
+    perform(move || crate::runtime::exercise(&store, &request)).await
 }
 #[route(POST "./api/acceptance")]
 async fn annotation(

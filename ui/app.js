@@ -299,7 +299,7 @@ function studio() {
 }
 function runHeader(s) {
   const r = s.run;
-  return `<div class="between"><div class="row"><code class="small">${esc(r.project.id)}</code>${chip(r.stage)}${s.pending ? tag("待同步 " + s.pending, "orange") : ""}${revision ? tag("历史回放 · v" + revision, "blue") : ""}</div><div class="row">${revision ? btn("now", "回到最新") : btn("copy", "复制链接", "flat", "copy")}</div></div>
+  return `<div class="between"><div class="row"><code class="small">${esc(r.project.id)}</code>${chip(r.stage)}${s.pending ? tag("待同步 " + s.pending, "orange") : ""}${revision ? tag("历史回放 · v" + revision, "blue") : ""}</div><div class="row">${revision ? btn("now", "回到最新") : btn("copy", "复制链接", "flat", "copy") + runtimeButton(r)}</div></div>
  <h2>${esc(r.project.title)}</h2><div class="meta">${icon("branch")}<code>${r.id}</code> · ${esc(r.input.matrix ? "Hagency 房间" : "本机演练")} · ${when(r.updated_ms)} · 返工 ${r.round}/2</div>
  ${stagesUI(r)}
  ${s.last_error ? `<div class="alert">回写待重试　${esc(s.last_error)}</div>` : ""}
@@ -420,7 +420,7 @@ function monitor(s) {
  <div class="monitor"><div class="panel slab"><h3>执行队伍</h3>${agents.map(([name, role, state]) => `<div class="agent"><span>${name[0]}</span><div><b>${name}</b><small>${role}</small></div>${tag(state, state === "等待" ? "" : "green")}</div>`).join("")}</div>
  <div class="panel slab"><div class="between"><h3>签名事件</h3>${tag(s.events.filter((e) => e.key_event).length + " 个关键事件", "blue")}</div>${timeline(s, 7)}</div>
  <div class="panel slab"><div class="between"><h3>Open Token</h3><strong>${r.tokens}</strong></div><svg class="chart" viewBox="0 0 420 110" role="img" aria-label="演示计量累计曲线"><path d="M10 16H410M10 56H410M10 96H410" stroke="#364356" stroke-dasharray="4 6"/><polyline points="${points.map((p) => p.join(",")).join(" ")}" stroke="#ff8658" stroke-width="3.5" fill="none"/>${points.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="4" fill="#ff8658"/>`).join("")}</svg>
- <h3>部署回执</h3>${d ? kv("版本", esc(d.tag)) + kv("提交", short(d.sha, 13)) + kv("探活", tag("已通过", "green")) : `<p class="blank">等待部署</p>`}</div></div>
+ <div class="between"><h3>部署回执</h3>${runtimeButton(r)}</div>${d ? kv("版本", esc(d.tag)) + kv("提交", short(d.sha, 13)) + kv("部署时探活", d.healthy ? tag("已通过", "green") : tag("失败", "red")) : `<p class="blank">等待部署</p>`}</div></div>
  <div class="projects">${model.projects
    .map((p) => {
      const task = model.runs.find((t) => t.project === p.id);
@@ -579,7 +579,7 @@ async function refresh() {
     toast("无法获取任务状态，正在重试。");
   }
 }
-function dialog(title, content, submit, task) {
+function dialog(title, content, submit, task, after) {
   const d = $("modal");
   d.innerHTML = `<form><div class="between"><h2>${esc(title)}</h2><button type="button" id="dismiss" aria-label="关闭">×</button></div>${content}<div class="error" role="alert"></div><div class="right"><button type="button" class="btn" id="cancel">取消</button><button type="submit" class="btn primary">${esc(submit)}</button></div></form>`;
   $("dismiss").onclick = $("cancel").onclick = () => d.close();
@@ -595,6 +595,7 @@ function dialog(title, content, submit, task) {
       revision = null;
       nav();
       await refresh();
+      if (!d.open) after?.();
     } catch (error) {
       d.querySelector(".error").textContent = error.message;
       roleLabel();
@@ -605,7 +606,7 @@ function dialog(title, content, submit, task) {
   };
   d.showModal();
 }
-function login() {
+function login(after) {
   dialog(
     "连接操作端",
     `<p>输入此实例的操作凭据。凭据只保存在当前标签页，退出即清除。</p><label>操作凭据<input autocomplete="off" name="token" type="password" required minlength="32" placeholder="读取实例目录中的 operator.token"></label>`,
@@ -616,6 +617,7 @@ function login() {
       sessionStorage.setItem("gitfab-operator", token);
       toast("已连接操作端");
     },
+    after,
   );
 }
 function create() {
@@ -695,6 +697,8 @@ document.addEventListener("click", async (e) => {
     render();
   } else if (d.annotate) {
     editCheck(d.annotate);
+  } else if (d.action === "runtime") {
+    showRuntime(model.selected.run);
   } else if (d.action === "export-sheet") {
     try {
       await downloadSheet();

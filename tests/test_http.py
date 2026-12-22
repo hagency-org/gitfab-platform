@@ -178,6 +178,15 @@ class Api(unittest.TestCase):
         self.assertEqual(self.request("tasks", dict(req, request="x" * 40000))[0], 413)
         self.assertIsNone(self.state())
         run = self.create("安全检查")
+        example = {"run": run["id"], "revision": run["version"]}
+        self.assertEqual(self.request("samples", example, False)[0], 403)
+        self.assertEqual(self.request("samples", example, extra={"Origin": "https://other.invalid"})[0], 403)
+        for extra in ({"port": 9090}, {"image": "anything"}, {"command": "echo"}):
+            self.assertEqual(self.request("samples", {**example, **extra})[0], 400)
+        self.assertEqual(self.request("samples", example)[0], 400)
+        self.assertEqual(self.request("runtime?run=" + run["id"], login=False)[0], 400)
+        self.assertEqual(self.request("runtime?run=unknown", login=False)[0], 400)
+        self.assertEqual(self.state()["run"], run)
         for name in [
             "../operator.token",
             "..%2Fkeys%2Fworkshop.key",

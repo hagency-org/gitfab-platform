@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn root() -> Result<PathBuf> {
+pub(crate) fn root() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("GITFAB_ROOT") {
         let path = PathBuf::from(dir).canonicalize()?;
         ensure!(
@@ -143,7 +143,28 @@ fn run_adapter(store: &Store, run: &Run, job: Job) -> Result<Action> {
         .arg(source.join("scripts/job.py"))
         .arg(&store.home)
         .arg(bin)
-        .current_dir(&source)
+        .current_dir(&source);
+    let (exit, bytes) = run_bounded(
+        &mut process,
+        &serde_json::to_vec(run)?,
+        Duration::from_secs(store.config.timeout_secs),
+    )?;
+    ensure!(
+        exit.success(),
+        "{} 执行失败，检查本机 logs/{}-{}.log",
+        job.name(),
+        run.id,
+        run.version
+    );
+    parse_result(store, run, job, &bytes)
+}
+
+pub(crate) fn run_bounded(
+    process: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, Vec<u8>)> {
+    process
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -156,14 +177,13 @@ fn run_adapter(store: &Store, run: &Run, job: Job) -> Result<Action> {
         out.by_ref().take(1_048_576).read_to_end(&mut bytes)?;
         Ok::<_, std::io::Error>(bytes)
     });
-    let input = serde_json::to_vec(run)?;
-    let sent = child.stdin.take().context("job input")?.write_all(&input);
+    let sent = child.stdin.take().context("job input")?.write_all(input);
     let started = Instant::now();
     let exit = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if started.elapsed() >= Duration::from_secs(store.config.timeout_secs) || sent.is_err() {
+        if started.elapsed() >= timeout || sent.is_err() {
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
             let _ = child.wait();
             bail!("执行超时或输入失败，请核对外部操作后再恢复");
@@ -173,14 +193,7 @@ fn run_adapter(store: &Store, run: &Run, job: Job) -> Result<Action> {
     let bytes = reader
         .join()
         .map_err(|_| anyhow::anyhow!("job output interrupted"))??;
-    ensure!(
-        exit.success(),
-        "{} 执行失败，检查本机 logs/{}-{}.log",
-        job.name(),
-        run.id,
-        run.version
-    );
-    parse_result(store, run, job, &bytes)
+    Ok((exit, bytes))
 }
 
 /// Move interrupted external work to manual inspection after a restart.

@@ -861,6 +861,36 @@ dialog::backdrop {
 dialog p {
   margin-top: 12px;
 }
+.runtime > .row {
+  margin: 8px 0 16px;
+}
+.runtime .kv {
+  grid-template-columns: 108px minmax(0, 1fr);
+  padding: 8px 0;
+}
+.runtime #probe,
+.runtime #sample-result:not(:empty) {
+  border-radius: 12px;
+  background: var(--tint);
+  padding: 15px;
+  overflow-wrap: anywhere;
+}
+.runtime #sample-result:not(:empty) {
+  margin-top: 18px;
+}
+.runtime details,
+.runtime pre {
+  background: var(--paper);
+}
+@media (max-width: 540px) {
+  dialog:has(.runtime) {
+    padding: 15px;
+  }
+  .runtime .kv {
+    grid-template-columns: 1fr;
+    gap: 1px;
+  }
+}
 label {
   display: block;
   margin-top: 18px;

@@ -109,19 +109,22 @@ fn references(store: &Store) -> Result<Vec<Value>> {
         } else {
             "rollback"
         };
-        if !found.insert((r.project.id.clone(), kind)) {
+        // Keep the newest run per origin. A local trial has no Matrix handoff and
+        // must never displace a room delivery (or stand in for a missing one).
+        if !found.insert((r.project.id.clone(), kind, r.input.matrix)) {
             continue;
         }
         let entry = handoff::readback(store, &r.id, r.version)?;
         let index = entry.as_ref().map(|e| &e["index"]);
-        let verified = index.is_some_and(|v| {
-            v["schema_version"] == handoff::FORMAT
-                && v["revision"] == r.version
-                && v["report"]["run"] == r.id
-                && v["report"]["stage"] == json!(r.stage)
-                && v["spec"] == r.spec.digest
-                && ring.verify(v).is_ok()
-        });
+        let verified = r.input.matrix
+            && index.is_some_and(|v| {
+                v["schema_version"] == handoff::FORMAT
+                    && v["revision"] == r.version
+                    && v["report"]["run"] == r.id
+                    && v["report"]["stage"] == json!(r.stage)
+                    && v["spec"] == r.spec.digest
+                    && ring.verify(v).is_ok()
+            });
         let result = if verified {
             index.map(|v| v["report"].clone())
         } else {

@@ -6,7 +6,8 @@ let sheet = null,
 const colors = { 已核验: "green", 未通过: "red", 受阻: "orange", 待核验: "" };
 const currentEdit = (id) =>
   sheet.edits[id]?.[0] || { version: 0, note: "", result: id.startsWith("info-") ? "" : "待核验" };
-const projectLinks = (project) => sheet.links.filter((link) => link.project === project);
+const projectLinks = (project, matrix = true) =>
+  sheet.links.filter((link) => link.project === project && link.matrix === matrix);
 const matchRollback = (project) => {
   const items = projectLinks(project),
     primary = items.find((x) => x.kind === "delivery"),
@@ -28,7 +29,7 @@ function worksheet() {
   const count = (rows, status) => rows.filter((x) => currentEdit(x.id).result === status).length;
   const countDone = (rows) => count(rows, "已核验");
   const active = items.filter((t) => t.group === groupName);
-  const linked = sheet.links.filter((item) => item.kind === "delivery" && item.verified_index);
+  const linked = sheet.links.filter((item) => item.matrix && item.kind === "delivery" && item.verified_index);
   const subset = active.filter((row) => !disposition || currentEdit(row.id).result === disposition);
   const lab = sheet.mode === "rehearsal";
   const nav = groups
@@ -38,7 +39,7 @@ function worksheet() {
       return `<button class="check-section ${!groupInfo && g === groupName ? "current" : ""}" data-section="${esc(g)}"><span>${esc(g)}</span><small>${done} / ${rows.length}</small></button>`;
     })
     .join("");
-  const links = projectLinks(groupName);
+  const links = [...projectLinks(groupName), ...projectLinks(groupName, false)];
   const selected = model.projects.find((p) => p.id === groupName);
   const results = sheet.results
     .map(
@@ -55,20 +56,20 @@ function worksheet() {
    links.length
      ? `<div class="check-links">${links
          .map(
-           (link) => `<div><b>${link.kind === "delivery" ? "项目交付" : "回退复验"}</b>
- <span>${link.verified_index ? tag("签名索引已读回", "green") : tag("待核对附件", "orange")}</span>
- <code>${short(link.sha, 9)}</code><a class="under" href="/?view=audit&amp;run=${encodeURIComponent(link.id)}">查看证据 ${icon("arrow")}</a></div>`,
+           (link) => `<div data-source="${link.matrix ? "room" : "local"}"><b>${link.matrix ? "房间" : "本机"} · ${link.kind === "delivery" ? "项目交付" : "回退复验"}</b>
+ <span>${!link.matrix ? tag("无房间回写，不计入统计") : link.verified_index ? tag("签名索引已读回", "green") : tag("待核对附件", "orange")}</span>
+ <code>${esc(link.tag)} · ${short(link.sha, 9)}</code><a class="under" href="/?view=audit&amp;run=${encodeURIComponent(link.id)}">查看证据 ${icon("arrow")}</a></div>`,
          )
          .join("")}</div>`
      : ""
  }
  ${subset.map((t) => checkRow(t.id, t.name, active.indexOf(t) + 1, t)).join("") || '<p class="blank">此分组没有符合筛选条件的条目。</p>'}`;
   return `<div class="metrics">
- ${metric("已读回签名索引", linked.length + " / " + projects.length, lab ? "按项目关联演练结果" : "按项目关联运行结果", "seal", "blue")}
+ ${metric("已读回签名索引", linked.length + " / " + projects.length, lab ? "按房间演练交付批次" : "按房间交付批次", "seal", "blue")}
  ${metric(
    "黑盒检查",
    linked.reduce((sum, t) => sum + t.report.blackbox, 0),
-   "只计项目交付批次",
+   "只计房间交付批次",
    "list",
    "green",
  )}
@@ -117,7 +118,7 @@ function editCheck(id) {
 function evidenceNote(t) {
   if (!t.group.startsWith("DEMO-")) return "";
   const links = projectLinks(t.group);
-  if (!links.length) return "";
+  if (!links.length) return projectLinks(t.group, false).length ? "仅有本机演练，暂无房间交付记录。" : "";
   const main = links.find((l) => l.kind === "delivery");
   const back = links.find((l) => l.kind === "rollback");
   const run = main || back;
