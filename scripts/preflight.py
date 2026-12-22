@@ -95,7 +95,16 @@ def inspect(item, bin_dir, trees=None):
         "tests_digest": fixture_digest(path),
         "port": item.get("port", 18100 + int(project[-1])),
     }
-    if trees is not None:
+    production = item.get("production")
+    if production is not None:
+        if not (item.get("baseline") == commit and item.get("branch") == repo["defaultBranch"]
+                and re.fullmatch("sha256:[0-9a-f]{64}", item.get("prd_digest", ""))
+                and isinstance(production, dict)):
+            raise RuntimeError("production requires a pinned default branch, PRD and project contract")
+        target.update(prd_digest=item["prd_digest"], production=production)
+    elif "prd_digest" in item and item["prd_digest"] != target["prd_digest"]:
+        raise RuntimeError("custom PRD requires an explicit production contract")
+    if trees is not None or production is not None:
         with tempfile.TemporaryDirectory() as folder:
             call(
                 git
@@ -114,7 +123,9 @@ def inspect(item, bin_dir, trees=None):
                 ],
                 env,
             )
-            trees.append(inspect_tree(folder, target))
+            inspected = inspect_tree(folder, target)
+            if trees is not None:
+                trees.append(inspected)
     return target
 
 

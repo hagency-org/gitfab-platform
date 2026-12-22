@@ -8,15 +8,42 @@ function waitingForHuman(run) {
   return ["manual", "awaiting_spec", "needs_revision", "ui_reviewed"].includes(run.stage);
 }
 
+function productionProject() {
+  return model.mode === "live" && model.projects.some((p) => p.production);
+}
+
+function projectBriefs() {
+  if (!productionProject()) {
+    return model.orders.filter((b) => model.projects.some((p) => p.id === b.id));
+  }
+  return model.projects.filter((p) => p.production).map((p) => {
+    const proposal = p.production.proposal;
+    const section = (heading) =>
+      proposal.split("\n## " + heading + "\n")[1]?.split("\n## ")[0].trim();
+    const title = proposal.split("\n")[0].split(" · ").slice(1).join(" · ");
+    return {
+      id: p.id,
+      label: title || p.title,
+      goal: section("使用场景") || title || p.title,
+      api: section("兼容边界") || "保留受保护的基线文件与既有行为。",
+      tests: ["验收操作", "回退和恢复", "交付证据"].map(section).filter(Boolean),
+      production: p.production,
+      baseline: p.baseline,
+      repo: p.repo,
+      branch: p.branch,
+    };
+  });
+}
+
 function activeBrief() {
-  const available = model.orders.filter((brief) =>
-    model.projects.some((project) => project.id === brief.id),
-  );
+  const available = projectBriefs();
   return available.find((brief) => brief.id === briefId) || available[0];
 }
 
 function orderText(brief) {
-  const body = `${brief.id} UI ${brief.goal}`;
+  const body = brief.production
+    ? `${brief.id} 请按项目提案实现以下需求。${brief.goal}`
+    : `${brief.id} UI ${brief.goal}`;
   return model.agents ? `${model.coordinator} ${body}` : body;
 }
 
@@ -70,7 +97,9 @@ function teamPanel() {
   const selection = model.agents;
   const obs = roomObservation;
   const title = model.space ? "Hagency 工作空间" : selection ? "Hagency 房间 Agent" : lab ? "本地演练队伍" : "独立模型适配器";
-  const summary = model.space
+  const summary = productionProject()
+    ? "只在指定 Space 的项目会话中提及协调者。确认人审核本次 Spec 后，两位已授权的 Agent 依次实现与审查。合入 PR 并核对源码后才可发布。"
+    : model.space
     ? "工作目录沿用 Hagency 的 Space 设置。在该空间内有权限且两位 Agent 都在的项目会话里，只 @ 协调者。审批和结果会回到原会话。"
     : selection
     ? "只在指定房间点名协调者。确认 Spec 后，工坊依次派给实现者和审查者。"
@@ -124,11 +153,18 @@ function agentsView() {
   const brief = activeBrief();
   if (!brief)
     return teamPanel() + '<section class="panel empty">当前项目没有匹配的界面需求模板。</section>';
-  const rows = model.orders.filter((b) => model.projects.some((p) => p.id === b.id));
-  const task = model.runs.find((r) => r.ui && r.project === brief.id);
+  const rows = projectBriefs();
+  const live = !!brief.production;
+  const task = model.runs.find((r) => (live ? !r.ui : r.ui) && r.project === brief.id);
+  const evidence = live
+    ? `<h3>受保护的业务基线</h3>
+       <p>${esc(brief.repo)} · ${esc(brief.branch)}</p><code>${esc(brief.baseline)}</code>
+       <details><summary>展开完整需求和提案摘要</summary>
+       <pre>${esc(brief.production.proposal)}</pre><code>${esc(brief.production.proposal_digest)}</code></details>`
+    : "";
   return `${teamPanel()}
     <div class="order-grid">
-      <section class="panel order-list"><div class="between"><h3>UI 需求</h3>${tag(`${rows.length} 个项目`)}</div>
+      <section class="panel order-list"><div class="between"><h3>${live ? "项目需求" : "UI 需求"}</h3>${tag(`${rows.length} 个项目`)}</div>
         ${rows
           .map(
             (
@@ -140,13 +176,14 @@ function agentsView() {
       </section>
       <article class="panel order-brief">
         <div class="between"><span class="row"><code>${esc(brief.id)}</code>${tag("agent-spec 2.0", "blue")}</span>
-          ${task ? `<button type="button" class="btn" data-order-run="${task.id}">查看工单</button>` : tag("需求模板")}</div>
+          ${task ? `<button type="button" class="btn" data-order-run="${task.id}">查看工单</button>` : tag(live ? "项目提案" : "需求模板")}</div>
         <div class="between"><h2>${esc(brief.label)}</h2>
-          ${model.runs.some((r) => r.project === brief.id && !r.ui && ["complete", "rolled_back"].includes(r.stage)) ? `<button type="button" class="btn" data-app-project="${esc(brief.id)}">打开应用</button>` : ""}
+          ${!live && model.runs.some((r) => r.project === brief.id && !r.ui && ["complete", "rolled_back"].includes(r.stage)) ? `<button type="button" class="btn" data-app-project="${esc(brief.id)}">打开应用</button>` : ""}
         </div>
         <p>${esc(brief.goal)}</p>
         <h3>接口与操作范围</h3><p>${esc(brief.api)}</p>
-        <h3>待演示的操作</h3><ol>${brief.tests.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
+        ${evidence}
+        <h3>${live ? "验收、回退和交付" : "待演示的操作"}</h3><ol>${brief.tests.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
         <div class="dispatch-body">
           <div class="between"><b>${model.agents ? "在 Hagency 发起" : "需求正文预览"}</b>
             ${btn("brief-copy", model.agents ? "复制派工消息" : "复制需求正文", "primary", "copy")}</div>

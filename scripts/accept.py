@@ -458,7 +458,10 @@ class Acceptance:
         self.phase = "frozen_inputs"
         folder = REPO / "acceptance/fixtures" / p["id"]
         require(
-            sha((folder / ("PRD-" + p["id"] + "-v1.md")).read_bytes()) == p["prd_digest"]
+            (
+                (self.mode == "live" and p.get("production") is not None)
+                or sha((folder / ("PRD-" + p["id"] + "-v1.md")).read_bytes()) == p["prd_digest"]
+            )
             and fixture_digest(folder) == p["tests_digest"],
             "PRD or fixtures changed",
         )
@@ -691,7 +694,7 @@ class Acceptance:
                     invoke(
                         sys.executable,
                         "-B",
-                        REPO / "acceptance/lib/blackbox.py",
+                        REPO / "acceptance/lib/container_check.py",
                         REPO / "acceptance/fixtures" / report["project"] / "cases.json",
                         report["image"],
                         "--release",
@@ -710,8 +713,12 @@ class Acceptance:
             if self.cmd == "verify-blackbox":
                 return
             self.phase = "probe"
-            target = run["rollback"] or run["deployment"]
-            if run["rollback"]:
+            target = run.get("restored") or run["rollback"] or run["deployment"]
+            if run.get("restored"):
+                require(all(target[k]==run["deployment"][k] for k in
+                    ("tag","sha","image","image_ref","sbom_digest")), "restore mismatch")
+                row["recovered_receipt"] = target["receipt_id"]
+            elif run["rollback"]:
                 require(
                     target["tag"] == run["deployment"]["previous"],
                     "rollback does not match recorded predecessor",

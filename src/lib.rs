@@ -2,9 +2,12 @@
 pub mod bridge;
 pub mod bundle;
 pub mod checklist;
+pub mod delivery;
 pub mod domain;
 pub mod handoff;
 pub mod orders;
+pub mod production;
+mod receipt;
 pub mod reports;
 mod runtime;
 pub mod store;
@@ -31,6 +34,8 @@ pub struct Project {
     pub baseline: String,
     pub prd_digest: String,
     pub tests_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production: Option<production::Contract>,
     pub port: u16,
 }
 
@@ -177,6 +182,7 @@ impl Config {
             "empty projects or invalid timeout"
         );
         self.validate_projects()?;
+        production::validate_profile(self)?;
         if let Some(h) = &self.hagency {
             validate_url(&h.base)?;
             if self.mode == Mode::Rehearsal {

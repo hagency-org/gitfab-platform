@@ -29,6 +29,7 @@ fn config() -> Config {
             baseline: "1".repeat(40),
             prd_digest: hash("a"),
             tests_digest: hash("b"),
+            production: None,
             port: 18101,
         }],
         hagency: Some(Hagency {
@@ -564,9 +565,8 @@ fn live_mode_cannot_be_a_local_fixture_or_reuse_one_adapter() {
     }
 }
 
-#[test]
-fn stale_release_and_unhealthy_rollback_cannot_complete() {
-    let (_tmp, store) = lab();
+fn rolled_back() -> (TempDir, Store, Run) {
+    let (temp_dir, store) = lab();
     let r = reviewing(&store, build(0));
     let r = apply(
         &store,
@@ -631,9 +631,141 @@ fn stale_release_and_unhealthy_rollback_cannot_complete() {
             .is_err()
     );
     d.tag = "v0.1.0".into();
+    d.sha = "3".repeat(40);
+    d.receipt_id = "back".into();
+    d.previous = Some("v1.0.0".into());
+    d.image = hash("7");
     let r = apply(&store, &r, Action::Reverted(d));
+    (temp_dir, store, r)
+}
+
+#[test]
+fn stale_release_and_unhealthy_rollback_cannot_complete() {
+    let (_tmp, store, r) = rolled_back();
     assert_eq!(r.stage, Stage::RolledBack);
     assert_eq!(store.verify(&r.id).unwrap().0["token_total"], 12);
+}
+
+// @spec: restore/decision
+#[test]
+fn restore_requires_current_owner_and_approved_artifacts() {
+    let (_tmp, store, mut r) = rolled_back();
+    for (actor, op) in [("@coworker:t", Human::Restore), (OWNER, Human::Rollback)] {
+        assert!(
+            r.advance(&Action::Human(op), actor, "denied", now_ms())
+                .is_err()
+        );
+    }
+    let v = r.version;
+    let r = apply(&store, &r, Action::Human(Human::Restore));
+    assert_eq!(r.stage, Stage::RestoreReady);
+    assert!(
+        store
+            .apply(
+                &r.id,
+                v,
+                OWNER,
+                "replay-restore",
+                Action::Human(Human::Restore)
+            )
+            .is_err()
+    );
+    let r = apply(&store, &r, Action::Start(Job::Restore));
+    let halted = apply(
+        &store,
+        &r,
+        Action::Interrupted {
+            reason: "worker unavailable".into(),
+        },
+    );
+    let r = apply(
+        &store,
+        &halted,
+        Action::Human(Human::Recover {
+            note: "verified prior receipt".into(),
+        }),
+    );
+    let mut r = apply(&store, &r, Action::Start(Job::Restore));
+    let d = r.deployment.clone().unwrap();
+    let valid = Deployment {
+        receipt_id: "new".into(),
+        ..d.clone()
+    };
+    for wrong in [
+        d,
+        Deployment {
+            healthy: false,
+            ..valid.clone()
+        },
+        Deployment {
+            previous: None,
+            ..valid.clone()
+        },
+        Deployment {
+            receipt_id: "back".into(),
+            ..valid.clone()
+        },
+        Deployment {
+            image: hash("5"),
+            ..valid.clone()
+        },
+        Deployment {
+            image_ref: "other".into(),
+            ..valid.clone()
+        },
+        Deployment {
+            tag: "v2.0.0".into(),
+            ..valid.clone()
+        },
+        Deployment {
+            sbom_digest: hash("4"),
+            ..valid.clone()
+        },
+        Deployment {
+            sha: "4".repeat(40),
+            ..valid.clone()
+        },
+    ] {
+        assert!(
+            r.advance(&Action::Restored(wrong), "runner", "bad", now_ms())
+                .is_err()
+        );
+    }
+    let r = apply(&store, &r, Action::Restored(valid));
+    let mut r = apply(&store, &r, Action::Reported);
+    assert!(
+        r.advance(&Action::Human(Human::Restore), OWNER, "skip", now_ms())
+            .is_err()
+    );
+    assert!(
+        r.advance(&Action::Human(Human::Rollback), OWNER, "repeat", now_ms())
+            .is_err()
+    );
+    assert_eq!(r.stage, Stage::Complete);
+    store.verify(&r.id).unwrap();
+}
+
+// @spec: restore/display
+#[test]
+fn restoration_is_reported_in_the_original_thread() {
+    let (_tmp, store, r) = rolled_back();
+    assert_eq!(r.current_deployment().unwrap().tag, "v0.1.0");
+    let r = apply(&store, &r, Action::Human(Human::Restore));
+    let r = apply(&store, &r, Action::Start(Job::Restore));
+    assert_eq!(r.current_deployment().unwrap().tag, "v0.1.0");
+    let d = Deployment {
+        receipt_id: "new".into(),
+        ..r.deployment.clone().unwrap()
+    };
+    let r = apply(&store, &r, Action::Restored(d));
+    assert_eq!(r.stage, Stage::Reporting);
+    assert_eq!(r.current_deployment().unwrap().receipt_id, "new");
+    let r = apply(&store, &r, Action::Reported);
+    let message = bridge::card(&r, "tsk_1", "ok").unwrap();
+    assert_eq!(message["io.gitfab.task.v1"]["active_receipt"], "new");
+    assert_eq!(message["m.relates_to"]["event_id"], r.input.root);
+    assert_eq!(r.rollback.unwrap().receipt_id, "back");
+    assert_eq!(r.deployment.unwrap().receipt_id, "demo");
 }
 
 #[test]

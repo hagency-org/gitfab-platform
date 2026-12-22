@@ -1,0 +1,367 @@
+//! Private operations and deployment evidence. The browser never receives credentials,
+//! Linux addresses, a forge token, an upstream session id or a write-capable generic RPC.
+mod proof;
+#[cfg(test)]
+mod tests;
+use anyhow::{Context, Result, ensure};
+use chrono::Utc;
+use reqwest::{Certificate, Client, Identity, redirect::Policy};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    net::{Ipv4Addr, SocketAddrV4},
+    path::Path,
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
+
+struct Target {
+    sha: String,
+    tag: String,
+    image: String,
+}
+
+struct Board {
+    targets: BTreeMap<String, Target>,
+    view: Value,
+}
+
+#[derive(Default)]
+struct History {
+    success: BTreeMap<String, i64>,
+}
+
+impl History {
+    fn project(&mut self, id: &str, t: &Target, observed: Option<&Value>, now: i64) -> Value {
+        let r = observed.unwrap_or(&Value::Null);
+        // Do not use an agent clock to timestamp the overall status. A small amount of
+        // skew is expected on private runner hosts. The TLS request is always fresh.
+        let fresh = r["checked"]
+            .as_i64()
+            .is_some_and(|ts| ts.abs_diff(now) <= 300_000);
+        let state = if observed.is_none() {
+            "unreachable"
+        } else if !fresh {
+            "clock"
+        } else if r["online"] != true {
+            "offline"
+        } else if r["sha"] != t.sha || r["tag"] != t.tag || r["image"] != t.image {
+            "mismatch"
+        } else {
+            self.success.insert(id.to_owned(), now);
+            "matched"
+        };
+        json!({"id":id,"state":state,"checked":now,"lastSuccess":self.success.get(id),
+            "sha":r["sha"],"tag":r["tag"],"image":r["image"],"runnerTime":r["checked"]})
+    }
+
+    fn check(&mut self, board: &Board, observed: &Value, now: i64) -> Value {
+        let rows = observed["projects"]
+            .as_array()
+            .filter(|a| a.len() == board.targets.len());
+        let mut items = Vec::new();
+        for (id, t) in &board.targets {
+            let found = rows.and_then(|a| {
+                let mut it = a.iter().filter(|r| r["id"] == *id);
+                let r = it.next()?;
+                it.next().is_none().then_some(r)
+            });
+            items.push(self.project(id, t, found, now));
+        }
+        json!({"ok":true,"items":items,"checked":now})
+    }
+}
+
+struct Session {
+    remote: String,
+    until: Instant,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Task {
+    Start {},
+    List {},
+    Add { text: String },
+    Get { id: u64 },
+    Complete { id: u64 },
+    Delete { id: u64 },
+    Close {},
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum InvalidInput {
+    Conflict,
+    Tampered,
+    Float,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Operation {
+    Status {},
+    Board {},
+    Inspect {
+        id: String,
+        sha: String,
+    },
+    Tasks {
+        id: String,
+        sha: String,
+        task: Task,
+    },
+    Document {
+        id: String,
+        sha: String,
+    },
+    Check {
+        id: String,
+        sha: String,
+        text: String,
+    },
+    Notes {
+        id: String,
+        sha: String,
+    },
+    Ledger {
+        id: String,
+        sha: String,
+        repeat: bool,
+    },
+    Reject {
+        id: String,
+        sha: String,
+        sample: InvalidInput,
+    },
+}
+
+impl Operation {
+    fn payload(self, board: &Board, active: Option<&Session>) -> Result<Value> {
+        let (id, sha, expect, mut msg) = match self {
+            Self::Inspect { id, sha } => (id, sha, "DEMO-01", json!({"op":"example"})),
+            Self::Tasks { id, sha, task } => (id, sha, "DEMO-02", task.message(active)?),
+            Self::Document { id, sha } => (id, sha, "DEMO-03", json!({"op":"document"})),
+            Self::Check { id, sha, text } => {
+                ensure!(
+                    !text.is_empty() && text.len() <= 8192 && !text.contains('\0'),
+                    "invalid text length"
+                );
+                (id, sha, "DEMO-03", json!({"op":"example","text":text}))
+            }
+            Self::Notes { id, sha } => (id, sha, "DEMO-04", json!({"op":"notes"})),
+            Self::Ledger { id, sha, repeat } => (
+                id,
+                sha,
+                "DEMO-05",
+                json!({"op":if repeat{"repeat"}else{"ledger"}}),
+            ),
+            Self::Reject { id, sha, sample } => {
+                let name = match sample {
+                    InvalidInput::Conflict => "conflict",
+                    InvalidInput::Tampered => "tampered",
+                    InvalidInput::Float => "float",
+                };
+                (id, sha, "DEMO-05", json!({"op":"example","sample":name}))
+            }
+            Self::Status {} | Self::Board {} => anyhow::bail!("unsupported action"),
+        };
+        ensure!(
+            id == expect && board.targets.get(&id).is_some_and(|t| t.sha == sha),
+            "unapproved target"
+        );
+        msg["id"] = json!(id);
+        msg["sha"] = json!(sha);
+        Ok(msg)
+    }
+}
+
+impl Task {
+    fn message(self, session: Option<&Session>) -> Result<Value> {
+        let mut payload = json!({"op":"example"});
+        let mut task = match self {
+            Self::Start {} => {
+                ensure!(session.is_none(), "session already open");
+                payload["task"] = json!({"op":"start"});
+                return Ok(payload);
+            }
+            Self::Add { text } => {
+                let title = text.trim();
+                ensure!(
+                    (1..=200).contains(&title.chars().count()) && !title.contains(char::is_control),
+                    "invalid title"
+                );
+                payload["text"] = json!(title);
+                json!({"op":"add"})
+            }
+            Self::Get { id } => json!({"op":"get","id":id}),
+            Self::Complete { id } => json!({"op":"complete","id":id}),
+            Self::Delete { id } => json!({"op":"delete","id":id}),
+            Self::List {} => json!({"op":"list"}),
+            Self::Close {} => json!({"op":"close"}),
+        };
+        if let Some(id) = task["id"].as_u64() {
+            ensure!((1..1 << 53).contains(&id), "invalid item");
+        }
+        task["session"] = json!(session.context("expired session")?.remote);
+        payload["task"] = task;
+        Ok(payload)
+    }
+}
+
+/// A fixed, authenticated private connection. The public serving socket is loopback only.
+pub struct Delivery {
+    client: Client,
+    endpoint: String,
+    board: Board,
+    history: Mutex<History>,
+    sessions: Mutex<BTreeMap<String, Session>>,
+}
+
+fn private_ip(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    ip.is_loopback() || (a == 100 && (64..128).contains(&b))
+}
+
+impl Delivery {
+    /// Checks all signed files before binding the HTTP socket.
+    ///
+    /// # Errors
+    /// Refuses untrusted keys, altered reports, stale candidate bindings and unrestricted addresses.
+    #[allow(
+        clippy::verbose_bit_mask,
+        reason = "preserve octal Unix permission mask"
+    )]
+    pub fn open(home: &Path, worker: SocketAddrV4) -> Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            private_ip(*worker.ip()) && worker.port() >= 1024,
+            "private worker address required"
+        );
+        let config = home.join("config");
+        let board = proof::load(&home.join("board"), &config)?;
+        let key = config.join("client.key");
+        let m = fs::symlink_metadata(&key)?;
+        ensure!(
+            m.is_file() && m.permissions().mode() & 0o077 == 0,
+            "private TLS key required"
+        );
+        let mut pem = fs::read(config.join("client.crt"))?;
+        pem.push(b'\n');
+        pem.extend_from_slice(&fs::read(key)?);
+        let client = Client::builder()
+            .https_only(true)
+            .redirect(Policy::none())
+            .no_proxy()
+            .identity(Identity::from_pem(&pem)?)
+            .tls_certs_only([Certificate::from_pem(&fs::read(
+                config.join("service.crt"),
+            )?)?])
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(60))
+            .build()?;
+        Ok(Self {
+            client,
+            endpoint: format!("https://{worker}/v1/inspect"),
+            board,
+            history: Mutex::default(),
+            sessions: Mutex::default(),
+        })
+    }
+
+    async fn request(&self, msg: &Value) -> Result<Value> {
+        let mut reply = self.client.post(&self.endpoint).json(msg).send().await?;
+        ensure!(reply.status() == 200, "operation unavailable");
+        let mut bytes = Vec::new();
+        while let Some(chunk) = reply.chunk().await? {
+            ensure!(bytes.len() + chunk.len() <= 262_144, "response too large");
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    async fn status(&self) -> Value {
+        let mut history = self.history.lock().await;
+        let observed = match tokio::time::timeout(
+            Duration::from_secs(9),
+            self.request(&json!({"op":"status"})),
+        )
+        .await
+        {
+            Ok(Ok(value)) => value,
+            Ok(Err(e)) => {
+                eprintln!("health probe failed: {e:#}");
+                Value::Null
+            }
+            Err(_) => Value::Null,
+        };
+        history.check(&self.board, &observed, Utc::now().timestamp_millis())
+    }
+
+    /// Accept a typed, tab-scoped operation. Session handles never pass through the browser.
+    ///
+    /// # Errors
+    /// Refuses any other request, mismatched project, expired session or invalid response.
+    pub async fn post(&self, tab: &str, raw: Value) -> Result<Value> {
+        ensure!(uuid::Uuid::parse_str(tab).is_ok(), "missing tab");
+        let op: Operation = serde_json::from_value(raw)?;
+        match op {
+            Operation::Board {} => return Ok(json!({"ok":true,"board":self.board.view})),
+            Operation::Status {} => return Ok(self.status().await),
+            _ => {}
+        }
+        let tasks = matches!(op, Operation::Tasks { .. });
+        let mut sessions = if tasks {
+            Some(self.sessions.lock().await)
+        } else {
+            None
+        };
+        if let Some(map) = sessions.as_mut() {
+            map.retain(|_, v| v.until > Instant::now());
+        }
+        let msg = op.payload(&self.board, sessions.as_ref().and_then(|m| m.get(tab)))?;
+        let mut data = self.request(&msg).await?;
+        ensure!(
+            data["id"] == msg["id"] && data["sha"] == msg["sha"] && data["result"].is_object(),
+            "unbound result"
+        );
+        if let Some(mut map) = sessions.take() {
+            let result = data["result"]
+                .as_object_mut()
+                .context("invalid task response")?;
+            match msg["task"]["op"].as_str() {
+                Some("start") => {
+                    let key = result.remove("session").context("missing session")?;
+                    let remote = key
+                        .as_str()
+                        .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .context("bad session")?;
+                    let lifetime = result
+                        .get("lifetime_secs")
+                        .and_then(Value::as_u64)
+                        .filter(|n| (1..=900).contains(n))
+                        .context("bad lifetime")?;
+                    map.insert(
+                        tab.to_owned(),
+                        Session {
+                            remote: remote.to_owned(),
+                            until: Instant::now() + Duration::from_secs(lifetime),
+                        },
+                    );
+                }
+                Some("close") => {
+                    ensure!(
+                        result.get("closed") == Some(&Value::Bool(true)),
+                        "unexpected close"
+                    );
+                    map.remove(tab);
+                }
+                _ => ensure!(!result.contains_key("session"), "session leak"),
+            }
+        }
+        data["ok"] = Value::Bool(true);
+        Ok(data)
+    }
+}

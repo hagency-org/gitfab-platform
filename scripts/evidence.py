@@ -112,7 +112,7 @@ def materialize(bundle, dest, ident):
                 "board": task["board_id"],
                 "events": task["events"],
                 "tokens": run["tokens"],
-                "deployment": run["rollback"] or run["deployment"],
+                "deployment": run.get("restored") or run["rollback"] or run["deployment"],
             },
         )
         rows = read("events.jsonl").splitlines()
@@ -146,6 +146,10 @@ def materialize(bundle, dest, ident):
         if run.get("rollback"):
             payload = read("rollback-receipt.json")
             (dest / "rollback-receipt.json").write_bytes(payload)
+            records.append(json.loads(payload))
+        if run.get("restored"):
+            payload = read("restore-receipt.json")
+            (dest / "restore-receipt.json").write_bytes(payload)
             records.append(json.loads(payload))
         (dest / "deployment.log").write_text(
             "".join(json.dumps(v, ensure_ascii=False, sort_keys=True) + "\n" for v in records)

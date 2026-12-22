@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""Exchange one approved job over a private operator-supplied SSH command.
+
+The native coordinator keeps its Matrix grants, SQLite and workshop key. Only
+a single active job is offered. The worker owns the five Git checkouts and
+credentials. It has no generic Matrix endpoint or way to submit a Human action.
+"""
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import re
+import secrets
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import increment_gate
+from order_checks import OrderError
+from runner_link import (
+    MAX_PACKET,
+    TASK,
+    b64,
+    encode,
+    private,
+    strict,
+    transport,
+    unpack,
+)
+from setup import REPO, fixture_digest, sha
+
+from production import DIGEST, require
+
+VERSION = "gitfab.dispatch.v1"
+ACTIVE = {"executing", "reviewing", "releasing", "deploying", "rolling_back", "restoring"}
+PUBLIC_FIELDS = ("owner", "projects", "platform", "registry", "public_url", "timeout_secs", "mode")
+
+
+def public_config(config):
+    room = config["hagency"]
+    return {
+        **{key: config[key] for key in PUBLIC_FIELDS},
+        "hagency": {key: room[key] for key in ("base", "coordinator", "space", "project", "agents")},
+    }
+
+
+def validate(config, run):
+    team = config["hagency"]["agents"]
+    project = run["project"]
+    spec = run["spec"]
+    order = run["order"]
+    inputs = run["input"]
+    require(
+        config["mode"] == run["mode"] == "live"
+        and config["platform"] == "linux/amd64"
+        and config["hagency"]["space"].startswith("!")
+        and config["hagency"]["base"].startswith("https://")
+        and config["owner"] == inputs["sender"] == spec["approved_by"]
+        and len(
+            {config["owner"], config["hagency"]["coordinator"], team["implementer"], team["reviewer"]}
+        )
+        == 4
+        and inputs["matrix"] is True
+        and inputs["room"].startswith("!")
+        and inputs["root"].startswith("$")
+        and spec["approval_event"].startswith("$")
+        and inputs["root"] != spec["approval_event"]
+        and order["ui"] is False
+        and not config["hagency"].get("ui_only")
+        and order["agents"] == team
+        and project in config["projects"]
+        and project.get("production")
+        and inputs["project"] == project["id"]
+        and re.fullmatch(r"DEMO-0[1-5]", project["id"])
+        and DIGEST.fullmatch(spec["digest"])
+        and project["production"]["proposal_digest"] in spec["body"]
+        and project["production"]["protected_digest"] in spec["body"]
+        and increment_gate.digest(project["id"]) in spec["body"]
+        and TASK.fullmatch(run["id"])
+        and run["stage"] in ACTIVE
+        and 0 <= run["round"] <= 2
+        and fixture_digest(REPO / "acceptance" / "fixtures" / project["id"]) == project["tests_digest"],
+        "job outside the confirmed workspace",
+    )
+    if run["stage"] in {"releasing", "deploying", "rolling_back", "restoring"}:
+        b, r = run["build"], run["review"]
+        require(
+            b["tests_passed"] is True
+            and b["checks"] == r["checks"] == "success"
+            and b["platform_review"] == r["platform_review"] in {"none", "approved"}
+            and b["sha"] == r["sha"]
+            and r["spec_digest"] == spec["digest"]
+            and r["report_digest"] == b["report_digest"]
+            and r["verdict"] == "approve"
+            and b["agent"]["room"]["mxid"] == team["implementer"]
+            and r["agent"]["room"]["mxid"] == team["reviewer"],
+            "unreviewed release",
+        )
+
+
+def active(home, run):
+    with contextlib.closing(
+        sqlite3.connect((home / "workshop.sqlite").as_uri() + "?mode=ro", uri=True)
+    ) as db:
+        current = db.execute("SELECT snapshot FROM runs WHERE id=?", (run["id"],)).fetchone()
+        return bool(current and json.loads(current[0]) == run)
+
+
+def names(run, response):
+    idx = run["round"]
+    stage = run["stage"]
+    if stage == "executing":
+        return {
+            f"tests-{idx}.json",
+            f"comparison-{idx}.json",
+            f"changes-{idx}.diff",
+            "delivery-v" + str(int(run["spec"]["revision"])) + ".md",
+        }
+    if stage == "reviewing":
+        return {f"review-{idx}.json"}
+    if stage == "releasing":
+        return {"release.tar.gz", "release.md", "install.sh", "integration.json"}
+    require(stage in ("deploying", "rolling_back", "restoring"), "unknown stage")
+    tag = response["tag"]
+    require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag), "invalid tag")
+    prefix = {"rolling_back": "rollback-", "restoring": "restore-"}.get(stage, "")
+    sbom = prefix + run["project"]["id"] + "-" + tag + ".spdx.json"
+    return {prefix + "receipt.json", sbom, sbom + ".sha256", sbom + ".sig"}
+
+
+def atomic(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(data)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    Path(tmp.name).replace(path)
+
+
+def ticket(offer):
+    return {"schema": VERSION, "nonce": offer["nonce"], "digest": sha(encode(offer))}
+
+
+def current(offer, expected, now):
+    require(
+        offer.get("schema") == VERSION
+        and offer["expires"] > now
+        and isinstance(expected, dict)
+        and expected == ticket(offer),
+        "expired or replaced job",
+    )
+
+
+def accept(home, offer, answer):
+    run = offer["run"]
+    current(offer, answer.get("ticket"), int(time.time()))
+    require(active(home, run), "task changed")
+    if "failure" in answer:
+        require(
+            answer["failure"]
+            in {
+                "room_timeout",
+                "room_readback",
+                "room_member",
+                "room_reply",
+                "room_approval",
+                "room_private",
+                "room_paused",
+                "room_size",
+                "agent_spec_missing",
+                "agent_spec_failed",
+                "delivery_interrupted",
+            },
+            "unrecognized job error",
+        )
+        raise OrderError(answer["failure"])
+    result = answer["result"]
+    files = answer["files"]
+    allowed = names(run, result)
+    require(set(files) == allowed, "unexpected evidence files")
+    data = {n: unpack(files[n], 10_000_000) for n in allowed}
+    idx = run["round"]
+    stage = run["stage"]
+    if stage == "executing":
+        report = data[f"tests-{idx}.json"]
+        require(
+            sha(report) == result["report_digest"]
+            and strict(report)["sha"] == result["sha"]
+            and data[f"delivery-v{run['spec']['revision']}.md"] == run["spec"]["body"].encode(),
+            "changed test report",
+        )
+    elif stage == "reviewing":
+        require(strict(data[f"review-{idx}.json"]) == result, "different review")
+    elif stage == "releasing":
+        require(
+            all(sha(body) == result["files"][name] for name, body in data.items()), "release changed"
+        )
+    else:
+        prefix = {"rolling_back": "rollback-", "restoring": "restore-"}.get(stage, "")
+        receipt = strict(data[prefix + "receipt.json"])
+        require(
+            receipt["release_id"] == result["receipt_id"]
+            and receipt["project_id"] == run["project"]["id"]
+            and receipt["commit_sha"] == result["sha"],
+            "incorrect receipt",
+        )
+    out = home / "artifacts" / run["id"]
+    out.mkdir(parents=True, exist_ok=True)
+    for name, body in data.items():
+        atomic(out / name, body)
+    return result
+
+
+def submit(home, config, run):
+    """The coordinator already holds its single job.lock and has checked the database."""
+    validate(config, run)
+    folder = home / "dispatch"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    offer = {
+        "schema": VERSION,
+        "nonce": secrets.token_hex(20),
+        "run": run,
+        "config": sha(encode(public_config(config))),
+        "expires": int(time.time()) + config["timeout_secs"] - 5,
+    }
+    path = folder / "current.json"
+    answer = folder / (offer["nonce"] + ".answer")
+    atomic(path, encode(offer))
+    try:
+        while int(time.time()) < offer["expires"]:
+            if answer.is_file():
+                return accept(home, offer, strict(private(answer).read_bytes()))
+            time.sleep(0.5)
+        raise OrderError("delivery_offline")
+    finally:
+        path.unlink(missing_ok=True)
+        answer.unlink(missing_ok=True)
+
+
+def coordinator(home, binary, request):
+    """The only dispatch endpoint. Expose it over local stdin/stdout, never through the web UI."""
+    require(request.get("schema") == VERSION, "bad request")
+    path = home / "dispatch/current.json"
+    op = request["op"]
+    if op == "fetch" and not path.exists():
+        return {"idle": True}
+    offer = strict(private(path).read_bytes())
+    ref = ticket(offer)
+    current(offer, ref if op == "fetch" else request.get("ticket"), int(time.time()))
+    run = offer["run"]
+    config = strict(private(home / "config.json").read_bytes())
+    require(active(home, run) and offer["config"] == sha(encode(public_config(config))), "stale work")
+    validate(config, run)
+    answer = path.with_name(offer["nonce"] + ".answer")
+    if op == "fetch":
+        return {"idle": True} if answer.exists() else {"offer": offer}
+    require(not answer.exists(), "already submitted")
+    if op == "validate":
+        return {"ticket": ref}
+    if op == "agent":
+        require(run["stage"] in {"executing", "reviewing"}, "wrong agent stage")
+        data = request["prompt"]
+        require(
+            set(data) == {"instructions", "context"}
+            and data["context"]["spec"] == run["spec"]
+            and len(encode(data)) <= 46_000,
+            "agent request drift",
+        )
+        env = {
+            k: os.environ[k]
+            for k in ("PATH", "HOME", "LANG", "TMPDIR", "SSL_CERT_FILE")
+            if k in os.environ
+        }
+        env["GITFAB_LIVE_WRITE"] = "authorized"
+        reply = subprocess.run(
+            [binary / "gitfab-platform", "--home", home, "room-agent", run["id"], str(run["version"])],
+            input=encode(data),
+            capture_output=True,
+            env=env,
+            check=True,
+            timeout=max(1, offer["expires"] - int(time.time())),
+        )
+        return {"ticket": ref, "answer": strict(reply.stdout)}
+    require(op == "finish", "unknown dispatch operation")
+    # Link only a complete file into the rendezvous directory. An existing response wins.
+    with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
+        tmp.write(encode(request))
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        os.link(tmp.name, answer)
+    return {"ticket": ref}
+
+
+def send(message):
+    return transport(
+        os.environ["GITFAB_OFFICE_TRANSPORT"], {"schema": VERSION, **message}, timeout=7200
+    )
+
+
+def check_lease():
+    ref = strict(os.environ["GITFAB_DISPATCH_TICKET"].encode())
+    require(send({"op": "validate", "ticket": ref})["ticket"] == ref, "stale task")
+
+
+def room_agent(data):
+    ref = strict(os.environ["GITFAB_DISPATCH_TICKET"].encode())
+    response = send({"op": "agent", "ticket": ref, "prompt": data})
+    require(response["ticket"] == ref, "unexpected agent response")
+    return response["answer"]
+
+
+def work(home, binary):
+    """Run on the credential owner’s computer with an explicit list of allowed targets."""
+    import job
+    from order_checks import toolchain
+
+    require(os.environ.get("GITFAB_LIVE_WRITE") == "authorized", "live writes disabled")
+    require(os.environ.get("GITFAB_RUNNER_TRANSPORT"), "missing separate Linux transport")
+    config = strict(private(home / "worker.json").read_bytes())
+    reply = send({"op": "fetch"})
+    if reply.get("idle") is True:
+        return False
+    offer = reply["offer"]
+    ref = ticket(offer)
+    current(offer, ref, int(time.time()))
+    require(offer["config"] == sha(encode(public_config(config))), "different worker scope")
+    run = offer["run"]
+    validate(config, run)
+    os.environ["GITFAB_DISPATCH_TICKET"] = encode(ref).decode()
+    job.configure(home, binary, run, config)
+    require(DIGEST.fullmatch(job.CI_IMAGE), "unconfigured image")
+    check_lease()
+    try:
+        if run["stage"] == "executing":
+            toolchain()
+        result = {
+            "executing": job.execute,
+            "reviewing": job.review,
+            "releasing": job.release,
+            "deploying": lambda: job.deploy(False),
+            "rolling_back": lambda: job.deploy(True),
+            "restoring": lambda: job.deploy(True, restore=True),
+        }[run["stage"]]()
+        files = {name: b64(private(job.OUT / name).read_bytes()) for name in names(run, result)}
+        answer = {"result": result, "files": files}
+    except Exception as error:  # noqa: BLE001 - do not leak transport or provider details
+        code = str(error) if isinstance(error, OrderError) else "delivery_interrupted"
+        answer = {"failure": code}
+        with job.LOG.open("a") as log:
+            log.write(f"\n{run['stage']} stopped ({type(error).__name__})\n")
+    response = send({"op": "finish", "ticket": ref, **answer})
+    require(response["ticket"] == ref, "result not acknowledged")
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("endpoint", "once", "serve"))
+    parser.add_argument("--home", required=True, type=Path)
+    parser.add_argument("--bin-dir", required=True, type=Path)
+    args = parser.parse_args()
+    home, binary = args.home.resolve(strict=True), args.bin_dir.resolve(strict=True)
+    if args.action == "endpoint":
+        request = strict(sys.stdin.buffer.read(MAX_PACKET + 1))
+        response = encode(coordinator(home, binary, request))
+        require(len(response) <= MAX_PACKET, "response exceeds transport limit")
+        sys.stdout.buffer.write(response)
+        return
+    with (home / "delivery.lock").open("a") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        while True:
+            try:
+                busy = work(home, binary)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                if args.action == "once":
+                    raise
+                print(f"Delivery node unavailable ({type(exc).__name__}).", file=sys.stderr)
+                busy = False
+            if args.action == "once":
+                return
+            if not busy:
+                time.sleep(4)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except Exception as exc:  # noqa: BLE001 - do not leak transport or provider details
+        print(f"Delivery link stopped ({type(exc).__name__}).", file=sys.stderr)
+        sys.exit(1)

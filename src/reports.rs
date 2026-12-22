@@ -279,11 +279,12 @@ async fn report_page(cx: &Cx) -> Result<impl View> {
             <article>
               <div class="meta"><strong>(r.run.project.id.as_str())</strong>
                 if r.run.mode==Mode::Rehearsal {<span>"隔离演练"</span>} else {<span>"外部仓库"</span>}
-                <em>if r.run.rollback.is_some() {"已回退"} else {"部署完成"}</em>
+                <em>if r.run.restored.is_some() {"已重新上线"} else if r.run.rollback.is_some() {"已回退"} else {"部署完成"}</em>
               </div>
               <h2><a href=(format!("/?run={}",r.run.id))>(r.run.project.title.as_str())</a></h2>
               <div class="number">(release.tag.as_str())
                 if let Some(restored) = &r.run.rollback { " → "(restored.tag.as_str()) }
+                if let Some(restored) = &r.run.restored { " → "(restored.tag.as_str()) }
               </div>
               <div class="stats">
                 <span>"黑盒通过 "(r.blackbox)" 项"</span>

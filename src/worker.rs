@@ -39,28 +39,6 @@ pub(crate) fn root() -> Result<PathBuf> {
         .map(Path::to_path_buf)
         .context("set GITFAB_ROOT to the installed workshop directory")
 }
-fn read_result(path: &Path, expected: &Deployment, store: &Store) -> Result<()> {
-    let receipt: Value = serde_json::from_slice(&fs::read(path)?)?;
-    let mut keys = Keyring::default();
-    keys.insert(
-        "runner",
-        fs::read_to_string(store.home.join("keys/runner.pub"))?.trim(),
-    )?;
-    gitfab_events::schema::validate(&receipt)?;
-    keys.verify(&receipt)?;
-    ensure!(
-        receipt["release_id"] == expected.receipt_id
-            && receipt["tag"] == expected.tag
-            && receipt["commit_sha"] == expected.sha
-            && receipt["sbom_digest"] == expected.sbom_digest
-            && receipt["image_digest"] == expected.image
-            && receipt["image_ref"] == expected.image_ref
-            && receipt["healthcheck"]["result"] == "passed"
-            && receipt["healthcheck"]["git_sha"] == expected.sha,
-        "receipt mismatch"
-    );
-    Ok(())
-}
 fn parse_result(store: &Store, run: &Run, job: Job, bytes: &[u8]) -> Result<Action> {
     let dir = store.home.join("artifacts").join(&run.id);
     Ok(match job {
@@ -104,20 +82,39 @@ fn parse_result(store: &Store, run: &Run, job: Job, bytes: &[u8]) -> Result<Acti
                     "release file changed"
                 );
             }
+            if run.project.production.is_some() {
+                let report = fs::read(dir.join(format!("tests-{}.json", run.round)))?;
+                let build = run.build.as_ref().context("missing reviewed build")?;
+                ensure!(
+                    sha256(&report) == build.report_digest,
+                    "reviewed report changed"
+                );
+                let tests = serde_json::from_slice(&report)?;
+                let pr = serde_json::from_slice(&fs::read(
+                    dir.join(format!("comparison-{}.json", run.round)),
+                )?)?;
+                let integration = serde_json::from_slice(&fs::read(dir.join("integration.json"))?)?;
+                run.check_integration(&pr, &integration, &tests)?;
+                crate::bundle::check_source(&fs::read(dir.join("release.tar.gz"))?, run, &tests)?;
+            }
             Action::Released(r)
         }
-        Job::Deploy | Job::Rollback => {
+        Job::Deploy | Job::Rollback | Job::Restore => {
             let d: Deployment = serde_json::from_slice(bytes)?;
-            let path = dir.join(if job == Job::Deploy {
-                "receipt.json"
-            } else {
-                "rollback-receipt.json"
-            });
-            read_result(&path, &d, store)?;
-            if job == Job::Deploy {
-                Action::Deployed(d)
-            } else {
-                Action::Reverted(d)
+            let mut keys = Keyring::default();
+            keys.insert(
+                "runner",
+                fs::read_to_string(store.home.join("keys/runner.pub"))?.trim(),
+            )?;
+            crate::receipt::verify(run, job, &d, &keys, |name| {
+                Ok(serde_json::from_slice(&crate::bundle::bytes(
+                    &dir.join(name),
+                )?)?)
+            })?;
+            match job {
+                Job::Restore => Action::Restored(d),
+                Job::Rollback => Action::Reverted(d),
+                _ => Action::Deployed(d),
             }
         }
     })
@@ -157,6 +154,8 @@ fn run_adapter(store: &Store, run: &Run, job: Job) -> Result<Action> {
         && let Some(code) = failure["order_error"].as_str()
     {
         let message = match code {
+            "delivery_offline" => "交付节点超时，请检查连接后在原讨论串恢复任务",
+            "delivery_interrupted" => "远端交付中断，请核对执行节点日志与当前版本后恢复",
             "agent_spec_missing" => "执行端缺少 agent-spec 2.0.0，检查 AGENT_SPEC_BIN",
             "agent_spec_failed" => "Spec 验证器不可用或证据不完整",
             "room_timeout" => "等待 Agent 回复超时，请检查 Hagency 执行端、额度和授权",

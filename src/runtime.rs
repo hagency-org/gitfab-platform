@@ -92,12 +92,7 @@ fn delivery<'a>(store: &Store, run: &'a Run) -> Result<&'a Deployment> {
             && &run.project == store.config.project(&run.project.id)?,
         "requires a finished task in the configured project"
     );
-    let receipt = if run.stage == Stage::RolledBack {
-        run.rollback.as_ref()
-    } else {
-        run.deployment.as_ref()
-    }
-    .context("missing deployment")?;
+    let receipt = run.current_deployment().context("missing deployment")?;
     ensure!(
         receipt.healthy && is_digest(&receipt.image) && is_sha(&receipt.sha),
         "invalid receipt"

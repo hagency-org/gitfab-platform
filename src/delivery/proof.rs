@@ -1,0 +1,360 @@
+//! Signed, read-only inputs. A release and a branch under review represent different commits.
+//! Keep both in the response, never infer deployment or Human approval from a passing suite.
+mod exercise;
+use super::{Board, Target};
+use crate::{Project, is_digest, is_sha};
+use anyhow::{Context, Result, ensure};
+use gitfab_events::{canonical::sha256, evidence, schema, sign::Keyring};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+struct Snapshot<'a> {
+    root: &'a Path,
+    files: BTreeMap<String, String>,
+    signer: Keyring,
+    signature: Value,
+}
+
+fn read(path: &Path) -> Result<Vec<u8>> {
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(
+        meta.is_file() && meta.len() <= 4 * 1024 * 1024,
+        "not a regular evidence file"
+    );
+    Ok(fs::read(path)?)
+}
+
+fn verify(ring: &Keyring, id: &str, event: &Value) -> Result<()> {
+    let sig = &event["signature"];
+    ensure!(
+        sig["key_id"] == id && sig["algorithm"] == "ed25519",
+        "wrong signer"
+    );
+    ring.verify(event)?;
+    Ok(())
+}
+
+impl<'a> Snapshot<'a> {
+    fn open(root: &'a Path, keys: &Path) -> Result<Self> {
+        let mut signer = Keyring::default();
+        let mut trusted = BTreeSet::new();
+        for id in ["workshop", "runner"] {
+            let text = String::from_utf8(read(&keys.join(format!("{id}.pub")))?)?;
+            ensure!(
+                trusted.insert(text.trim().to_owned()),
+                "signers must be distinct"
+            );
+            signer.insert(id, text.trim())?;
+        }
+        let m: Value = serde_json::from_slice(&read(&root.join("manifest.json"))?)?;
+        verify(&signer, "workshop", &m)?;
+        ensure!(
+            m["schema_version"] == "gitfab.manifest.v1"
+                && m["algorithm"] == "sha256"
+                && evidence::check_manifest(root).is_empty(),
+            "changed or incomplete evidence set"
+        );
+        let mut files = BTreeMap::new();
+        for row in m["files"].as_array().context("missing file list")? {
+            let path = field(row, "path")?;
+            let digest = format!("sha256:{}", field(row, "sha256")?);
+            ensure!(
+                is_digest(&digest) && files.insert(path.to_owned(), digest).is_none(),
+                "duplicate file"
+            );
+        }
+        Ok(Self {
+            root,
+            files,
+            signer,
+            signature: m["signature"]["payload_digest"].clone(),
+        })
+    }
+
+    fn bytes(&self, path: &str) -> Result<Vec<u8>> {
+        let expected = self
+            .files
+            .get(path)
+            .context("missing file in signed evidence")?;
+        let raw = read(&self.root.join(path))?;
+        ensure!(sha256(&raw) == *expected, "file changed while loading");
+        Ok(raw)
+    }
+
+    fn json(&self, path: &str) -> Result<Value> {
+        Ok(serde_json::from_slice(&self.bytes(path)?)?)
+    }
+
+    fn deployed(&self, row: &Value, p: &Project) -> Result<Value> {
+        let id = &p.id;
+        let seed = &row["seed"];
+        let sha = field(seed, "sha")?;
+        let tag = field(seed, "version")?;
+        let image = field(seed, "registry")?;
+        let release = format!("{id}-{tag}");
+        ensure!(
+            id == field(seed, "id")?
+                && is_sha(sha)
+                && is_digest(image)
+                && tag.starts_with('v')
+                && tag.len() < 64
+                && tag[1..].split('.').count() == 3
+                && tag[1..]
+                    .split('.')
+                    .all(|n| !n.is_empty() && n.bytes().all(|v| v.is_ascii_digit()))
+                && seed["release"] == release,
+            "invalid running version"
+        );
+        let receipt = self.json(&format!("{id}/receipt.json"))?;
+        verify(&self.signer, "runner", &receipt)?;
+        ensure!(
+            schema::validate(&receipt)? == schema::RELEASE
+                && receipt["release_id"] == release
+                && receipt["repo_ref"] == p.repo
+                && receipt["git_backend"] == p.backend
+                && receipt["task_id"] == field(row, "run")?
+                && receipt["artifact_digest"] == image
+                && receipt["healthcheck"]["git_sha"] == sha
+                && receipt["healthcheck"]["version"] == tag
+                && receipt["healthcheck"]["result"] == "passed"
+                && receipt["healthcheck"]["exit_code"] == 0,
+            "receipt does not match deployment"
+        );
+        let file = format!("{release}.spdx.json");
+        let body = self.bytes(&format!("{id}/{file}"))?;
+        let sbom = sha256(&body);
+        ensure!(
+            seed["sbom"] == sbom
+                && serde_json::from_slice::<Value>(&body)?["spdxVersion"] == "SPDX-2.3",
+            "invalid SBOM"
+        );
+        let sig = self.json(&format!("{id}/{file}.sig"))?;
+        verify(&self.signer, "runner", &sig)?;
+        ensure!(
+            sig["schema_version"] == "gitfab.sbom-attestation.v1",
+            "unknown SBOM signature"
+        );
+        for data in [&sig, &receipt] {
+            ensure!(
+                data["project_id"] == *id
+                    && data["tag"] == tag
+                    && data["image_digest"] == image
+                    && data["commit_sha"] == sha
+                    && data["sbom_digest"] == sbom
+                    && data["sbom_ref"] == format!("sbom/{file}")
+                    && data["runner_id"] == receipt["runner_id"],
+                "SBOM and deployed image mismatch"
+            );
+        }
+        let round = row["round"].as_u64().context("missing round")?;
+        let report = self.json(&format!("{id}/tests-{round}.json"))?;
+        let cases = check_blackbox(&report, p, sha, image, round)?;
+        ensure!(seed["report"] == cases, "case count mismatch");
+        Ok(
+            json!({"tag":tag,"sha":sha,"image":image,"sbom":sbom,"deployed":receipt["deployed_at"],
+            "receipt":receipt["signature"]["payload_digest"],"release":release,"cases":cases,
+            "run":row["run"],"attestation":sig["signature"]["payload_digest"]}),
+        )
+    }
+}
+
+fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    v[k].as_str()
+        .filter(|s| !s.is_empty())
+        .with_context(|| format!("missing field {k}"))
+}
+
+fn check_blackbox(r: &Value, p: &Project, sha: &str, image: &str, round: u64) -> Result<u64> {
+    let sections = r["blackbox"]["sections"]
+        .as_object()
+        .context("missing black box tests")?;
+    ensure!(
+        r["cases_digest"] == p.tests_digest
+            && r["sha"] == sha
+            && r["passed"] == true
+            && r["exit_code"] == 0
+            && r["round"] == round
+            && r["platform"] == "linux/amd64"
+            && r["tested_image"] == image
+            && r["blackbox"]["ok"] == true
+            && !sections.is_empty(),
+        "historical checks unbound"
+    );
+    let mut n = 0;
+    for section in sections.values() {
+        let count = section["passed"].as_u64().context("missing count")?;
+        ensure!(
+            count <= 100_000 && section["failed"] == json!([]),
+            "failed section"
+        );
+        n += count;
+    }
+    ensure!(n > 0, "empty report");
+    Ok(n)
+}
+
+fn foundation(p: &Project, ci: &Value, tool: &str, obs: &Value) -> Result<Value> {
+    let contract = p.production.as_ref().context("project milestone missing")?;
+    contract.validate(&p.id)?;
+    ensure!(
+        is_sha(&p.baseline)
+            && is_digest(&p.prd_digest)
+            && is_digest(&p.tests_digest)
+            && ci["schema"] == "gitfab.project-ci.v1"
+            && ci["project"] == p.id
+            && ci["repo"] == p.repo
+            && ci["baseline"] == p.baseline
+            && ci["sha"] == p.baseline
+            && ci["spec_digest"].is_null()
+            && is_sha(field(ci, "tree")?)
+            && is_digest(field(ci, "source_digest")?)
+            && is_digest(field(ci, "log_digest")?)
+            && ci["agent_spec"] == "2.0.0"
+            && ci["proposal_digest"] == contract.proposal_digest
+            && ci["protected_digest"] == contract.protected_digest
+            && ci["image"] == tool
+            && is_digest(tool)
+            && ci["platform"] == "linux/amd64",
+        "CI revision mismatch"
+    );
+    contract.check_suite(ci)?;
+    let number = obs["pr"].as_u64().context("missing pull request")?;
+    let repo = &p.repo;
+    ensure!(
+        repo.split('/').count() == 2
+            && repo.split('/').all(|part| !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))),
+        "invalid repository"
+    );
+    let link = match p.backend.as_str() {
+        "github" => format!("https://github.com/{repo}/pull/{number}"),
+        "gitcode" => format!("https://gitcode.com/{repo}/merge_requests/{number}"),
+        _ => anyhow::bail!("unsupported forge"),
+    };
+    ensure!(
+        obs["id"] == p.id
+            && obs["platform"] == p.backend
+            && obs["slug"] == *repo
+            && obs["url"] == link
+            && obs["target"] == "main"
+            && obs["head_confirmed"] == true
+            && obs["sha"] == p.baseline
+            && obs["merged"].is_boolean()
+            && number > 0,
+        "pull request mismatch"
+    );
+    let state = if obs["merged"] == true {
+        "merged"
+    } else if obs["state"] == "open" {
+        "open"
+    } else {
+        "closed"
+    };
+    let host = hosted(obs, &p.baseline);
+    let external = obs["external"]
+        .as_array()
+        .and_then(|a| a.iter().find(|row| row[0] == "gitfab/linux-project"))
+        .and_then(|row| row[1].as_str());
+    let name = contract
+        .proposal
+        .lines()
+        .next()
+        .and_then(|line| line.split_once(" · "))
+        .context("title")?
+        .1;
+    Ok(
+        json!({"pr":number,"url":link,"sha":p.baseline,"state":state,"native":host,"external":external,
+        "read":field(obs,"last_read")?,"source":ci["source_digest"],"tests":ci["reports"]["delivery"]["items"],
+        "agentSpec":ci["agent_spec"],"proposal":contract.proposal,"title":name,
+        "digest":contract.proposal_digest,"prd":p.prd_digest}),
+    )
+}
+
+fn hosted(obs: &Value, sha: &str) -> &'static str {
+    let Some(rows) = obs["ci"].as_array().filter(|rows| !rows.is_empty()) else {
+        return "missing";
+    };
+    if rows.iter().any(|r| r["head_sha"] != sha) {
+        return "unbound";
+    }
+    if rows.iter().any(|r| {
+        matches!(
+            r["conclusion"].as_str(),
+            Some("failure" | "timed_out" | "cancelled")
+        )
+    }) {
+        return "failed";
+    }
+    if rows
+        .iter()
+        .all(|r| r["status"] == "completed" && r["conclusion"] == "success")
+    {
+        return "passed";
+    }
+    "unknown"
+}
+
+pub(super) fn load(dir: &Path, keys: &Path) -> Result<Board> {
+    let snapshot = Snapshot::open(dir, keys)?;
+    let input = snapshot.json("index.json")?;
+    let projects = input["projects"]
+        .as_array()
+        .filter(|a| a.len() == 5)
+        .context("expected five projects")?;
+    let mut targets = BTreeMap::new();
+    let mut repos = BTreeSet::new();
+    let mut output = Vec::new();
+    let office = field(&input, "office")?;
+    ensure!(
+        office.starts_with('@')
+            && office != field(&input, "owner")?
+            && !office.contains(char::is_whitespace),
+        "invalid coordinator"
+    );
+    for (index, row) in projects.iter().enumerate() {
+        let p: Project = serde_json::from_value(row["project"].clone())?;
+        let id = &p.id;
+        ensure!(
+            *id == format!("DEMO-0{}", index + 1)
+                && repos.insert((p.backend.clone(), p.repo.to_lowercase())),
+            "wrong project order or duplicate repository"
+        );
+        let mut base = snapshot.deployed(row, &p)?;
+        if input["exercise"] == true {
+            base["exercise"] = exercise::load(&snapshot, keys, &p, &base)?;
+        }
+        let ci = snapshot.json(&format!("{id}/ci.json"))?;
+        let mut candidate = foundation(&p, &ci, field(&input, "image")?, &row["observation"])?;
+        let path = format!("{id}/before.json");
+        if snapshot.files.contains_key(&path) {
+            let before = snapshot.json(&path)?;
+            let gate = crate::production::increments::definition(id)?;
+            gate.control(&before, &ci)?;
+            candidate["before"] = before;
+            candidate["criteria"] = json!(gate.criteria()?);
+        }
+        targets.insert(
+            id.clone(),
+            Target {
+                sha: field(&base, "sha")?.to_owned(),
+                image: field(&base, "image")?.to_owned(),
+                tag: field(&base, "tag")?.to_owned(),
+            },
+        );
+        output.push(
+            json!({"id":id,"title":p.title,"backend":p.backend,"repo":p.repo,
+            "base":base,"candidate":candidate,"newTask":null}),
+        );
+    }
+    Ok(Board {
+        targets,
+        view: json!({"office":office,"room":field(&input,"room")?,"space":field(&input,"space")?,
+        "observed":field(&input,"observed")?,"signature":snapshot.signature,"projects":output}),
+    })
+}

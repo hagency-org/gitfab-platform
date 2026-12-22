@@ -2,6 +2,7 @@
 //! Outbound writes use stable transaction keys and another Space member verifies each comment.
 mod agents;
 mod anchors;
+pub(crate) mod recovery;
 mod space;
 
 use crate::{
@@ -498,7 +499,9 @@ fn message(run: &Run, board_id: &str, action: &str, url: &str) -> String {
         Mode::Rehearsal => "隔离演练",
         Mode::Live => "验收运行",
     };
-    let state = if run.stage == Stage::Reporting {
+    let state = if run.stage == Stage::Reporting && run.restored.is_some() {
+        "重新上线成功 · 结果回写"
+    } else if run.stage == Stage::Reporting {
         "部署成功 · 结果回写"
     } else {
         run.stage.title()
@@ -558,7 +561,7 @@ fn message(run: &Run, board_id: &str, action: &str, url: &str) -> String {
     if let Some(r) = &run.release {
         let _ = write!(out, "\nRelease {} {}", r.tag, r.url);
     }
-    if let Some(d) = run.rollback.as_ref().or(run.deployment.as_ref()) {
+    if let Some(d) = run.current_deployment() {
         let _ = write!(
             out,
             "\n部署 {} · {}\n镜像 {}\nSBOM {}\n签名、账本与证据 {}/?view=audit&run={}",
@@ -569,6 +572,9 @@ fn message(run: &Run, board_id: &str, action: &str, url: &str) -> String {
             url.trim_end_matches('/'),
             run.id
         );
+    }
+    if let Some(guide) = recovery::help(run) {
+        let _ = write!(out, "\n{guide}");
     }
     if let Some(reason) = &run.reason {
         let _ = write!(out, "\n处理说明 {reason}");
@@ -585,6 +591,14 @@ pub fn card(run: &Run, board_id: &str, body: &str) -> Result<Value> {
         "m.mentions":{"user_ids":[]},
         "io.gitfab.task.v1":{"task_id":run.id,"board_id":board_id,"project":run.project.id,"stage":run.stage,"round":run.round,
             "owner":run.input.sender,"supervisor":"GitFab","spec":run.spec.digest,"tokens":run.tokens,"version":run.version}});
+    if let Some(d) = run
+        .current_deployment()
+        .filter(|_| run.project.production.is_some() || run.restored.is_some())
+    {
+        c["io.gitfab.task.v1"]["active_receipt"] = json!(d.receipt_id);
+        c["io.gitfab.task.v1"]["active_sha"] = json!(d.sha);
+        c["io.gitfab.task.v1"]["active_version"] = json!(d.tag);
+    }
     if run.stage == Stage::AwaitingSpec {
         let expires = chrono::DateTime::from_timestamp_millis(run.spec.expires_ms)
             .context("approval expiry")?;
@@ -686,7 +700,7 @@ pub fn process(store: &Store, room: &str, event: &Value) -> Result<bool> {
         return Ok(false);
     };
     if !content["m.relates_to"].is_null() {
-        return Ok(false);
+        return recovery::process(store, room, event_id, content);
     }
     let short = cfg.coordinator.split(':').next().unwrap_or_default();
     let mut parts = text.split_whitespace();
@@ -725,7 +739,8 @@ pub fn process(store: &Store, room: &str, event: &Value) -> Result<bool> {
         .unwrap_or("")
         .trim();
     if crate::domain::validate_text(body, 3000).is_err()
-        || (crate::orders::is_ui(body) && cfg.agents.is_none())
+        || (crate::orders::is_ui(body)
+            && (cfg.agents.is_none() || store.config.project(demo)?.production.is_some()))
         || (cfg.ui_only && !crate::orders::is_ui(body))
     {
         return Ok(false);

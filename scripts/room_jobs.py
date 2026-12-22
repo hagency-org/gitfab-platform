@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import increment
 from order_checks import OrderError, verify
 from setup import REPO, sha
 
@@ -38,6 +39,10 @@ def rpc(home, binary, run, cfg, instructions, context):
     if len(payload.encode()) > 46_000:
         raise OrderError("room_size")
     model.plain(payload, 46_000)
+    if run["project"].get("production") and os.environ.get("GITFAB_OFFICE_TRANSPORT"):
+        import courier
+        answer = courier.room_agent(json.loads(payload))
+        return answer["result"], answer["agent"]
     # The Rust bridge holds the same application lock on OAuth rotation as the listener.
     # Never forward model/forge credentials, even to an inherited project subprocess.
     env = {
@@ -77,6 +82,8 @@ def responder(home, binary, run, cfg):
     def ask(role, data):
         if role == "reviewer":
             instruction = model.REVIEW
+            if run["project"].get("production"):
+                instruction += increment.REVIEW
             if run["order"]["ui"]:
                 instruction += (
                     "\n本次是 GitFab 界面代码提案的独立审查。按 Spec、diff 和自动检查判断是否可交人工复核。"
@@ -84,6 +91,8 @@ def responder(home, binary, run, cfg):
                 )
         elif run["order"]["ui"]:
             instruction = ui_instructions(run["project"]["id"])
+        elif run["project"].get("production"):
+            instruction = increment.IMPLEMENT
         else:
             instruction = model.IMPLEMENT
             if run["project"]["id"] == "DEMO-03":
@@ -105,6 +114,8 @@ def service_adapter(home, binary, run, cfg, role, context):
     ask = responder(home, binary, run, cfg)
     try:
         if role == "implementer":
+            if run["project"].get("production"):
+                return increment.implement(context, ask)
             return model.implement(context, responder=ask)
         if role == "reviewer":
             return model.review(context, responder=ask)

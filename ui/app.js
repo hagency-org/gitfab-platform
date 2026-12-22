@@ -54,6 +54,8 @@ const labels = {
   rollback_ready: "待回退",
   rolling_back: "回退验证",
   rolled_back: "已回退",
+  restore_ready: "待重新上线",
+  restoring: "重新上线并探活",
 };
 const actions = {
   task_created: "任务创建",
@@ -75,6 +77,9 @@ const actions = {
   rollback_requested: "申请回退",
   rollback: "开始回退",
   rollback_verified: "回退验证完成",
+  restore_requested: "申请重新上线",
+  restore: "恢复原部署",
+  restore_verified: "重新上线验证完成",
 };
 const stateClass = (stage) =>
   ({
@@ -104,6 +109,8 @@ const step = (stage) =>
     ui_reviewed: 4,
     rollback_ready: 5,
     rolling_back: 5,
+    restore_ready: 5,
+    restoring: 5,
     rolled_back: 7,
   })[stage] ?? 1;
 let model = null,
@@ -183,6 +190,7 @@ function stagesUI(r) {
           release: "releasing",
           deploy: "deploying",
           rollback: "rolling_back",
+          restore: "restoring",
         }[r.retry]
       : r.stage,
   );
@@ -233,7 +241,7 @@ function headline() {
           : btn("verify", "重新核验", "primary", "seal");
   const sub =
     view === "agents"
-      ? model.space ? "一个 Space 共用一支队伍。选择项目，在 Hagency 发起 UI 需求。" : "核对项目房间的执行队伍，按顺序准备五个项目的界面需求。"
+      ? productionProject() ? "选择业务项目，核对基线和提案，再从 Hagency 工作空间发起需求。" : model.space ? "一个 Space 共用一支队伍。选择项目，在 Hagency 发起 UI 需求。" : "核对项目房间的执行队伍，按顺序准备五个项目的界面需求。"
     : model.showcase
       ? model.native_demo
         ? `五个应用在 mini 原生运行。回执为历史演练记录。${sampleAccess() ? "可直接试用样例。" : "登录后可试用样例。"}`
@@ -344,11 +352,16 @@ function controls(s) {
     if (r.retry) actions.push(btn("recover", "人工恢复", "primary"));
     actions.push(btn("fail", "关闭任务"));
   }
-  if (r.stage === "complete" && r.deployment?.previous) actions.push(btn("rollback", "回退上一版本"));
+  const matrixSwitch = r.input.matrix && r.project.production && !r.restored &&
+    ((r.stage === "complete" && r.deployment?.previous) || r.stage === "rolled_back");
+  if (!matrixSwitch && !r.restored && r.stage === "complete" && r.deployment?.previous)
+    actions.push(btn("rollback", "回退上一版本"));
+  if (!matrixSwitch && r.stage === "rolled_back") actions.push(btn("restore", "重新上线已审版本"));
   if (r.stage === "complete" || r.stage === "rolled_back")
     actions.push(btn("audit", "查看证据", "primary", "seal"));
-  let tip =
-    r.stage === "awaiting_spec" && r.input.matrix
+  let tip = matrixSwitch
+      ? `请等验签附件写入看板后，由原需求人在 Hagency 回复最后一张部署结果卡，输入「${r.stage === "rolled_back" ? "确认重新上线" : "确认回退"} ${esc(r.id)} v${r.version}」。`
+      : r.stage === "awaiting_spec" && r.input.matrix
       ? "请指定确认人在 Hagency 原房间处理审批卡。"
       : r.stage === "needs_revision"
         ? "请修改 Spec，新版本需要重新确认。"
@@ -362,7 +375,7 @@ function controls(s) {
 function overview(s) {
   const r = s.run,
     b = r.build,
-    d = r.rollback || r.deployment;
+    d = r.restored || r.rollback || r.deployment;
   const lab = r.mode === "rehearsal";
   return `<div class="summary"><h3>原始需求</h3><p class="request">${esc(r.input.request)}</p>
  ${kv("提交人", esc(r.input.sender))}${kv("看板任务", esc(s.board_id || (r.input.matrix ? "待同步" : "仅本机")))}
@@ -375,11 +388,11 @@ function overview(s) {
  ${b && !lab && !r.order?.ui ? kv("平台检查", esc({ none: "未配置", success: "通过", pending: "等待中", failure: "失败" }[b.checks] || b.checks) + " · 审查 " + esc(b.platform_review)) : ""}
  ${r.review?.agent && !r.order ? kv("审查模型", esc(r.review.agent.model)) : ""}
  ${r.review ? kv(lab ? "规则审查" : r.order && !r.review.agent ? "自动拦截" : "独立审查", tag(reviewStatus(r), r.review.verdict === "approve" ? "green" : "orange") + " " + esc(r.review.reason)) : ""}
- ${r.release ? kv(r.rollback ? "回退前版本" : "Release", freshLink(r.release.url, r.release.tag)) : ""}
+ ${r.release ? kv(r.rollback && !r.restored ? "回退前版本" : "Release", freshLink(r.release.url, r.release.tag)) : ""}
  ${
    d
      ? kv(
-         r.rollback ? "恢复到版本" : model.native_demo ? "历史容器回执" : "容器回执",
+         r.restored ? "重新上线版本" : r.rollback ? "回退到版本" : model.native_demo ? "历史容器回执" : "容器回执",
          tag(d.healthy ? "探活通过" : "失败", d.healthy ? "green" : "red") +
            " " +
            esc(d.tag) +
@@ -419,7 +432,7 @@ function selectTask() {
 function monitor(s) {
   if (!s) return detail(null);
   const r = s.run,
-    d = r.rollback || r.deployment;
+    d = r.restored || r.rollback || r.deployment;
   const agents = [
     ["Coordinator", model.coordinator || "房间接入", model.matrix === "ready" ? "已连接" : "未接入"],
     ["Supervisor", "任务编排", r.stage === "manual" ? "暂停" : ["ui_reviewed","complete","rolled_back"].includes(r.stage) ? "已结束" : "运行中"],
@@ -650,7 +663,7 @@ function login(after) {
 }
 function create() {
   const project = model.projects.find((p) => p.id === projectFilter) || model.projects[0];
-  if (model.ui_only) {
+  if (model.ui_only || project.production) {
     briefId = project.id;
     view = "agents";
     nav();
@@ -691,6 +704,7 @@ function change(op) {
     approve: ["确认并执行", "确认派工", "decide"],
     deny: ["退回修改", "确认退回", "decide"],
     rollback: ["回退到 " + r.deployment?.previous, "确认回退", "rollback"],
+    restore: ["重新上线 " + r.deployment?.tag, "确认重新上线", "restore"],
     recover: ["恢复中断的操作", "已复核，继续", "recover"],
     fail: ["关闭任务", "确认关闭", "fail"],
   }[op];
@@ -701,6 +715,8 @@ function change(op) {
         : `<label>Spec v${r.spec.revision + 1}<textarea rows="13" required name="body" maxlength="2000">${esc(r.spec.body)}</textarea></label>`
       : ["recover", "fail"].includes(op)
         ? `<p>${esc(r.reason)}</p><label>核对结果与原因<textarea rows="4" required name="note" maxlength="190"></textarea></label>`
+        : op === "restore"
+          ? `<p>将恢复先前已批准的镜像。目标提交 <code>${esc(r.deployment.sha)}</code>。系统会核对版本、探活和签名回执。</p>`
         : op === "rollback"
           ? `<p>将替换当前项目容器。回退到前一健康版本后，系统会核对版本和提交并生成签名回执。</p>`
           : `<pre>${esc(r.spec.body)}</pre><p>仅对当前 v${r.spec.revision} 生效 · ${short(r.spec.digest, 22)}</p>`;

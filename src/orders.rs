@@ -126,7 +126,11 @@ fn single_line(text: &str) -> String {
 impl Order {
     pub(crate) fn draft(&self, project: &Project, input: &Intake, goal: &str) -> Result<String> {
         validate_text(goal, 3000)?;
-        let goal = single_line(goal);
+        let goal = if let Some(contract) = &project.production {
+            contract.describe(&project.id, goal)?
+        } else {
+            single_line(goal)
+        };
         let id = &project.id;
         let (title, purpose, requirements) = if self.ui {
             let brief = briefs()?
@@ -192,6 +196,7 @@ impl Run {
         if self.order.is_none() {
             return Ok(());
         }
+        self.check_project_ci(build, tests)?;
         let agent = build.agent.as_ref().context("missing room implementer")?;
         agent.check_actor(self, "implementer")?;
         ensure!(json!(agent) == tests["agent"], "implementer changed");
@@ -214,7 +219,11 @@ impl Run {
                 && gate["body_digest"] == sha256(self.spec.body.as_bytes())
                 && gate["manual_pending"] == pending
                 && items.len() == 3 + pending
-                && gate["automatic_passed"] == build.tests_passed
+                && gate["automatic_passed"].is_boolean()
+                && (gate["automatic_passed"] == true
+                    && (self.project.production.is_none()
+                        || tests["project_ci"]["verified"] == true))
+                    == build.tests_passed
                 && items[0]["verdict"] == "pass"
                 && items[..3]
                     .iter()

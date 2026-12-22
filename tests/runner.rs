@@ -1,0 +1,66 @@
+//! Bind each cross-process contract to its own negative and positive integration tests.
+use std::process::Command;
+
+fn suite(name: &str) {
+    let run = Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["-B", "tests/test_runner.py", name])
+        .output()
+        .unwrap();
+    let result = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        run.status.success() && !result.contains("Ran 0 tests"),
+        "{result}"
+    );
+}
+
+// @spec: runner/source
+#[test]
+fn reconstructs_only_verified_git_objects() {
+    suite("Source");
+}
+
+// @spec: runner/test
+#[test]
+fn fails_closed_on_unbound_linux_result() {
+    suite("Execution");
+}
+
+// @spec: runner/deploy
+#[test]
+fn pins_the_target_image_and_prior_deployment() {
+    suite("Deploy");
+}
+
+// @spec: runner/queue
+#[test]
+fn handles_one_confirmed_version_per_assignment() {
+    suite("Queue");
+}
+
+// @spec: runner/roles
+#[test]
+fn preserves_the_existing_project_contract() {
+    suite("Roles");
+}
+
+// @spec: runner/secrets
+#[test]
+fn secrets_stay_on_their_nodes() {
+    suite("Secrets");
+}
+
+// @spec: restore/target
+#[test]
+fn restored_only_after_verified_rollback() {
+    let result = Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["-B", "tests/test_recovery.py"])
+        .output()
+        .unwrap();
+    let details = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success() && !details.contains("Ran 0 tests"),
+        "{details}"
+    );
+}

@@ -141,7 +141,20 @@ def render(args):
         fixtures = REPO / "acceptance/fixtures" / ident
         require(
             target["title"] == PROJECTS[int(ident[-1]) - 1][0]
-            and target["prd_digest"] == sha((fixtures / f"PRD-{ident}-v1.md").read_bytes())
+            and (
+                target["prd_digest"] == sha((fixtures / f"PRD-{ident}-v1.md").read_bytes())
+                if target.get("production") is None
+                else (
+                    "agents" in h and "space" in h and config["platform"] == "linux/amd64"
+                    and re.fullmatch("sha256:[0-9a-f]{64}", target["prd_digest"])
+                    and any(
+                        entry.get("id") == ident and entry.get("baseline") == target["baseline"]
+                        and entry.get("prd") == "matches" and entry.get("readme_only") is False
+                        and entry.get("scaffold") == "compatible" and entry.get("checkout") is False
+                        for entry in baseline.get("trees", [])
+                    )
+                )
+            )
             and target["tests_digest"] == fixture_digest(fixtures),
             "PRD or tests changed, check the baseline",
         )
@@ -149,6 +162,11 @@ def render(args):
             target["backend"] in ("github", "gitcode")
             and re.fullmatch("[0-9a-f]{40}", target["baseline"]),
             "bad forge reference",
+        )
+    if any(p.get("production") is not None for p in baseline["verified"]):
+        require(
+            all(p.get("production") is not None for p in baseline["verified"]),
+            "use separate profiles for production and legacy baselines",
         )
     config["projects"] = baseline["verified"]
     return config, models
@@ -167,6 +185,7 @@ def main():
     p.add_argument("--baseline", type=Path, help="verified service baseline (not used for UI-only)")
     p.add_argument("--source-commit", help="GitFab HEAD for an exported UI-only source tree")
     p.add_argument("--bin-dir", type=Path, default=REPO / "target/debug")
+    p.add_argument("--runner-public-key", type=Path, help="pin an independently provisioned Linux Runner .pub")
     args = p.parse_args()
     home = args.home.resolve()
     require(
@@ -177,7 +196,9 @@ def main():
     home.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=home.parent) as name:
         folder = Path(name)
-        initialize_keys(folder, bins)
+        if args.runner_public_key:
+            require(all(p.get("production") for p in config["projects"]), "separate runner needs production")
+        initialize_keys(folder, bins, runner_public_key=args.runner_public_key)
         (folder / "config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
         if args.list_agents:
             subprocess.run(
