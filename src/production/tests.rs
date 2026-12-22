@@ -1027,4 +1027,5 @@ fn a_returned_round_must_not_inherit_a_pass_or_issue_a_second_order() {
 }
 
 mod module_cases;
+mod publication;
 mod space_sync;

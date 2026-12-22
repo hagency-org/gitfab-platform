@@ -20,6 +20,7 @@ from forge_state import checked_merge, observe_pull, production_ready
 import delivery_checks
 import production
 import project_ci
+import publication
 import runner_link
 import recovery
 from inventory import graph
@@ -475,6 +476,10 @@ def approved_prd():
     return source
 
 
+def public_metadata(commit, report):
+    return publication.Publication(DEMO, ID, ROUND, TAG, commit, RUN["spec"]["digest"], report)
+
+
 def execute():
     checkout()
     previous = RUN["build"]
@@ -583,9 +588,10 @@ def execute():
             git("remote", "get-url", "--push", "origin").decode().strip() == UPSTREAM + ".git",
             "push target changed",
         )
+        public = public_metadata(commit, digest)
+        write(OUT / "pr.md", public.pull())
         check_lease()
         git("push", "origin", f"{commit}:refs/heads/{BRANCH}")
-        write(OUT / "pr.md", f"Spec {RUN['spec']['digest']}\n\nTest report {link(name)}\n\n{digest}\n")
         pr = forge(
             "pull",
             "--head",
@@ -593,7 +599,7 @@ def execute():
             "--base",
             PROJECT["branch"],
             "--title",
-            f"{DEMO} · {ID}",
+            f"{DEMO} · 第 {ROUND + 1} 轮",
             "--body-file",
             OUT / "pr.md",
         )
@@ -721,6 +727,7 @@ def observe_tag(tag, commit, publish):
 
 
 def release():
+    publication.validate_order(DEMO, ID, ROUND, TAG)
     tests, _ = validate_build()
     b = RUN["build"]
     require(
@@ -730,35 +737,16 @@ def release():
         "review not valid",
     )
     commit = b["sha"]
-    notes = (
-        f"# {DEMO} · {TAG}\n\n## 我做了什么\n\n{RUN['input']['request']}\n\n"
-        f"实现与测试基于提交 {commit}。Spec 摘要 {RUN['spec']['digest']}。\n\n"
-        f"测试报告 {b['report_digest']}。审查结论 {RUN['review']['reason']}\n\n"
-        f"## 运行\n\n通过同目录 install.sh 构建和运行容器。验证 /health 与 /version。\n"
-    )
-    write(OUT / "release.md", notes)
+    public = public_metadata(commit, b["report_digest"])
     archive = git("archive", "--format=tar.gz", "--prefix=source/", commit)
     digest = write(OUT / "release.tar.gz", archive)
-    install = (
-        """#!/bin/sh
-set -eu
-cd "$(dirname "$0")"
-verify() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -
-    else shasum -a 256 -c -
-    fi
-}
-echo 'DIGEST  release.tar.gz' | verify
-dir=$(mktemp -d)
-trap 'rm -rf "$dir"' EXIT
-tar xzf release.tar.gz -C "$dir"
-docker build -t gf-local/DEMO:TAG --build-arg GITFAB_RELEASE=TAG --build-arg GITFAB_COMMIT=COMMIT "$dir/source"
-docker run --rm --pull=never -p "127.0.0.1:${PORT:-8080}:8080" gf-local/DEMO:TAG
-""".replace("DIGEST", digest[7:])
-        .replace("DEMO", DEMO.lower())
-        .replace("TAG", TAG)
-        .replace("COMMIT=COMMIT", "COMMIT=" + commit)
+    write(
+        OUT / "release.md",
+        publication.private_report(
+            public, RUN["input"]["request"], RUN["review"]["reason"], digest, live=LIVE,
+        ),
     )
+    install = publication.installer(public, digest)
     write(OUT / "install.sh", install)
     (OUT / "install.sh").chmod(0o700)
     if LIVE:
@@ -792,10 +780,13 @@ docker run --rm --pull=never -p "127.0.0.1:${PORT:-8080}:8080" gf-local/DEMO:TAG
             git("remote", "get-url", "origin").decode().strip() == UPSTREAM + ".git",
             "wrong release target",
         )
+
         def publish():
-            return forge(
-                "release", "--tag", TAG, "--target", commit, "--notes-file", OUT / "release.md"
-            )["url"]
+            # Only the validated public projection crosses the forge boundary.
+            with tempfile.TemporaryDirectory(dir=OUT) as stage:
+                notes = Path(stage) / "notes.md"
+                write(notes, public.release())
+                return forge("release", "--tag", TAG, "--target", commit, "--notes-file", notes)["url"]
 
         url, observation = observe_tag(TAG, commit, publish)
         if PRODUCTION:
