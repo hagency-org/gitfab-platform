@@ -121,11 +121,15 @@ impl Store {
         let binding = digest(&(
             store.config.mode,
             &store.config.owner,
-            store
-                .config
-                .hagency
-                .as_ref()
-                .map(|h| (&h.base, &h.room, &h.project, &h.coordinator)),
+            store.config.hagency.as_ref().map(|h| {
+                // Keep legacy digests byte compatible. A Space is not interchangeable
+                // with a Matrix room, even if the IDs happen to be equal.
+                let scope = h
+                    .space
+                    .as_ref()
+                    .map_or_else(|| h.room.clone(), |s| format!("space:{s}"));
+                (&h.base, scope, &h.project, &h.coordinator)
+            }),
             &store.public_key,
         ))?;
         if !store.observer() {

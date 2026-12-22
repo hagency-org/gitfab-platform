@@ -63,9 +63,10 @@ def render(args):
     require(set(options) == fields, "use the keys in config/live.example.json")
     h = options["hagency"]
     require(
-        set(h) - {"agents", "ui_only"}
-        == {"base", "project", "room", "coordinator", "token_file", "reader_token_file"},
-        "unexpected Hagency key",
+        set(h) - {"agents", "ui_only", "space", "room"}
+        == {"base", "project", "coordinator", "token_file", "reader_token_file"}
+        and ("space" in h) != ("room" in h),
+        "choose one Hagency Space or one legacy room",
     )
     for name in ("token_file", "reader_token_file"):
         h[name] = credential(h[name])
@@ -90,9 +91,10 @@ def render(args):
     ui_only = h.get("ui_only", False)
     require(isinstance(ui_only, bool), "ui_only must be a boolean")
     if ui_only:
+        config["platform"] = None
         require(
             "agents" in h and options["registry"] is None and not args.baseline,
-            "UI-only profiles require two room agents, null registry and no service baseline",
+            "UI-only profiles require two Hagency agents, null registry and no service baseline",
         )
     else:
         require(
@@ -160,7 +162,7 @@ def main():
     p.add_argument(
         "--list-agents",
         action="store_true",
-        help="list visible room members using a disposable profile and exit",
+        help="list visible workspace or legacy room members using a disposable profile and exit",
     )
     p.add_argument("--baseline", type=Path, help="verified service baseline (not used for UI-only)")
     p.add_argument("--source-commit", help="GitFab HEAD for an exported UI-only source tree")

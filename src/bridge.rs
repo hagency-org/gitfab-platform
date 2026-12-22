@@ -1,7 +1,8 @@
-//! The only inbound source is authenticated Matrix sync for one configured room.
+//! Accept authenticated Matrix events in one approved Space or a legacy room.
 //! Outbound writes use stable transaction keys and another Space member verifies each comment.
 mod agents;
 mod anchors;
+mod space;
 
 use crate::{
     Hagency, Mode,
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 
 const MATRIX: &str = "/_matrix/client/v3";
 const API: &str = "/hagency/api/v1";
+#[derive(Clone)]
 struct Session {
     bearer: String,
     until: Instant,
@@ -103,6 +105,9 @@ impl Bridge {
         )
     }
     fn board(&mut self, read: bool, path: &str, data: Option<Value>) -> Result<Value> {
+        self.native(read, &format!("/projects/{}{path}", self.h.project), data)
+    }
+    fn native(&mut self, read: bool, path: &str, data: Option<Value>) -> Result<Value> {
         ensure!(!read || data.is_none(), "read-only member");
         let session = if read {
             &mut self.reader
@@ -144,7 +149,7 @@ impl Bridge {
                 until: Instant::now() + Duration::from_millis(ttl.unsigned_abs()),
             });
         }
-        let url = format!("{}{API}/projects/{}{}", self.h.base, self.h.project, path);
+        let url = format!("{}{API}{path}", self.h.base);
         let result = invoke(
             &self.http,
             if data.is_some() {
@@ -183,23 +188,27 @@ impl Bridge {
             self.mx(Method::GET, "/account/whoami", None)?["user_id"] == self.h.coordinator,
             "Matrix coordinator mismatch"
         );
-        let state = self.mx(
-            Method::GET,
-            &format!("/rooms/{}/state", encode(&self.h.room)),
-            None,
-        )?;
-        let state = state.as_array().context("room state")?;
-        ensure!(
-            !state.iter().any(|s| s["type"] == "m.room.encryption"),
-            "select a dedicated non-encrypted project room"
-        );
-        for user in [&self.store.config.owner, &self.h.coordinator] {
+        if self.h.space.is_some() {
+            self.space_rooms()?;
+        } else {
+            let state = self.mx(
+                Method::GET,
+                &format!("/rooms/{}/state", encode(&self.h.room)),
+                None,
+            )?;
+            let state = state.as_array().context("room state")?;
             ensure!(
-                state.iter().any(|s| s["type"] == "m.room.member"
-                    && s["state_key"] == *user
-                    && s["content"]["membership"] == "join"),
-                "missing room member"
+                !state.iter().any(|s| s["type"] == "m.room.encryption"),
+                "select a dedicated non-encrypted project room"
             );
+            for user in [&self.store.config.owner, &self.h.coordinator] {
+                ensure!(
+                    state.iter().any(|s| s["type"] == "m.room.member"
+                        && s["state_key"] == *user
+                        && s["content"]["membership"] == "join"),
+                    "missing room member"
+                );
+            }
         }
         for reader in [false, true] {
             let board = self.board(reader, "/board", None)?;
@@ -209,7 +218,7 @@ impl Bridge {
             );
         }
         Ok(
-            json!({"board":"project-board-v5","project":self.h.project,"coordinator":self.h.coordinator,"reader":self.store.config.owner,"room":self.h.room}),
+            json!({"board":"project-board-v5","project":self.h.project,"coordinator":self.h.coordinator,"reader":self.store.config.owner,"room":self.h.space.is_none().then_some(&self.h.room),"space":self.h.space}),
         )
     }
     /// Publish one revision using stable transaction identifiers.
@@ -218,6 +227,9 @@ impl Bridge {
     /// Fails on a conflicting task, missing reply, or failed independent readback.
     pub fn publish(&mut self, item: &Pending) -> Result<()> {
         let r = &item.run;
+        if self.h.space.is_some() {
+            return self.authorized_origin(&r.input.room)?.publish(item);
+        }
         let key = format!("{}-v{}", r.id, r.version);
         let board_id = if let Some(id) = &item.board_id {
             id.clone()
@@ -297,6 +309,9 @@ impl Bridge {
     }
     fn send_index(&mut self, r: &Run) -> Result<()> {
         use base64::{Engine, engine::general_purpose::STANDARD};
+        if self.h.space.is_some() {
+            return self.authorized_origin(&r.input.room)?.send_index(r);
+        }
         let index = crate::handoff::prepare(&self.store, r)?;
         let key = crate::handoff::key(r);
         let filename = format!("{key}.json");
@@ -387,17 +402,16 @@ impl Bridge {
     ///
     /// # Errors
     /// Rejects truncated history or a failed operation before advancing the cursor.
-    pub fn poll(&self, timeout_ms: u32) -> Result<usize> {
-        let since = self.store.setting("matrix_since")?;
-        let filter = json!({"presence":{"types":[]},"room":{"rooms":[self.h.room],"timeline":{"types":["m.room.message"],"limit":100},"state":{"types":["m.room.encryption"]},"ephemeral":{"types":[]}}});
-        let mut q = url::form_urlencoded::Serializer::new(String::new());
-        q.append_pair("filter", &filter.to_string())
-            .append_pair("timeout", &timeout_ms.to_string())
-            .append_pair("set_presence", "offline");
-        if let Some(cursor) = &since {
-            q.append_pair("since", cursor);
+    pub fn poll(&mut self, timeout_ms: u32) -> Result<usize> {
+        if self.h.space.is_some() {
+            return self.poll_space(timeout_ms);
         }
-        let response = self.mx(Method::GET, &format!("/sync?{}", q.finish()), None)?;
+        let since = self.store.setting("matrix_since")?;
+        let response = self.sync_messages(
+            std::slice::from_ref(&self.h.room),
+            since.as_deref(),
+            timeout_ms,
+        )?;
         let room = &response["rooms"]["join"][&self.h.room];
         ensure!(
             response["rooms"]["leave"][&self.h.room].is_null(),
@@ -411,38 +425,7 @@ impl Bridge {
         );
         let mut count = 0;
         if let Some(cursor) = since {
-            let timeline = &room["timeline"];
-            let mut events = timeline["events"].as_array().cloned().unwrap_or_default();
-            if timeline["limited"] == true {
-                // Do not silently drop a gap during a long restart.
-                let mut end = txt(timeline, "prev_batch")?.to_owned();
-                let mut earlier = vec![];
-                for n in 0..100 {
-                    let path = format!(
-                        "/rooms/{}/messages?dir=b&limit=100&from={}&to={}",
-                        encode(&self.h.room),
-                        encode(&end),
-                        encode(&cursor)
-                    );
-                    let page = self.mx(Method::GET, &path, None)?;
-                    let chunk = page["chunk"].as_array().context("missing Matrix history")?;
-                    earlier.extend(chunk.iter().cloned());
-                    let Some(next) = page["end"].as_str() else {
-                        break;
-                    };
-                    if next == cursor || chunk.is_empty() {
-                        break;
-                    }
-                    ensure!(
-                        next != end && n < 99,
-                        "Matrix history gap, manual reconciliation required"
-                    );
-                    next.clone_into(&mut end);
-                }
-                earlier.reverse();
-                earlier.append(&mut events);
-                events = earlier;
-            }
+            let events = self.timeline(&self.h.room, room, &cursor)?;
             for event in events {
                 if process(&self.store, &self.h.room, &event)? {
                     count += 1;
@@ -452,6 +435,60 @@ impl Bridge {
         self.store
             .put("matrix_since", txt(&response, "next_batch")?)?;
         Ok(count)
+    }
+    fn sync_messages(
+        &self,
+        rooms: &[String],
+        since: Option<&str>,
+        timeout_ms: u32,
+    ) -> Result<Value> {
+        ensure!(!rooms.is_empty(), "refusing unscoped Matrix sync");
+        let filter = json!({"presence":{"types":[]},"room":{"rooms":rooms,"timeline":{"types":["m.room.message"],"limit":100},"state":{"types":["m.room.encryption"]},"ephemeral":{"types":[]}}});
+        let mut q = url::form_urlencoded::Serializer::new(String::new());
+        q.append_pair("filter", &filter.to_string())
+            .append_pair("timeout", &timeout_ms.to_string())
+            .append_pair("set_presence", "offline");
+        if let Some(cursor) = since {
+            q.append_pair("since", cursor);
+        }
+
+        self.mx(Method::GET, &format!("/sync?{}", q.finish()), None)
+    }
+    fn timeline(&self, id: &str, room: &Value, cursor: &str) -> Result<Vec<Value>> {
+        let timeline = &room["timeline"];
+        let mut events = timeline["events"].as_array().cloned().unwrap_or_default();
+        if timeline["limited"] == true {
+            // Do not silently drop a gap during a long restart.
+            let mut end = txt(timeline, "prev_batch")?.to_owned();
+            let mut earlier = vec![];
+            for n in 0..100 {
+                let path = format!(
+                    "/rooms/{}/messages?dir=b&limit=100&from={}&to={}",
+                    encode(id),
+                    encode(&end),
+                    encode(cursor)
+                );
+                let page = self.mx(Method::GET, &path, None)?;
+                let chunk = page["chunk"].as_array().context("missing Matrix history")?;
+                earlier.extend(chunk.iter().cloned());
+                let Some(next) = page["end"].as_str() else {
+                    break;
+                };
+                if next == cursor || chunk.is_empty() {
+                    break;
+                }
+                ensure!(
+                    next != end && n < 99,
+                    "Matrix history gap, manual reconciliation required"
+                );
+                next.clone_into(&mut end);
+            }
+            earlier.reverse();
+            earlier.append(&mut events);
+            events = earlier;
+        }
+
+        Ok(events)
     }
 }
 
@@ -622,7 +659,8 @@ pub fn process(store: &Store, room: &str, event: &Value) -> Result<bool> {
         .as_ref()
         .context("missing room config")?;
     let content = &event["content"];
-    if cfg.room != room
+    if cfg.space.is_some()
+        || cfg.room != room
         || event.get("room_id").is_some_and(|r| r != room)
         || event["sender"] != store.config.owner
         || event["type"] != "m.room.message"

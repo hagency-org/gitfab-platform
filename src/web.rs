@@ -455,7 +455,9 @@ async fn state(cx: &Cx) -> Result<Json<Value>> {
             "matrix":if h.is_some(){store.setting("matrix")?}else{None},"coordinator":h.map(|c|&c.coordinator),
             "agents":store.config.agents(),"ui_only":store.config.ui_only(),"orders":crate::orders::briefs()?,
             "delivery_checks":checks,"showcase":store.observer(),
-            "room":h.map(|c|&c.room),"runs":list,"selected":detail,"now":crate::now_ms()}))
+            "native_demo":store.config.mode==crate::Mode::Rehearsal && std::env::var("GITFAB_NATIVE_DEMO").as_deref()==Ok("1"),
+            "space":h.and_then(|c|c.space.as_ref()),"hagency_project":h.map(|c| &c.project),
+            "room":h.filter(|c| c.space.is_none()).map(|c|&c.room),"runs":list,"selected":detail,"now":crate::now_ms()}))
     }).await
 }
 #[route(POST "./api/agents/check")]

@@ -50,7 +50,7 @@ function teamSummary(r) {
       }`,
     );
   };
-  return `${kv("执行来源", tag("Hagency 房间", "blue") + "　agent-spec 2.0")}
+  return `${kv("执行来源", tag(model.space ? "Hagency Space" : "Hagency 房间", "blue") + "　agent-spec 2.0")}
     ${role("实现者", r.order.agents.implementer, r.build?.agent)}
     ${role("审查者", r.order.agents.reviewer, r.review?.agent)}`;
 }
@@ -69,19 +69,21 @@ function teamPanel() {
   const lab = model.mode === "rehearsal";
   const selection = model.agents;
   const obs = roomObservation;
-  const title = selection ? "Hagency 房间 Agent" : lab ? "本地演练队伍" : "独立模型适配器";
-  const summary = selection
+  const title = model.space ? "Hagency 工作空间" : selection ? "Hagency 房间 Agent" : lab ? "本地演练队伍" : "独立模型适配器";
+  const summary = model.space
+    ? "工作目录沿用 Hagency 的 Space 设置。在该空间内有权限且两位 Agent 都在的项目会话里，只 @ 协调者。审批和结果会回到原会话。"
+    : selection
     ? "只在指定房间点名协调者。确认 Spec 后，工坊依次派给实现者和审查者。"
     : lab
       ? "本实例使用参考实现和规则审查。你可以预览五份需求，演练不会派给真实 Agent。"
       : "本实例的实现与审查由工坊适配器执行。使用房间 Agent 时，请启动已配置两位成员的新实例。";
   const roles = [
-    ["协调者", model.coordinator || "未接入房间", "coordinator"],
+    ["协调者", model.coordinator || "未接入 Hagency", "coordinator"],
     ["实现者", selection?.implementer || (lab ? "参考实现" : "工坊模型"), "implementer"],
     ["审查者", selection?.reviewer || (lab ? "规则审查" : "工坊模型"), "reviewer"],
   ];
   const state = !selection
-    ? tag("未绑定房间队伍", "orange")
+    ? tag("未接入 Hagency 队伍", "orange")
     : !obs
       ? tag("已配置 · 待核对", "blue")
       : obs.ok
@@ -89,7 +91,7 @@ function teamPanel() {
         : tag("绑定不可用", "red");
   return `<section class="panel roster">
     <div class="between"><div class="row"><h2>${title}</h2>${state}</div>
-      ${model.room ? btn("roster", checkingAgents ? "核对中…" : "核对房间绑定") : ""}</div>
+      ${model.space || model.room ? btn("roster", checkingAgents ? "核对中…" : model.space ? "核对工作空间" : "核对房间绑定") : ""}</div>
     <p>${summary}</p>
     <div class="order-roles">${roles
       .map(([label, id, key]) => {
@@ -97,17 +99,19 @@ function teamPanel() {
         return `<div><small>${label}</small><strong>${esc(member?.displayName || id)}</strong>${member ? `<code>${esc(id)}</code>` : ""}</div>`;
       })
       .join("")}</div>
-    ${model.room ? `<div class="metadata"><span>项目房间　<code>${esc(model.room)}</code></span><span>确认人　<code>${esc(model.owner)}</code></span></div>` : ""}
+    ${model.space ? `<div class="metadata"><span>Space　<code>${esc(model.space)}</code></span><span>项目　<code>${esc(model.hagency_project)}</code></span><span>确认人　<code>${esc(model.owner)}</code></span><span>工作目录　<code>${esc(obs?.agents?.projectFolder || "由 Hagency 执行端解析")}</code></span></div>` : model.room ? `<div class="metadata"><span>项目房间　<code>${esc(model.room)}</code></span><span>确认人　<code>${esc(model.owner)}</code></span></div>` : ""}
     ${
       obs
         ? `<div class="room-result" role="status">${time(obs.checked_ms)}　${
             obs.ok
               ? selection
-                ? "已确认两位成员均在房间且绑定有效。执行设备能否接单，以实际回复为准。"
+                ? model.space
+                  ? `已核对空间内的两位 Agent。当前有 ${Number(obs.agents.readyRooms)} 个会话可派工。设备能否接单以实际回复为准。`
+                  : "已确认两位成员均在房间且绑定有效。执行设备能否接单，以实际回复为准。"
                 : `协调账号在项目房间可见 ${obs.agents.available?.length ?? 0} 位 Agent。此操作不更改绑定。`
               : esc(
                   obs.reason === "Hagency HTTP 401 domain_object_not_authorized"
-                    ? "项目房间未登记或身份无权访问，请在 Hagency 核对。"
+                    ? "项目未登记或身份无权访问，请在 Hagency 核对。"
                     : obs.reason,
                 )
           }</div>`
@@ -147,7 +151,7 @@ function agentsView() {
           <div class="between"><b>${model.agents ? "在 Hagency 发起" : "需求正文预览"}</b>
             ${btn("brief-copy", model.agents ? "复制派工消息" : "复制需求正文", "primary", "copy")}</div>
           <p id="brief-text">${esc(orderText(brief))}</p>
-          <small>${model.agents ? "在项目房间发送这一条消息，等审批卡出现后再确认。无需再点名其他 Agent。" : "当前只可准备需求。绑定房间队伍后，消息将自动带上协调账号。"} 复制不会发送。</small>
+          <small>${model.space ? "请在该 Space 的项目会话中从 @ 列表选中协调者，发送后等待 Spec 审批卡。" : model.agents ? "在项目房间发送这一条消息，等审批卡出现后再确认。无需再点名其他 Agent。" : "当前只可准备需求。配置 Hagency 队伍后，消息将自动带上协调账号。"} 复制不会发送。</small>
         </div>
       </article>
     </div>`;

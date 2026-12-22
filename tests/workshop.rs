@@ -33,6 +33,7 @@ fn config() -> Config {
         }],
         hagency: Some(Hagency {
             base: "http://127.0.0.1:8098".into(),
+            space: None,
             room: ROOM.into(),
             project: "prj_demo".into(),
             coordinator: BOT.into(),

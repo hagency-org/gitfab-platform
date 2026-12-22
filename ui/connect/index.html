@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>工作空间设置 · GitFab 软件工坊</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/connect.css" />
+    <script src="/connect.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <div class="brand"><span>F</span>GitFab</div>
+        <span class="rule"></span>软件工坊<span class="tag" id="status">正在连接 mini</span>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="intro">
+        <div>
+          <div class="eyebrow">HAGENCY　/　SPACE</div>
+          <h1>工作空间设置</h1>
+          <p>选择一个 Hagency Space，沿用它的工作目录。空间内符合权限的项目会话都能发起任务。</p>
+        </div>
+        <button id="refresh">刷新状态</button>
+      </div>
+      <div id="error" role="alert" hidden></div>
+      <div id="busy" role="status" hidden></div>
+      <section class="active" id="active" hidden>
+        <h2 id="activeName"></h2>
+        <p id="live"></p>
+        <div class="meta" id="activeMeta"></div>
+        <div class="actions">
+          <a
+            class="button primary"
+            href="http://127.0.0.1:17870/?view=agents"
+            rel="noreferrer"
+            target="_blank"
+            id="liveLink"
+            >进入派工工作台 ↗</a
+          >
+          <a
+            class="button"
+            href="http://127.0.0.1:17870/?view=monitor"
+            target="_blank"
+            rel="noreferrer"
+            id="monitorLink"
+            >查看实时任务 ↗</a
+          >
+          <button id="stop">停用此空间</button>
+        </div>
+      </section>
+      <div class="layout">
+        <div class="stack">
+          <section>
+            <h2><span class="number">1</span>连接 Hagency</h2>
+            <p>用你的 Hagency 账号发起需求、确认 Spec。mini 会用工坊的身份回复、派工和更新看板。</p>
+            <article class="person">
+              <h3>我的账号 · 需求确认人</h3>
+              <div id="owner"></div>
+            </article>
+            <details id="admin">
+              <summary>管理员设置 · 工坊身份 <span id="serviceState"></span></summary>
+              <article>
+                <p>
+                  这是 GitFab 在 Hagency 里的发言账号，管理员为这台 mini
+                  授权一次即可。请勿再次使用上面的个人账号。
+                </p>
+                <div id="coordinator"></div>
+                <small
+                  >登录页自动选中个人账号时，复制授权网址，在单独的隐私窗口中使用工坊账号登录。不要分享设备码。</small
+                >
+              </article>
+            </details>
+          </section>
+          <section id="setup">
+            <h2><span class="number">2</span>指定工作空间</h2>
+            <div class="split">
+              <label for="space">Hagency Space</label
+              ><button class="text" id="reload" disabled>刷新列表</button>
+            </div>
+            <select id="space" disabled>
+              <option>连接个人账号后核对工作空间</option>
+            </select>
+            <p id="spaceInfo" class="meta">
+              工作目录由 Hagency 在执行设备上解析。此处无需填写路径或房间 ID。
+            </p>
+            <h2 class="teamTitle"><span class="number">3</span>分配 Agent</h2>
+            <div class="accounts">
+              <label
+                >实现 Agent<select id="implementer" disabled>
+                  <option>先选择 Space</option>
+                </select></label
+              >
+              <label
+                >审查 Agent<select id="reviewer" disabled>
+                  <option>先选择 Space</option>
+                </select></label
+              >
+            </div>
+            <p id="teamInfo">沿用该 Space 已有的 Agent，两位成员需能在同一个有效会话接单。</p>
+            <div class="actions">
+              <button id="enable" disabled class="primary">启用此工作空间</button
+              ><small>仅处理 UI 提案，不自动合入或发布。</small>
+            </div>
+          </section>
+        </div>
+        <aside class="stack">
+          <section class="demo">
+            <div class="eyebrow">DESKTOP　/　派工示例</div>
+            <h2>在 Hagency 里发起</h2>
+            <label>选择示范项目<select id="demo"></select></label>
+            <div class="example">
+              <div id="mention"></div>
+              <span id="body"></span>
+            </div>
+            <button id="copy">复制需求正文</button>
+            <ol>
+              <li>启用后，打开所选 Space 的项目会话，从 @ 列表选中工坊账号，粘贴正文并发送。</li>
+              <li>核对 Spec，在原会话批准。工坊再按顺序调用实现和审查 Agent。</li>
+              <li>在原会话和项目看板查看结果。审查通过后，由人验证并合入。</li>
+            </ol>
+            <small>复制不会发消息。直接 @ 实现者会触发普通的 Hagency 执行。</small>
+          </section>
+          <section class="note">
+            <h3>接入前检查</h3>
+            <p>
+              在 Desktop 左侧点「＋ → 创建空间或聊天室 → Agent
+              空间」。共用目录请在登记时填写“共享项目文件夹”。
+            </p>
+            <p>邀请工坊账号加入该 Space。你、工坊和两位 Agent 需要加入同一项目会话。</p>
+            <p>仅使用未暂停、邀请制且未加密的会话。移出空间或失去权限后，工坊停止向该会话派工。</p>
+          </section>
+        </aside>
+      </div>
+      <footer>GitFab 软件工坊　·　mini 私有配置　/　agent-spec 2.0</footer>
+    </main>
+  </body>
+</html>

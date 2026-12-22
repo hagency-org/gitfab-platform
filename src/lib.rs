@@ -38,7 +38,12 @@ pub struct Project {
 #[serde(deny_unknown_fields)]
 pub struct Hagency {
     pub base: String,
+    /// Legacy single-room installations pin this instead of a Space.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub room: String,
+    /// Matrix Space linked to the approved Hagency project. Rooms are discovered, never configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
     pub project: String,
     pub coordinator: String,
     pub token_file: PathBuf,
@@ -191,10 +196,19 @@ impl Config {
                 "project identifier"
             );
             ensure!(
-                h.room.starts_with('!')
-                    && h.coordinator.starts_with('@')
+                (match h.space.as_deref() {
+                    Some(space) =>
+                        h.room.is_empty()
+                            && space.starts_with('!')
+                            && space.len() > 1
+                            && space.len() <= 255
+                            && !space.chars().any(char::is_whitespace)
+                            && self.mode == Mode::Live
+                            && h.agents.is_some(),
+                    None => h.room.starts_with('!'),
+                }) && h.coordinator.starts_with('@')
                     && h.coordinator != self.owner,
-                "room & coordinator"
+                "choose exactly one project Space or legacy room and a distinct coordinator"
             );
             ensure!(
                 h.reader_token_file != h.token_file,

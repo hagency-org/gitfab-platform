@@ -132,6 +132,7 @@ function showRuntime(run, draft) {
       if (!live?.matches) {
         area.innerHTML = live
           ? "<p>服务已切换版本。请从项目列表选择与当前版本一致的交付或回退记录。</p>"
+          : model.native_demo ? "<p>检查 mini 的原生服务和端口后重试。历史回执仅记录当时的部署结果。</p>"
           : "<p>检查执行机的容器和端口后重试。历史回执仅记录当时的部署结果。</p>";
         return;
       }

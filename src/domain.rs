@@ -400,7 +400,7 @@ impl Run {
                 config
                     .hagency
                     .as_ref()
-                    .is_some_and(|h| h.room == input.room)
+                    .is_some_and(|h| h.space.is_none() && h.room == input.room)
                     && input.root.starts_with('$'),
                 "room mismatch"
             );

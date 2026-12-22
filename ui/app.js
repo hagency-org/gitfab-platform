@@ -189,7 +189,15 @@ function stagesUI(r) {
   const steps = r.order?.ui ? ["需求","Spec","提交提案","审查","待人工验证"] : stages;
   return `<div class="stages${r.order?.ui ? " proposal-steps" : ""}">${steps.map((s, i) => `<div class="step ${i < now ? "done" : i === now ? "focus" : ""}"><div><span>${i < now ? icon("check") : i + 1}</span></div>${s}</div>`).join("")}</div>`;
 }
+function sampleAccess() {
+  return model?.showcase && key() === "gitfab-tailnet-demo-session";
+}
 function roleLabel() {
+  $("role").disabled = sampleAccess();
+  if (sampleAccess()) {
+    $("role").textContent = "演练 · 可试用";
+    return;
+  }
   $("role").textContent = key() ? "操作员 · 退出" : "只读 · 登录";
 }
 function status() {
@@ -225,9 +233,11 @@ function headline() {
           : btn("verify", "重新核验", "primary", "seal");
   const sub =
     view === "agents"
-      ? "核对项目房间的执行队伍，按顺序准备五个项目的界面需求。"
+      ? model.space ? "一个 Space 共用一支队伍。选择项目，在 Hagency 发起 UI 需求。" : "核对项目房间的执行队伍，按顺序准备五个项目的界面需求。"
     : model.showcase
-      ? "只读查看演练记录。登录后可测试应用，操作临时清单。"
+      ? model.native_demo
+        ? `五个应用在 mini 原生运行。回执为历史演练记录。${sampleAccess() ? "可直接试用样例。" : "登录后可试用样例。"}`
+        : sampleAccess() ? "演练回执只读，可直接试用应用和临时清单。" : "只读查看演练记录。登录后可测试应用，操作临时清单。"
     : view === "acceptance"
       ? lab
         ? "隔离演练 · 示例验收清单自动关联运行证据，核验结论由操作员填写。"
@@ -235,8 +245,8 @@ function headline() {
       : lab
         ? "使用本地 Git、参考实现和规则审查。真实平台与模型验收另计。"
         : model.ui_only
-          ? "仅接收房间里的 UI 需求。提案通过独立审查后，仍需人工合入并验证。"
-          : "仅处理已授权房间与已配置的目标仓库。";
+          ? model.space ? "接收所选 Space 内的 UI 需求。提案经独立审查后，仍需人工合入并验证。" : "仅接收房间里的 UI 需求。提案通过独立审查后，仍需人工合入并验证。"
+          : "仅处理已授权会话与已配置的目标仓库。";
   $("headline").innerHTML =
     `<div class="title"><div><div class="kicker">GITFAB　/　${view.toUpperCase()}</div><h1>${title}</h1><p>${sub}</p></div><div class="tools">${status()}${controls}</div></div>`;
 }
@@ -313,7 +323,7 @@ function studio() {
 function runHeader(s) {
   const r = s.run;
   return `<div class="between"><div class="row"><code class="small">${esc(r.project.id)}</code>${chip(r.stage)}${s.pending ? tag("待同步 " + s.pending, "orange") : ""}${revision ? tag("历史回放 · v" + revision, "blue") : ""}</div><div class="row">${revision ? btn("now", "回到最新") : btn("copy", "复制链接", "flat", "copy") + runtimeButton(r)}</div></div>
- <h2>${esc(orderTitle(r))}</h2><div class="meta">${icon("branch")}<code>${r.id}</code> · ${esc(r.input.matrix ? "Hagency 房间" : "本机演练")} · ${when(r.updated_ms)} · 返工 ${r.round}/2</div>
+ <h2>${esc(orderTitle(r))}</h2><div class="meta">${icon("branch")}<code>${r.id}</code> · ${esc(r.input.matrix ? model.space ? "Hagency Space" : "Hagency 房间" : "本机演练")} · ${when(r.updated_ms)} · 返工 ${r.round}/2</div>
  ${stagesUI(r)}
  ${s.last_error ? `<div class="alert">回写待重试　${esc(s.last_error)}</div>` : ""}
  ${r.reason ? `<div class="alert">处理说明　${esc(r.reason)}</div>` : ""}`;
@@ -369,7 +379,7 @@ function overview(s) {
  ${
    d
      ? kv(
-         r.rollback ? "恢复到版本" : "容器回执",
+         r.rollback ? "恢复到版本" : model.native_demo ? "历史容器回执" : "容器回执",
          tag(d.healthy ? "探活通过" : "失败", d.healthy ? "green" : "red") +
            " " +
            esc(d.tag) +
@@ -423,7 +433,7 @@ function monitor(s) {
       r.order?.agents.reviewer || (r.mode === "rehearsal" ? "规则审查" : "独立审查"),
       r.stage === "reviewing" ? "审查中" : reviewStatus(r),
     ],
-    r.order?.ui ? ["agent-spec", "界面提案 · 2.0", milestoneStatus()] : ["Linux Runner", "容器部署", d ? "已记录回执" : r.stage === "deploying" ? "部署中" : "等待"],
+    r.order?.ui ? ["agent-spec", "界面提案 · 2.0", milestoneStatus()] : model.native_demo ? ["macOS", "mini 原生应用", "可探活"] : ["Linux Runner", "容器部署", d ? "已记录回执" : r.stage === "deploying" ? "部署中" : "等待"],
   ];
   let sum = 0;
   const totals = s.events.map((e) => (sum += e.delta));
@@ -437,7 +447,7 @@ function monitor(s) {
  <div class="monitor"><div class="panel slab"><h3>执行队伍</h3>${agents.map(([name, role, state]) => `<div class="agent"><span>${name[0]}</span><div><b>${esc(name)}</b><small>${esc(role)}</small></div>${tag(state, ["已连接","已结束","已执行","通过","自动检查通过","已记录回执"].includes(state) ? "green" : ["暂停","退回","检查未通过","证据待核对"].includes(state) ? "orange" : "")}</div>`).join("")}</div>
  <div class="panel slab"><div class="between"><h3>签名事件</h3>${tag(s.events.filter((e) => e.key_event).length + " 个关键事件", "blue")}</div>${timeline(s, 7)}</div>
  <div class="panel slab"><div class="between"><h3>Open Token</h3><strong>${r.tokens}</strong></div><svg class="chart" viewBox="0 0 420 110" role="img" aria-label="演示计量累计曲线"><path d="M10 16H410M10 56H410M10 96H410" stroke="#364356" stroke-dasharray="4 6"/><polyline points="${points.map((p) => p.join(",")).join(" ")}" stroke="#ff8658" stroke-width="3.5" fill="none"/>${points.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="4" fill="#ff8658"/>`).join("")}</svg>
- <div class="between"><h3>${r.order?.ui ? "界面提案" : "部署回执"}</h3>${runtimeButton(r)}</div>${d ? kv("版本", esc(d.tag)) + kv("提交", short(d.sha, 13)) + kv("部署时探活", d.healthy ? tag("已通过", "green") : tag("失败", "red")) : r.order?.ui ? orderSummary(r) : `<p class="blank">等待部署</p>`}</div></div>
+ <div class="between"><h3>${r.order?.ui ? "界面提案" : model.native_demo ? "历史部署回执" : "部署回执"}</h3>${runtimeButton(r)}</div>${d ? kv("版本", esc(d.tag)) + kv("提交", short(d.sha, 13)) + kv("部署时探活", d.healthy ? tag("已通过", "green") : tag("失败", "red")) : r.order?.ui ? orderSummary(r) : `<p class="blank">等待部署</p>`}</div></div>
  <div class="projects">${model.projects
    .map((p) => {
      const task = model.runs.find((t) => t.project === p.id);
@@ -650,7 +660,7 @@ function create() {
   if (model.mode === "live") {
     dialog(
       "从 Hagency 发起",
-      `<p>在指定房间发送以下格式的消息，将需求替换为已确认的 PRD。</p><pre>${esc(model.coordinator)} ${esc(project.id)} 请按冻结 PRD 实现${esc(project.title)}。</pre>`,
+      `<p>在${model.space ? "所选 Space 的项目会话" : "指定房间"}发送以下格式的消息，将需求替换为已确认的 PRD。</p><pre>${esc(model.coordinator)} ${esc(project.id)} 请按冻结 PRD 实现${esc(project.title)}。</pre>`,
       "知道了",
       async () => {},
     );

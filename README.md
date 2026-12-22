@@ -8,7 +8,7 @@ GitFab 是一套用 Rust 和 [Topcoat](https://github.com/tokio-rs/topcoat) 构�
 
 ## 快速开始
 
-[五个演示应用与派工验收](docs/demo-apps.md) · [Hagency 房间 Agent 接入](docs/hagency-agents.md)
+[五个演示应用与派工验收](docs/demo-apps.md) · [Hagency 工作空间接入](docs/hagency-agents.md)
 
 已有部署回执时，在工作台或监控大屏点「打开应用」，按顺序演示健康与版本、任务清单、Markdown 检查、发布说明和 Open Token 账本。使用 `showcase` 可为原有演练额外开一个只读查看任务的入口。它只允许已登录的演示操作员运行样例和操作独立的临时清单。
 
@@ -52,13 +52,15 @@ sample=acceptance/fixtures/DEMO-05
 
 ## 用 Hagency 已绑定的 Agent 派工
 
-打开工作台的 **Agent 与派工**，可以核对房间身份、查看五个项目的 UI 需求和验收步骤。离线演练只预览需求，接入房间后才会生成带协调账号的消息。复制不会发送。
+在 Hagency 创建 Agent 空间并指定工作目录。管理员将工坊专用 Matrix 账号接入 GitFab 后，选择这个 Space 和已有的两位 Agent，一位实现、一位审查。工作目录、执行设备和模型由 Hagency 管理。配置使用 Space 和关联的项目 ID。原会话用于核对权限、审批和回写。
 
-按[房间 Agent 接入指南](docs/hagency-agents.md)在独立实例中配置实现者和审查者。模型与设备由 Hagency 管理。GitFab 只接收指定 Human 的任务，回读确认卡后分角色派工。两位 Agent 和 agent-spec 2.0.0 使用同一份 Spec，授权失效时停止派工。仅 UI 提案模式无需 Git 平台、模型或镜像仓库凭据，不会发布或部署。
+在这个 Space 的可用会话中**只 @ 工坊账号**，例如 `@gitfab DEMO-01 UI 增加健康状态页`。请把示例账号替换为本团队的实际账号。直接 @ 执行 Agent 走 Hagency 普通流程，同时点名工坊和执行 Agent 时 GitFab 不接单。工作台的 **Agent 与派工** 提供五个模板，复制不会发送。
+
+按[Space 接入指南](docs/hagency-agents.md)完成角色核对与预检。GitFab 只接收指定 Human 的任务，回读确认卡后分角色派工。两位 Agent 和 agent-spec 2.0.0 使用同一份 Spec，授权失效时停止派工。仅 UI 提案模式无需 Git 平台、模型或镜像仓库凭据，不会发布或部署。
 
 ## 一项需求如何交付
 
-1. **立项**　协调账号接收房间里的请求，为同一条消息关联流程、讨论线程和看板卡片。
+1. **立项**　协调账号接收 Space 内可用会话的请求，为同一条消息关联流程、讨论线程和看板卡片。
 2. **确认**　工坊记录需求与 Spec 版本。指定人员确认后，执行节点才开始实现。
 3. **验证**　实现者提交代码，执行节点运行单元测试和黑盒用例，审查者依据被测版本给出结论。退回、重试及人工恢复均保留记录。
 4. **发布**　工坊关联 PR、Release、镜像摘要和 SPDX 软件物料清单。Runner 检查部署结果并签发回执，支持回退。

@@ -154,6 +154,21 @@ fn parse_answer(content: &Value, sent: &Value) -> Result<Value> {
 }
 
 impl Bridge {
+    /// Network failures must leave the sync cursor intact. An incomplete team, on
+    /// the other hand, is an ineligible source, even if both humans are present.
+    pub(super) fn team_available(&mut self, room: &str) -> Result<bool> {
+        let path = format!("/rooms/{}", encode(room));
+        let list = self.board(false, &format!("{path}/agents"), None)?;
+        let members: Vec<Member> = serde_json::from_value(list["agents"].clone())?;
+        let state = self.mx(Method::GET, &format!("{path}/state"), None)?;
+        let team = self
+            .h
+            .agents
+            .as_ref()
+            .context("Space needs an Agent team")?;
+        Ok(active(team, &members).is_ok()
+            && private_room(state.as_array().context("room state")?, team).is_ok())
+    }
     /// Discover the actual project-room roster with the coordinator's visibility.
     ///
     /// # Errors
@@ -167,6 +182,9 @@ impl Bridge {
     /// # Errors
     /// Requires an active project and a registered room.
     pub fn members(&mut self, all: bool) -> Result<Value> {
+        if self.h.space.is_some() {
+            return self.space_roster(all);
+        }
         let path = format!("/rooms/{}", encode(&self.h.room));
         let service = self.board(false, &format!("{path}/service-state"), None)?;
         ensure!(
@@ -239,6 +257,14 @@ impl Bridge {
             "room writes disabled"
         );
         let run = self.store.run(id)?;
+        if self.h.space.is_some() {
+            let result = self
+                .authorized_origin(&run.input.room)?
+                .ask_room(id, version, data)?;
+            // An assignment may have been waiting for a reply for many minutes.
+            self.authorized_origin(&run.input.room)?;
+            return Ok(result);
+        }
         ensure!(!self.h.ui_only || run.ui_order(), "UI-only profile");
         run.check_order(self.h.agents.as_ref())?;
         ensure!(

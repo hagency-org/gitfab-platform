@@ -1,0 +1,245 @@
+//! A workspace owns a single Matrix cursor and one queue. A room is only a
+//! verified source/return address. The persisted binding never contains a room.
+use super::{Bridge, Method, Value, encode, json, process, txt};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    thread,
+    time::Duration,
+};
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Cursor {
+    since: Option<String>,
+    rooms: BTreeSet<String>,
+}
+
+fn linked(projects: &Value, project: &str, space: &str) -> Result<()> {
+    let mut matches = projects["projects"]
+        .as_array()
+        .context("missing Space catalog")?
+        .iter()
+        .filter(|p| p["id"] == project || p["spaceId"] == space);
+    let p = matches.next().context("当前账号无权访问此 Space")?;
+    ensure!(
+        matches.next().is_none()
+            && p["id"] == project
+            && p["spaceId"] == space
+            && p["active"] == true
+            && p["archived"] != true,
+        "Space 与项目不匹配，或已停用"
+    );
+    Ok(())
+}
+fn joined(rooms: &Value, project: &str, space: &str) -> Result<BTreeSet<String>> {
+    let mut result = BTreeSet::new();
+    for r in rooms["rooms"].as_array().context("missing project rooms")? {
+        let id = txt(r, "roomId")?;
+        ensure!(
+            r["projectId"] == project
+                && id.starts_with('!')
+                && id != space
+                && id.len() <= 255
+                && !id.chars().any(char::is_whitespace),
+            "invalid project room"
+        );
+        if r["active"] == true && r["membership"] == "join" {
+            result.insert(id.to_owned());
+        }
+    }
+    Ok(result)
+}
+fn eligible(state: &[Value], owner: &str, coordinator: &str) -> bool {
+    [owner, coordinator].iter().all(|id| {
+        state.iter().any(|e| {
+            e["type"] == "m.room.member"
+                && e["state_key"] == *id
+                && e["content"]["membership"] == "join"
+        })
+    }) && state
+        .iter()
+        .any(|e| e["type"] == "m.room.join_rules" && e["content"]["join_rule"] == "invite")
+        && !state.iter().any(|e| {
+            e["type"] == "m.room.encryption"
+                || (e["type"] == "m.room.history_visibility"
+                    && e["content"]["history_visibility"] == "world_readable")
+        })
+}
+impl Bridge {
+    /// Require an independently visible registration for both authorized identities.
+    pub(super) fn space_rooms(&mut self) -> Result<Vec<String>> {
+        let space = self.h.space.clone().context("space profile required")?;
+        let mut sets = vec![];
+        for read in [false, true] {
+            let index = self.native(read, "/projects", None)?;
+            linked(&index, &self.h.project, &space)?;
+            let rooms = self.board(read, "/rooms", None)?;
+            sets.push(joined(&rooms, &self.h.project, &space)?);
+        }
+        Ok(sets[0].intersection(&sets[1]).cloned().collect())
+    }
+
+    // Only for a source from space_rooms(). Scope a copy to one operation; do not
+    // modify the shared config, open another database or change its binding.
+    fn scoped(&self, room: &str) -> Result<Self> {
+        let mut child = self.store.clone();
+        let h = Arc::make_mut(&mut child.config)
+            .hagency
+            .as_mut()
+            .context("missing project")?;
+        ensure!(
+            h.space.take().is_some() && h.room.is_empty(),
+            "expected a Space"
+        );
+        room.clone_into(&mut h.room);
+        let h = h.clone();
+        Ok(Self {
+            h,
+            store: child,
+            http: self.http.clone(),
+            writer: self.writer.clone(),
+            reader: self.reader.clone(),
+        })
+    }
+    fn origin_ready(&mut self, room: &str) -> Result<bool> {
+        let id = encode(room);
+        let status = self.board(false, &format!("/rooms/{id}/service-state"), None)?;
+        ensure!(
+            status["roomId"] == room && status["projectId"] == self.h.project,
+            "room changed project"
+        );
+        if status["servicePaused"] != false {
+            return Ok(false);
+        }
+        let state = self.mx(Method::GET, &format!("/rooms/{id}/state"), None)?;
+        Ok(eligible(
+            state.as_array().context("missing room state")?,
+            &self.store.config.owner,
+            &self.h.coordinator,
+        ))
+    }
+    // Membership can change while an Agent works. Revalidate before dispatch,
+    // publication and independent evidence reads, never default to another room.
+    pub(super) fn authorized_origin(&mut self, room: &str) -> Result<Self> {
+        ensure!(
+            self.space_rooms()?.iter().any(|id| id == room) && self.origin_ready(room)?,
+            "来源聊天室已离开该 Space、暂停或权限变化"
+        );
+        self.scoped(room)
+    }
+
+    pub(super) fn space_roster(&mut self, all: bool) -> Result<Value> {
+        let rooms = self.space_rooms()?;
+        let mut people = BTreeMap::new();
+        let mut team = None;
+        let mut ready = 0;
+        let mut folder = None;
+        for id in &rooms {
+            if !self.origin_ready(id)? {
+                continue;
+            }
+            let mut origin = self.scoped(id)?;
+            if folder.is_none() {
+                let data = self.native(
+                    true,
+                    &format!("/room-project-folder?roomId={}", encode(id)),
+                    None,
+                )?;
+                if data["projectFolder"]["projectId"] == self.h.project {
+                    folder = data["projectFolder"]["folder"].as_str().map(str::to_owned);
+                }
+            }
+            if all {
+                let available = origin.members(true)?;
+                for p in available["available"]
+                    .as_array()
+                    .context("missing agents")?
+                {
+                    if p["bindingState"] == "active" {
+                        people.insert(txt(p, "puppetMxid")?.to_owned(), p.clone());
+                    }
+                }
+            } else if let Ok(active) = origin.members(false) {
+                ready += 1;
+                team = Some(active);
+            }
+        }
+        let mut result = if all {
+            json!({"available":people.into_values().collect::<Vec<_>>()})
+        } else {
+            team.context("此 Space 内暂无两个指定 Agent 均可接单的私密聊天室")?
+        };
+        result["space"] = json!(self.h.space);
+        result["project"] = json!(self.h.project);
+        result["projectFolder"] = json!(folder);
+        result["rooms"] = json!(rooms.len());
+        result["readyRooms"] = json!(ready);
+        Ok(result)
+    }
+
+    pub(super) fn poll_space(&mut self, timeout_ms: u32) -> Result<usize> {
+        let rooms = self.space_rooms()?;
+        let key = "matrix_space_checkpoint";
+        let old: Cursor = self
+            .store
+            .setting(key)?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default();
+        if rooms.is_empty() {
+            if old.since.is_some() {
+                self.store
+                    .put(key, &serde_json::to_string(&Cursor::default())?)?;
+            }
+            thread::sleep(Duration::from_millis(u64::from(timeout_ms)));
+            return Ok(0);
+        }
+        let sync = self.sync_messages(&rooms, old.since.as_deref(), timeout_ms)?;
+        let mut count = 0;
+        if let Some(cursor) = old.since.as_deref() {
+            for id in &rooms {
+                // On registration or re-entry, establish a baseline first. Older
+                // messages could have been sent while this room was out of scope.
+                if !old.rooms.contains(id) {
+                    continue;
+                }
+                let room = &sync["rooms"]["join"][id];
+                if room.is_null() || !sync["rooms"]["leave"][id].is_null() {
+                    continue;
+                }
+                let events = self.timeline(id, room, cursor)?;
+                if !events
+                    .iter()
+                    .any(|e| e["sender"] == self.store.config.owner)
+                {
+                    continue;
+                }
+                if !self.space_rooms()?.contains(id)
+                    || !self.origin_ready(id)?
+                    || !self.team_available(id)?
+                {
+                    continue;
+                }
+                let origin = self.scoped(id)?;
+                for event in events {
+                    if process(&origin.store, id, &event)? {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        // A failed API request never advances the cursor. Replayed events are
+        // deduplicated by room and root event in the same SQLite transaction.
+        let next = Cursor {
+            since: Some(txt(&sync, "next_batch")?.to_owned()),
+            rooms: rooms
+                .into_iter()
+                .filter(|id| sync["rooms"]["leave"][id].is_null())
+                .collect(),
+        };
+        self.store.put(key, &serde_json::to_string(&next)?)?;
+        Ok(count)
+    }
+}

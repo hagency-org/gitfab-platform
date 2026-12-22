@@ -132,7 +132,7 @@ async function downloadSheet() {
   const fallback = [
     lab ? "本机隔离演练 · 未签收" : "验收准备 · 待确认",
     "",
-    model.room ? model.room + " · " + model.owner : "",
+    model.space || model.room ? (model.space || model.room) + " · " + model.owner : "",
     "",
     ...["01", "02", "03", "04", "05"].map((n) => {
       const m = projectLinks("DEMO-" + n).find((x) => x.kind === "delivery");

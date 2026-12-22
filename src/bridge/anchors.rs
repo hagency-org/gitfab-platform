@@ -140,6 +140,10 @@ impl Bridge {
     /// # Errors
     /// Returns an error if the task has changed, any record is missing, or the readers disagree.
     pub fn anchors(&mut self, id: &str) -> Result<Value> {
+        if self.h.space.is_some() {
+            let room = self.store.run(id)?.input.room;
+            return self.authorized_origin(&room)?.anchors(id);
+        }
         self.check()?;
         let state = self.store.snapshot(id)?;
         let run = &state.run;
