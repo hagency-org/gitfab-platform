@@ -64,6 +64,46 @@ async function main() {
     assert.match(await page.locator("article").innerText(), new RegExp(run));
     assert.equal(await page.locator("#role").innerText(), "只读 · 登录");
     await shot("studio");
+    const picker = page.locator(".project-picker");
+    const cards = picker.locator("button");
+    const visibleRuns = () =>
+      page.locator(".ticket").evaluateAll((rows) => rows.map((row) => row.dataset.run));
+    assert.equal(await cards.count(), all.projects.length + 1);
+    assert.deepEqual(await visibleRuns(), all.runs.map((r) => r.id));
+    for (const [i, project] of all.projects.entries()) {
+      const rows = all.runs.filter((r) => r.project === project.id);
+      const card = cards.nth(i + 1);
+      assert.equal(await card.locator("b").innerText(), project.title);
+      assert.equal(await card.locator("small").innerText(), rows.length + " 条任务");
+      await card.click();
+      await picker.locator('[aria-pressed=true]').filter({ hasText: project.id }).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("project"), project.id);
+      assert.deepEqual(await visibleRuns(), rows.map((r) => r.id));
+      if (rows.length) {
+        assert.match(await page.locator("article .meta").innerText(), new RegExp(rows[0].id));
+      } else {
+        assert.equal(await page.locator("article").count(), 0);
+        assert.ok((await page.locator(".studio > .blank").innerText()).includes(project.title));
+      }
+    }
+    const matches = all.runs.filter(
+      (r) => r.project === all.projects.at(-1).id && r.stage === "complete",
+    );
+    await page.selectOption("#filter", "complete");
+    await page.waitForFunction((n) => document.querySelectorAll(".ticket").length === n, matches.length);
+    if (matches.length) {
+      await page.locator(".ticket.active").filter({ hasText: "已交付" }).waitFor();
+    } else {
+      await page.locator(".studio > .blank").filter({ hasText: "当前状态" }).waitFor();
+      assert.equal(await page.locator("article").count(), 0);
+    }
+    assert.deepEqual(await visibleRuns(), matches.map((r) => r.id));
+    await cards.first().click();
+    await picker.locator('[data-project=""][aria-pressed=true]').waitFor();
+    assert.deepEqual(await visibleRuns(), all.runs.map((r) => r.id));
+    assert.equal(await page.locator("#filter").inputValue(), "all");
+    await page.locator(`[data-run="${run}"]`).click();
+    await page.locator("article .meta").filter({ hasText: run }).waitFor();
     await page.click("[data-tab=history]");
     await page.click('[data-revision="1"]');
     await page.waitForSelector("[data-action=now]");
@@ -202,6 +242,11 @@ async function main() {
     await page.fill("[name=token]", fs.readFileSync(path.join(home, "operator.token"), "utf8").trim());
     await page.click("dialog button[type=submit]");
     await page.getByText("操作员 · 退出", { exact: true }).waitFor();
+    await cards.last().click();
+    await picker.locator('[aria-pressed=true]').filter({ hasText: all.projects.at(-1).id }).waitFor();
+    await page.click("[data-action=create]");
+    assert.equal(await page.locator('dialog [name="project"]').inputValue(), all.projects.at(-1).id);
+    await page.click("#cancel");
     await page.click("#role");
     assert.equal(await page.evaluate(() => sessionStorage.getItem("gitfab-operator") === null), true);
     assert.deepEqual(errors, []);
@@ -216,6 +261,7 @@ async function main() {
         tamperRejected: true,
         items: sheet.items.length,
         projects: deliver.length,
+        studioProjects: all.projects.length,
         rollbackPairs: pairs.length,
         manualConfirmed: sheet.items.filter((row) => row.result === "已核验").length,
         tokens: verified.tokens,

@@ -445,6 +445,44 @@ main {
   background: color-mix(in srgb, currentColor 9%, var(--paper));
   border-color: transparent;
 }
+.project-picker {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  padding: 6px;
+  margin-bottom: 18px;
+}
+.project-picker button {
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.project-picker button:hover {
+  background: var(--tint);
+  border-color: var(--edge);
+}
+.project-picker button[aria-pressed="true"] {
+  color: var(--brand);
+  background: var(--active);
+  border-color: color-mix(in srgb, var(--brand) 28%, var(--paper));
+}
+.project-picker span {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.project-picker code {
+  font-weight: 650;
+  color: var(--brand);
+}
+.project-picker small {
+  font-size: 12px;
+}
 .studio {
   grid-template-columns: minmax(290px, 27%) 1fr;
 }
@@ -891,6 +929,10 @@ label select {
   }
 }
 @media (max-width: 1140px) {
+  .project-picker button {
+    padding: 9px 10px;
+    font-size: 13px;
+  }
   .bar {
     gap: 10px;
   }
@@ -933,6 +975,9 @@ label select {
   }
 }
 @media (max-width: 980px) {
+  .project-picker {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .metrics {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -981,6 +1026,14 @@ label select {
   }
 }
 @media (max-width: 750px) {
+  .project-picker {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 4px;
+    margin-bottom: 12px;
+  }
+  .project-picker button {
+    padding: 7px 9px;
+  }
   .bar {
     flex-wrap: wrap;
     padding-top: 12px;

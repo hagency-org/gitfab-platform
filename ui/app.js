@@ -121,6 +121,7 @@ let follow = !current,
 let view = ["monitor", "audit", "acceptance"].includes(url.searchParams.get("view"))
   ? url.searchParams.get("view")
   : "studio";
+let projectFilter = view === "studio" ? url.searchParams.get("project") || "" : "";
 const key = () => sessionStorage.getItem("gitfab-operator");
 function toast(s) {
   $("toast").textContent = s;
@@ -130,6 +131,7 @@ function toast(s) {
 }
 function nav() {
   url.search = "";
+  if (view === "studio" && projectFilter) url.searchParams.set("project", projectFilter);
   if (current && !follow) url.searchParams.set("run", current);
   if (view !== "studio") url.searchParams.set("view", view);
   history.replaceState(null, "", url);
@@ -243,14 +245,35 @@ function summary() {
     )
   }</div>`;
 }
-function runlist() {
-  const list = model.runs.filter(
-    (r) =>
-      filter === "all" ||
-      (filter === "waiting"
-        ? ["manual", "awaiting_spec", "needs_revision"].includes(r.stage)
-        : r.stage === filter),
-  );
+function projectPicker() {
+  const counts = new Map();
+  for (const r of model.runs) counts.set(r.project, (counts.get(r.project) || 0) + 1);
+  const option = (id, title, count) =>
+    `<button type="button" data-project="${esc(id)}" aria-pressed="${id === projectFilter}">
+      <span><code>${esc(id || "全部项目")}</code><small>${count} 条任务</small></span>
+      <b>${esc(title)}</b></button>`;
+  return `<div class="project-picker panel" role="group" aria-label="按项目查看任务">
+    ${option("", model.projects.length + " 个项目", model.runs.length)}
+    ${model.projects.map((p) => option(p.id, p.title, counts.get(p.id) || 0)).join("")}
+  </div>`;
+}
+function studioRows(data) {
+  return data.runs.filter((r) => {
+    if (projectFilter && r.project !== projectFilter) return false;
+    if (filter === "waiting") return ["manual", "awaiting_spec", "needs_revision"].includes(r.stage);
+    return filter === "all" || filter === r.stage;
+  });
+}
+function selectRun(id) {
+  current = id || "";
+  follow = !current;
+  searchParams = {};
+  findings = null;
+  revision = null;
+  tab = "summary";
+  nav();
+}
+function runlist(list) {
   return `<aside class="panel queue"><div class="between"><h3>任务列表</h3><select id="filter" aria-label="筛选任务">${[
     ["all", "全部状态"],
     ["waiting", "等待处理"],
@@ -260,7 +283,19 @@ function runlist() {
   ]
     .map(([s, t]) => `<option value="${s}" ${s === filter ? "selected" : ""}>${t}</option>`)
     .join("")}</select></div>
- <div id="items">${list.map((r) => `<button data-run="${r.id}" class="ticket ${r.id === current ? "active" : ""}"><div class="between"><code>${esc(r.project)}</code>${r.pending ? tag("待同步", "orange") : chip(r.stage)}</div><b>${esc(r.title)}</b><p>${esc(r.input)}</p><div class="between muted"><code>${r.id.slice(-8)}</code><time>${when(r.updated)}</time></div></button>`).join("") || '<p class="blank">此状态暂无任务</p>'}</div></aside>`;
+ <div id="items">${list.map((r) => `<button data-run="${r.id}" class="ticket ${r.id === current ? "active" : ""}"><div class="between"><code>${esc(r.project)}</code>${r.pending ? tag("待同步", "orange") : chip(r.stage)}</div><b>${esc(r.title)}</b><p>${esc(r.input)}</p><div class="between muted"><code>${r.id.slice(-8)}</code><time>${when(r.updated)}</time></div></button>`).join("") || '<p class="blank">暂无匹配任务</p>'}</div></aside>`;
+}
+function studio() {
+  const rows = studioRows(model);
+  const project = model.projects.find((p) => p.id === projectFilter);
+  const empty =
+    filter !== "all"
+      ? "当前状态没有匹配任务，请切换到全部状态。"
+      : project
+        ? `${esc(project.title)} 暂无任务，可以发起第一条需求。`
+        : "选择一个项目，发起第一条需求。";
+  const body = rows.length ? detail(model.selected) : `<div class="panel blank">${empty}</div>`;
+  return summary() + projectPicker() + `<div class="studio">${runlist(rows)}${body}</div>`;
 }
 function runHeader(s) {
   const r = s.run;
@@ -476,7 +511,7 @@ function render() {
         ? monitor(s)
         : view === "audit"
           ? audit(s)
-          : summary() + `<div class="studio">${runlist()}${detail(s)}</div>`;
+          : studio();
 }
 async function refresh() {
   const tick = ++seq;
@@ -486,6 +521,19 @@ async function refresh() {
   try {
     const updated = await api("/api/state?" + q);
     if (tick !== seq) return;
+    // A room update can arrive for another project, or move the current run out of a filter.
+    if (view === "studio") {
+      if (projectFilter && !updated.projects.some((p) => p.id === projectFilter)) {
+        projectFilter = "";
+        nav();
+      }
+      const rows = studioRows(updated);
+      if (rows.length && !rows.some((r) => r.id === updated.selected?.run.id)) {
+        selectRun(rows[0].id);
+        return refresh();
+      }
+      if (!rows.length) updated.selected = null;
+    }
     model = updated;
     if (model.selected && (!current || follow) && model.selected.run.id !== current) {
       current = model.selected.run.id;
@@ -506,10 +554,16 @@ async function refresh() {
       }
     }
     if (tick === seq) {
-      const y = $("items")?.scrollTop || 0;
+      const { scrollLeft = 0, scrollTop = 0 } = $("items") || {};
+      const focusedProject = document.activeElement?.dataset.project;
       const opened = [...document.querySelectorAll(".audit details")].map((e) => e.open);
       render();
-      if ($("items")) $("items").scrollTop = y;
+      $("items")?.scrollTo(scrollLeft, scrollTop);
+      if (focusedProject !== undefined) {
+        for (const button of document.querySelectorAll(".project-picker button")) {
+          if (button.dataset.project === focusedProject) button.focus({ preventScroll: true });
+        }
+      }
       if (current === updated.selected?.run.id)
         document.querySelectorAll(".audit details").forEach((e, i) => {
           e.open = !!opened[i];
@@ -565,10 +619,11 @@ function login() {
   );
 }
 function create() {
+  const project = model.projects.find((p) => p.id === projectFilter) || model.projects[0];
   if (model.mode === "live") {
     dialog(
       "从 Hagency 发起",
-      `<p>在指定房间发送以下格式的消息，将需求替换为已确认的 PRD。</p><pre>${esc(model.coordinator)} DEMO-01 请按冻结 PRD 实现健康与版本服务。</pre>`,
+      `<p>在指定房间发送以下格式的消息，将需求替换为已确认的 PRD。</p><pre>${esc(model.coordinator)} ${esc(project.id)} 请按冻结 PRD 实现${esc(project.title)}。</pre>`,
       "知道了",
       async () => {},
     );
@@ -578,15 +633,13 @@ function create() {
   dialog(
     "发起本地演练",
     `<p>仅运行已配置的项目样例。创建后停在 Spec 确认阶段，不会向外部仓库推送。</p>
- <label>示范项目<select name="project">${model.projects.map((p) => `<option value="${p.id}">${p.id}　${esc(p.title)}</option>`).join("")}</select></label>
+ <label>示范项目<select name="project">${model.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === project.id ? "selected" : ""}>${esc(p.id)}　${esc(p.title)}</option>`).join("")}</select></label>
  <label>需求说明<textarea name="request" required rows="5" maxlength="900">按冻结 PRD 实现项目功能，执行测试、发布并验证部署。</textarea></label>`,
     "生成 Spec",
     async (f) => {
       const data = await api("/api/tasks", { ...Object.fromEntries(f), key: id });
-      current = data.id;
-      follow = false;
-      searchParams = {};
-      findings = null;
+      projectFilter = f.get("project");
+      selectRun(data.id);
       tab = "spec";
       filter = "all";
       toast("任务已创建，等待确认");
@@ -654,14 +707,18 @@ document.addEventListener("click", async (e) => {
     revision = null;
     nav();
     await refresh();
+  } else if (d.project !== undefined) {
+    projectFilter = d.project;
+    filter = "all";
+    $("items").scrollTo(0, 0);
+    selectRun(projectFilter ? studioRows(model)[0]?.id : "");
+    await refresh();
   } else if (d.run) {
-    current = d.run;
-    follow = false;
-    searchParams = {};
-    findings = null;
-    revision = null;
-    tab = "summary";
-    nav();
+    if (view !== "studio") {
+      projectFilter = "";
+      filter = "all";
+    }
+    selectRun(d.run);
     await refresh();
   } else if (d.tab) {
     tab = d.tab;
@@ -681,6 +738,8 @@ document.addEventListener("click", async (e) => {
       toast("复制失败，可从地址栏复制");
     }
   } else if (d.action === "follow") {
+    projectFilter = "";
+    filter = "all";
     follow = !follow;
     revision = null;
     nav();
@@ -736,19 +795,19 @@ document.addEventListener("change", (e) => {
   }
   if (e.target.id === "filter") {
     filter = e.target.value;
-    render();
+    $("items").scrollTo(0, 0);
+    const rows = studioRows(model);
+    if (!rows.some((r) => r.id === current)) selectRun(rows[0]?.id);
+    refresh();
   }
   if (e.target.id.startsWith("search-")) {
     searchParams[e.target.id.slice(7)] = e.target.value;
     findings = null;
   }
   if (e.target.id === "switch") {
-    current = e.target.value;
-    follow = false;
-    searchParams = {};
-    findings = null;
-    revision = null;
-    nav();
+    projectFilter = "";
+    filter = "all";
+    selectRun(e.target.value);
     refresh();
   }
 });
