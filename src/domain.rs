@@ -362,8 +362,28 @@ fn draft(project: &Project, input: &Intake) -> String {
         project.tests_digest
     )
 }
+pub(crate) const REQUEST_BYTES: usize = 3000;
+pub(crate) const PRODUCTION_SPEC_BYTES: usize = 9000;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum InvalidText {
+    #[error("empty or invalid input")]
+    Empty,
+    #[error("text exceeds {0} UTF-8 bytes")]
+    Limit(usize),
+    #[error("do not submit credentials")]
+    Credential,
+}
+
 fn make_spec(id: &str, p: &Project, revision: u32, body: String, now: i64) -> Result<Spec> {
-    validate_text(&body, if p.production.is_some() { 9000 } else { 6000 })?;
+    validate_text(
+        &body,
+        if p.production.is_some() {
+            PRODUCTION_SPEC_BYTES
+        } else {
+            6000
+        },
+    )?;
     Ok(Spec {
         digest: digest(&(id, p, revision, &body))?,
         body,
@@ -379,9 +399,10 @@ fn make_spec(id: &str, p: &Project, revision: u32, body: String, now: i64) -> Re
 /// Rejects empty strings, embedded NULs, excessive size and known credential markers.
 pub fn validate_text(s: &str, max: usize) -> Result<()> {
     ensure!(
-        !s.trim().is_empty() && s.len() <= max && !s.contains('\0'),
-        "empty or oversized input"
+        !s.trim().is_empty() && !s.contains('\0'),
+        InvalidText::Empty
     );
+    ensure!(s.len() <= max, InvalidText::Limit(max));
     ensure!(
         ![
             "-----BEGIN PRIVATE KEY",
@@ -392,7 +413,7 @@ pub fn validate_text(s: &str, max: usize) -> Result<()> {
         ]
         .iter()
         .any(|x| s.contains(x)),
-        "do not submit credentials"
+        InvalidText::Credential
     );
     Ok(())
 }
@@ -426,7 +447,7 @@ impl Run {
                 "live requests require Hagency"
             );
         }
-        validate_text(&input.request, 3000)?;
+        validate_text(&input.request, REQUEST_BYTES)?;
         validate_text(&input.root, 255)?;
         let project = config.project(&input.project)?.clone();
         let id = Self::id_for(&input)?;

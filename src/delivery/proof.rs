@@ -382,6 +382,7 @@ pub(super) fn load(dir: &Path, keys: &Path) -> Result<Board> {
     Ok(Board {
         targets,
         view: json!({"office":office,"owner":input["owner"],"room":field(&input,"room")?,"space":field(&input,"space")?,
+        "requestBytes":crate::domain::REQUEST_BYTES,
         "observed":field(&input,"observed")?,"access":access,"signature":snapshot.signature,"projects":output}),
     })
 }

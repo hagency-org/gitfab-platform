@@ -58,7 +58,7 @@ fn draft(p: &Project, request: &str) -> Result<(String, Order)> {
         },
     };
     let body = order.render(p, "〈待接收的房间需求〉", request)?;
-    validate_text(&body, 9000)?;
+    validate_text(&body, crate::domain::PRODUCTION_SPEC_BYTES)?;
     Ok((body, order))
 }
 

@@ -649,6 +649,11 @@ function specView(p) {
       ]),
     );
   }
+  const size = new TextEncoder().encode(intent.trim()).length;
+  const limit = board.requestBytes;
+  const lengthLabel = Number.isSafeInteger(limit)
+    ? `正文 ${size} / ${limit} 个 UTF-8 字节，不计账号和项目编号。`
+    : `正文 ${size} 个 UTF-8 字节。`;
   const copy = button(
     "复制需求草稿",
     async () => {
@@ -669,6 +674,7 @@ function specView(p) {
       ["基线状态", prLink(p, branches[c.state] + " · " + provider(p) + " #" + c.pr)],
     ]),
     elt("pre", "prose", message),
+    note(lengthLabel),
     group(copy),
     elt(
       "ol",

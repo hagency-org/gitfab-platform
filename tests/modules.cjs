@@ -25,6 +25,10 @@ for (const m of run.module_plan.items) {
 }
 assert.ok(rows.includes("依赖 01、02") && rows.includes("完成 3 / 5"));
 for (const id of view.ids) assert.ok(rows.includes(id));
+for (const compact of [true, false]) {
+  assert.match(render(run, { ...view, held: true }, compact), /已暂停本任务/);
+  assert.doesNotMatch(render(run, { ...view, held: true, history: true }, compact), /已暂停本任务/);
+}
 const history = render(run, { ...view, history: true });
 assert.ok(!view.ids.some((id) => history.includes(id)));
 const compact = render(run, view, true);

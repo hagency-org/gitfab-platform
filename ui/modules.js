@@ -35,8 +35,11 @@ function moduleDetails(run, view, compact = false) {
   ]);
   const approved = cards.filter((m) => m.state === "done").length;
   const progress = "完成 " + approved + " / " + items.length;
+  const hold = view.held && !view.history
+    ? '<p class="alert">启动前核对未通过，已暂停本任务。请核对原频道权限、角色、审批和五张子任务卡。恢复一致后工坊会重试。</p>'
+    : "";
   if (compact)
-    return `<div class="module-line" aria-label="模块进度">${items
+    return `${hold}<div class="module-line" aria-label="模块进度">${items
       .map((m, i) =>
         tag(
           no(i) +
@@ -70,7 +73,7 @@ function moduleDetails(run, view, compact = false) {
     </details>`;
     })
     .join("");
-  return `<section class="module-group" aria-label="模块任务">
+  return `${hold}<section class="module-group" aria-label="模块任务">
     <div class="between"><h3>模块任务</h3><small>Spec v${Number(plan.revision)} · 第 ${Number(run.round) + 1} 轮 · ${progress}</small></div>
     ${rows}
     <p class="module-note">前两项由同一位实现者提交，共用一份报告。测试通过后进行独立审查。

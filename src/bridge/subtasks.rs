@@ -183,6 +183,35 @@ impl Mirror<'_> {
 }
 
 impl Bridge {
+    /// Validate the *last published* revision before starting a new operation.
+    /// The next revision will have different card states, so a check performed
+    /// only while publishing that revision cannot protect the dispatch.
+    pub(crate) fn before_work(&mut self, r: &Run, job: crate::domain::Job) -> Result<()> {
+        use crate::domain::Job;
+        r.check_order(self.h.agents.as_ref())?;
+        r.check_modules()?;
+        let snapshot = self.store.snapshot(&r.id)?;
+        ensure!(
+            snapshot.run.version == r.version
+                && snapshot.pending == 0
+                && r.project == *self.store.config.project(&r.project.id)?
+                && r.stage.job() == Some(job),
+            "stale queue entry"
+        );
+        let parent = snapshot.board_id.context("unbound project card")?;
+        self.store.verify(&r.id)?;
+        self.check()?;
+        let mut source = self.authorized_origin(&r.input.room)?;
+        if matches!(job, Job::Execute | Job::Review) {
+            source.roster()?;
+        }
+        source
+            .check_assignment_approval(r)
+            .context("原讨论串的确认回读失败")?;
+        source.verify_modules(r, &parent)?;
+        Ok(())
+    }
+
     pub(super) fn sync_modules(&mut self, item: &Pending, parent: &str) -> Result<()> {
         let r = &item.run;
         if r.module_plan.is_none() {

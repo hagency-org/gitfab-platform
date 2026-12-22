@@ -134,6 +134,12 @@ async function main() {
         (rows.previews ||= {})[id] = hash;
         if (id === "DEMO-01") await save(p, "draft");
         assert.equal(new URL(p.url()).hash, "#" + id + "/spec");
+        const order = await p.locator("#detail pre.prose").last().textContent();
+        const request = order.slice(order.indexOf(id) + id.length).trim();
+        const bytes = Buffer.byteLength(request, "utf8");
+        assert.ok(bytes > 0 && bytes <= 3000);
+        assert.ok((await p.locator("#detail").textContent()).includes("正文 " + bytes + " / 3000 个 UTF-8 字节"));
+        (rows.requestBytes ||= {})[id] = bytes;
         const cards = p.locator(".module-preview details");
         assert.equal(await cards.count(), 5);
         assert.match(await p.locator(".module-preview").textContent(), /尚未派工/);

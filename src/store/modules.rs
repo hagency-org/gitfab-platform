@@ -23,6 +23,23 @@ pub(crate) fn binding(r: &Run, parent: &str, ids: &[String]) -> Result<Value> {
 }
 
 impl Store {
+    // This transient diagnostic is local to one revision. It grants no execution
+    // authority and must never appear as a signed event or in historical replay.
+    pub(crate) fn mark_module_hold(&self, r: &Run, held: bool) -> Result<()> {
+        let key = format!("module-hold:{}", r.id);
+        let previous = self.setting(&key)?;
+        let current = if held {
+            r.version.to_string()
+        } else {
+            String::new()
+        };
+        if previous.as_deref().unwrap_or_default() != current {
+            self.put(&key, &current)?;
+            self.notify();
+        }
+        Ok(())
+    }
+
     pub(crate) fn module_view(
         &self,
         s: &super::Snapshot,
@@ -47,8 +64,10 @@ impl Store {
             history || s.pending > 0 || ids.is_some(),
             "missing signed child binding"
         );
+        let held = !history
+            && self.setting(&format!("module-hold:{}", r.id))? == Some(r.version.to_string());
         Ok(
-            json!({"verified":true,"plan":digest(plan)?,"cards":r.module_cards(),"ids":ids,"history":history}),
+            json!({"verified":true,"plan":digest(plan)?,"cards":r.module_cards(),"ids":ids,"history":history, "held":held}),
         )
     }
 

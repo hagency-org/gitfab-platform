@@ -705,6 +705,15 @@ fn process_decision(
 /// # Errors
 /// Propagates storage and state transition errors for authenticated messages.
 pub fn process(store: &Store, room: &str, event: &Value) -> Result<bool> {
+    receive(store, room, event, |_, _| Ok(()))
+}
+
+fn receive(
+    store: &Store,
+    room: &str,
+    event: &Value,
+    notify: impl FnOnce(&str, &crate::domain::InvalidText) -> Result<()>,
+) -> Result<bool> {
     let cfg = store
         .config
         .hagency
@@ -768,29 +777,38 @@ pub fn process(store: &Store, room: &str, event: &Value) -> Result<bool> {
     let Some(demo) = parts.next() else {
         return Ok(false);
     };
-    if store.config.project(demo).is_err() {
+    let Ok(project) = store.config.project(demo) else {
         return Ok(false);
-    }
+    };
+    let production = project.production.is_some();
     let body = text
         .split_once(char::is_whitespace)
         .and_then(|(_, rest)| rest.trim_start().strip_prefix(demo))
         .unwrap_or("")
         .trim();
-    if crate::domain::validate_text(body, 3000).is_err()
-        || (crate::orders::is_ui(body)
-            && (cfg.agents.is_none() || store.config.project(demo)?.production.is_some()))
+    if (!production && crate::domain::validate_text(body, crate::domain::REQUEST_BYTES).is_err())
+        || (crate::orders::is_ui(body) && (cfg.agents.is_none() || production))
         || (cfg.ui_only && !crate::orders::is_ui(body))
     {
         return Ok(false);
     }
-    store.submit(Intake {
+    let result = store.submit(Intake {
         matrix: true,
         project: demo.into(),
         room: room.into(),
         root: event_id.into(),
         sender: store.config.owner.clone(),
         request: body.into(),
-    })?;
+    });
+    // The submitted body can fit even though the fully assembled Spec does not.
+    // Reject only typed input errors. Storage and transport failures must retry.
+    if let Err(err) = result {
+        if production && let Some(reason) = err.downcast_ref::<crate::domain::InvalidText>() {
+            notify(event_id, reason)?;
+            return Ok(false);
+        }
+        return Err(err);
+    }
     Ok(true)
 }
 

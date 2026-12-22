@@ -253,75 +253,105 @@ fn actor(job: Job, mode: Mode) -> &'static str {
     }
 }
 
-/// Execute at most one authorized step of the serial workflow.
-///
-/// # Errors
-/// Returns an error when the next step cannot be selected, started or persisted.
-pub fn work_one(store: &Store) -> Result<Option<Value>> {
+/// A changed binding holds just its own order. Leave its revision untouched
+/// and check the next eligible project before reporting an idle queue error.
+pub(crate) fn next_ready(store: &Store) -> Result<Option<Run>> {
+    let mut blocked = None;
     for r in store.runs()?.into_iter().rev() {
         if store.pending(&r.id)? {
             continue;
         }
         if r.stage == Stage::Reporting {
-            store.sync_git(&r.id)?;
-            let done = store.apply(
-                &r.id,
-                r.version,
-                "supervisor",
-                &format!("{}-reported-{}", r.id, r.version),
-                Action::Reported,
-            )?;
-            store.sync_git(&r.id)?;
-            return Ok(Some(json!({"run":done.id,"stage":done.stage})));
+            return Ok(Some(r));
         }
-        let Some(job) = r.stage.job() else { continue };
+        let Some(job) = r.stage.job() else {
+            continue;
+        };
+        if r.project.production.is_some()
+            && matches!(job, Job::Execute | Job::Review | Job::Release | Job::Deploy)
+        {
+            let check = crate::bridge::Bridge::new(store.clone())
+                .and_then(|mut source| source.before_work(&r, job));
+            store.mark_module_hold(&r, check.is_err())?;
+            if let Err(error) = check {
+                blocked = Some(error.context("工坊启动前核对未通过"));
+                continue;
+            }
+        }
+        return Ok(Some(r));
+    }
+    if let Some(error) = blocked {
+        return Err(error);
+    }
+    Ok(None)
+}
+
+/// Execute at most one authorized step of the serial workflow.
+///
+/// # Errors
+/// Returns an error when the next step cannot be selected, started or persisted.
+pub fn work_one(store: &Store) -> Result<Option<Value>> {
+    let Some(r) = next_ready(store)? else {
+        return Ok(None);
+    };
+    if r.stage == Stage::Reporting {
         store.sync_git(&r.id)?;
-        let active = store.apply(
+        let done = store.apply(
             &r.id,
             r.version,
             "supervisor",
-            &format!("{}-start-{}", r.id, r.version),
-            Action::Start(job),
+            &format!("{}-reported-{}", r.id, r.version),
+            Action::Reported,
         )?;
         store.sync_git(&r.id)?;
-        let result = run_adapter(store, &active, job).and_then(|a| {
-            let attribution = match &a {
-                Action::Built(b) => b.agent.as_deref(),
-                Action::Reviewed(v) => v.agent.as_ref(),
-                _ => None,
-            };
-            let agent = attribution
-                .and_then(|a| a.room.as_ref())
-                .map(|receipt| format!("agent/{}", receipt.mxid));
-            let who = if active.order.is_some() && job == Job::Review && agent.is_none() {
-                "supervisor"
-            } else {
-                agent.as_deref().unwrap_or_else(|| actor(job, r.mode))
-            };
-            store.apply(
-                &r.id,
-                active.version,
-                who,
-                &format!("{}-result-{}", r.id, active.version),
-                a,
-            )
-        });
-        let next = match result {
-            Ok(run) => run,
-            Err(error) => store.apply(
-                &r.id,
-                active.version,
-                "supervisor",
-                &format!("{}-stop-{}", r.id, active.version),
-                Action::Interrupted {
-                    reason: error.to_string(),
-                },
-            )?,
-        };
-        store.sync_git(&next.id)?;
-        return Ok(Some(
-            json!({"run":next.id,"stage":next.stage,"reason":next.reason}),
-        ));
+        return Ok(Some(json!({"run":done.id,"stage":done.stage})));
     }
-    Ok(None)
+    let job = r.stage.job().context("invalid ready stage")?;
+    store.sync_git(&r.id)?;
+    let active = store.apply(
+        &r.id,
+        r.version,
+        "supervisor",
+        &format!("{}-start-{}", r.id, r.version),
+        Action::Start(job),
+    )?;
+    store.sync_git(&r.id)?;
+    let result = run_adapter(store, &active, job).and_then(|a| {
+        let attribution = match &a {
+            Action::Built(b) => b.agent.as_deref(),
+            Action::Reviewed(v) => v.agent.as_ref(),
+            _ => None,
+        };
+        let agent = attribution
+            .and_then(|a| a.room.as_ref())
+            .map(|receipt| format!("agent/{}", receipt.mxid));
+        let who = if active.order.is_some() && job == Job::Review && agent.is_none() {
+            "supervisor"
+        } else {
+            agent.as_deref().unwrap_or_else(|| actor(job, r.mode))
+        };
+        store.apply(
+            &r.id,
+            active.version,
+            who,
+            &format!("{}-result-{}", r.id, active.version),
+            a,
+        )
+    });
+    let next = match result {
+        Ok(run) => run,
+        Err(error) => store.apply(
+            &r.id,
+            active.version,
+            "supervisor",
+            &format!("{}-stop-{}", r.id, active.version),
+            Action::Interrupted {
+                reason: error.to_string(),
+            },
+        )?,
+    };
+    store.sync_git(&next.id)?;
+    Ok(Some(
+        json!({"run":next.id,"stage":next.stage,"reason":next.reason}),
+    ))
 }

@@ -129,7 +129,7 @@ impl Order {
     }
 
     pub(crate) fn render(&self, project: &Project, source: &str, goal: &str) -> Result<String> {
-        validate_text(goal, 3000)?;
+        validate_text(goal, crate::domain::REQUEST_BYTES)?;
         let goal = if let Some(contract) = &project.production {
             contract.describe(&project.id, goal)?
         } else {
