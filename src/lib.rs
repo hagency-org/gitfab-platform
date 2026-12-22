@@ -5,6 +5,7 @@ pub mod checklist;
 pub mod delivery;
 pub mod domain;
 pub mod handoff;
+pub mod observatory;
 pub mod orders;
 pub mod production;
 mod receipt;

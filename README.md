@@ -8,7 +8,7 @@ GitFab 是一套用 Rust 和 [Topcoat](https://github.com/tokio-rs/topcoat) 构�
 
 ## 快速开始
 
-[五个演示应用与派工验收](docs/demo-apps.md) · [Hagency 工作空间接入](docs/hagency-agents.md)
+[五个演示应用与派工验收](docs/demo-apps.md) · [Hagency 工作空间接入](docs/hagency-agents.md) · [用文字生成项目运营大屏](docs/observatory.md)
 
 已有部署回执时，在工作台或监控大屏点「打开应用」，按顺序演示健康与版本、任务清单、Markdown 检查、发布说明和 Open Token 账本。使用 `showcase` 可为原有演练额外开一个只读查看任务的入口。它只允许已登录的演示操作员运行样例和操作独立的临时清单。
 

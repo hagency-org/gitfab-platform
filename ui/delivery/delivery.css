@@ -771,3 +771,18 @@ footer {
     scroll-behavior: auto;
   }
 }
+
+.studio-link {
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.studio-link:hover {
+  text-decoration: underline;
+}
+@media (max-width: 460px) {
+  .studio-link {
+    font-size: 11px;
+  }
+}

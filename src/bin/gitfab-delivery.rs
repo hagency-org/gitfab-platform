@@ -1,15 +1,20 @@
 //! Native Topcoat portal for five independently verified deployments. Only local
 //! clients (or an authenticated SSH tunnel ending at loopback) can reach this service.
 use clap::Parser;
-use gitfab_platform::delivery::Delivery;
+use gitfab_platform::{delivery::Delivery, observatory};
 use serde_json::{Value, json};
 use std::{net::SocketAddrV4, path::PathBuf, sync::Arc};
 use topcoat::{
     Result,
     context::{Cx, context},
     router::{
-        Body, BodyLimit, content::Json, error::forbidden, module_router, request::headers,
-        response::Response, route,
+        Body, BodyLimit,
+        content::Json,
+        error::{forbidden, not_found},
+        module_router,
+        request::{headers, uri},
+        response::Response,
+        route,
     },
 };
 
@@ -18,14 +23,15 @@ struct Args {
     #[arg(long)]
     home: PathBuf,
     #[arg(long)]
-    worker: SocketAddrV4,
+    worker: Option<SocketAddrV4>,
     #[arg(long, default_value_t = 17912)]
     port: u16,
 }
 
 #[derive(Clone)]
 struct Portal {
-    service: Arc<Delivery>,
+    service: Option<Arc<Delivery>>,
+    home: PathBuf,
     host: String,
 }
 
@@ -64,7 +70,12 @@ fn response(mime: &str, body: impl Into<Body>) -> Result<Response> {
 }
 #[route(GET)]
 async fn index(cx: &Cx) -> Result<Response> {
-    authorized(cx, false)?;
+    if authorized(cx, false)?.0.service.is_none() {
+        return response(
+            "text/html; charset=utf-8",
+            include_str!("../../ui/observatory/index.html"),
+        );
+    }
     response(
         "text/html; charset=utf-8",
         include_str!("../../ui/delivery/index.html"),
@@ -89,22 +100,115 @@ async fn script(cx: &Cx) -> Result<Response> {
 #[route(POST "./api/delivery")]
 async fn delivery(cx: &Cx, Json(data): Json<Value>) -> Result<Response> {
     let (portal, tab) = authorized(cx, true)?;
-    let result = portal.service.post(&tab, data).await.unwrap_or_else(|_| {
-        json!({
-            "ok":false,"error":"请求未完成。请核对运行版本和输入，临时清单过期后可重新开始。"
-        })
-    });
+    let result = portal
+        .service
+        .ok_or_else(forbidden)?
+        .post(&tab, data)
+        .await
+        .unwrap_or_else(|_| {
+            json!({
+                "ok":false,"error":"请求未完成。请核对运行版本和输入，临时清单过期后可重新开始。"
+            })
+        });
     response("application/json", result.to_string())
+}
+
+#[route(GET "./insights")]
+async fn studio(cx: &Cx) -> Result<Response> {
+    authorized(cx, false)?;
+    response(
+        "text/html; charset=utf-8",
+        include_str!("../../ui/observatory/index.html"),
+    )
+}
+
+#[route(GET "./studio.js")]
+async fn studio_js(cx: &Cx) -> Result<Response> {
+    authorized(cx, false)?;
+    response(
+        "text/javascript; charset=utf-8",
+        include_str!("../../ui/observatory/studio.js"),
+    )
+}
+
+#[route(GET "./studio.css")]
+async fn studio_css(cx: &Cx) -> Result<Response> {
+    authorized(cx, false)?;
+    response(
+        "text/css; charset=utf-8",
+        include_str!("../../ui/observatory/studio.css"),
+    )
+}
+
+#[route(GET "./charts.js")]
+async fn charts_js(cx: &Cx) -> Result<Response> {
+    authorized(cx, false)?;
+    response(
+        "text/javascript; charset=utf-8",
+        include_str!("../../ui/observatory/charts.js"),
+    )
+}
+
+#[route(GET "./charts.css")]
+async fn charts_css(cx: &Cx) -> Result<Response> {
+    authorized(cx, false)?;
+    response(
+        "text/css; charset=utf-8",
+        include_str!("../../ui/observatory/charts.css"),
+    )
+}
+
+#[route(POST "./api/insights")]
+async fn operations(cx: &Cx, Json(data): Json<Value>) -> Result<Response> {
+    let (portal, tab) = authorized(cx, true)?;
+    let result=tokio::task::spawn_blocking(move||observatory::post(&portal.home,&tab,data))
+        .await?.unwrap_or_else(|_|json!({"ok":false,"error":"快照、草稿或发布版本已变化。请重新载入并核对来源与版本。"}));
+    response("application/json", result.to_string())
+}
+
+#[route(GET "./published")]
+async fn published(cx: &Cx) -> Result<Response> {
+    let (portal, _) = authorized(cx, false)?;
+    let value = url::form_urlencoded::parse(uri(cx).query().unwrap_or_default().as_bytes())
+        .find(|(k, _)| k == "v")
+        .map_or_else(|| "latest".to_owned(), |(_, v)| v.into_owned());
+    let page = tokio::task::spawn_blocking(move || observatory::published(&portal.home, &value))
+        .await?
+        .map_err(|_| not_found())?;
+    // The generated page embeds exact hashes for its immutable inline script and stylesheet.
+    Ok(Response::builder()
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cross-Origin-Resource-Policy", "same-origin")
+        .header("Cross-Origin-Opener-Policy", "same-origin")
+        .header("Referrer-Policy", "no-referrer")
+        .header(
+            "Content-Security-Policy",
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        )
+        .body(page.into())?)
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let service = Arc::new(Delivery::open(&args.home.canonicalize()?, args.worker)?);
+    let home = args.home.canonicalize()?;
+    let service = args
+        .worker
+        .map(|worker| Delivery::open(&home, worker).map(Arc::new))
+        .transpose()?;
+    if service.is_none() {
+        observatory::current(&home)?;
+    }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", args.port)).await?;
     let host = listener.local_addr()?.to_string();
     let app = module_router!()
-        .with(Portal { service, host })
+        .with(Portal {
+            service,
+            home,
+            host,
+        })
         .with(BodyLimit::max(12000))
         .build();
     topcoat::serve(listener, app).await?;

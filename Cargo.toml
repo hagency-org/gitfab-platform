@@ -53,8 +53,6 @@ fs2 = "0.4"
 tar = "0.4"
 flate2 = "1"
 rustix = { version="1",features=["process"] }
-
-[dev-dependencies]
 tempfile.workspace = true
 
 [lints.rust]
