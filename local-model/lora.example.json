@@ -1,0 +1,34 @@
+{
+  "schema": "gitfab.lora-example.v1",
+  "enabled": false,
+  "model": {
+    "source": "Qwen/Qwen2.5-0.5B-Instruct",
+    "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+    "local_files_only": true,
+    "trust_remote_code": false
+  },
+  "adapter": {
+    "task_type": "CAUSAL_LM",
+    "r": 8,
+    "lora_alpha": 16,
+    "lora_dropout": 0.05,
+    "target_modules": ["q_proj", "v_proj"],
+    "bias": "none"
+  },
+  "optimizer_example": {
+    "learning_rate": 0.0001,
+    "num_train_epochs": 1,
+    "per_device_train_batch_size": 1,
+    "gradient_accumulation_steps": 8,
+    "max_length": 512,
+    "seed": 42,
+    "push_to_hub": false,
+    "report_to": "none"
+  },
+  "data_example": {
+    "format": "jsonl",
+    "fields": ["instruction", "input", "output"],
+    "split_by": "project",
+    "scope": "synthetic-only"
+  }
+}

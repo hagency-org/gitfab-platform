@@ -20,6 +20,13 @@ target/
 *.log
 *.pid
 
+# The reference model kit ships configuration and instructions only.
+*.gguf
+*.safetensors
+/local-model/engine/
+/local-model/weights/
+/local-model/output/
+
 # Private runtime configuration. Track only the documented samples.
 .env
 .env.*

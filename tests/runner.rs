@@ -207,3 +207,40 @@ fn compatibility_requires_each_view_and_rejects_overflow() {
 fn compatibility_does_not_accept_private_fields_or_claim_device_coverage() {
     compatibility("Report");
 }
+
+fn local_model(class: &str) {
+    let report = Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["-B", "tests/test_local_model.py", class])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&report.stderr);
+    assert!(
+        report.status.success() && stderr.contains("Ran 1 test"),
+        "{stderr}"
+    );
+}
+
+// @spec: local-model/pin
+#[test]
+fn local_weights_are_bound_to_the_verified_release() {
+    local_model("Pin");
+}
+
+// @spec: local-model/config
+#[test]
+fn adapter_settings_reference_the_original_model() {
+    local_model("Config");
+}
+
+// @spec: local-model/offline
+#[test]
+fn offline_probe_has_a_fixed_input_and_no_grants() {
+    local_model("Offline");
+}
+
+// @spec: local-model/handoff
+#[test]
+fn reference_kit_can_be_checked_in_isolation() {
+    local_model("Handoff");
+}

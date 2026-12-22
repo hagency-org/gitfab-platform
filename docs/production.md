@@ -149,6 +149,8 @@ mini 只重载独立的 `gitfab-delivery`，用 `--home "$PORTAL" --worker "$PRI
 
 ## 6. 验证与移交
 
+- 如需移交本地模型资料，使用[独立参考配置](../local-model/README.md)。先运行 `python3 -B local-model/validate.py config` 和 `agent-spec verify local-model`，再在目标 CPU 上实测加载和固定输入。检查结果不代表工作空间已选择该模型。
+
 - 准备 Rust、Python 3、Node.js 和 agent-spec 2.0。运行 `agent-spec verify monitoring`、`cargo test --workspace --locked`、`python3 -B -m unittest discover -s tests`、`agent-spec verify promotion`。自动测试覆盖 [六项发布规则](../milestones/promotion.md)。
 - 安装 Chrome 和 Playwright Core 后，`node tests/promotion.cjs` 在离线环境验证新版视图。`node tests/readiness.cjs http://127.0.0.1:17912/ --prepared` 针对仍使用历史版本且已生成草稿的准备环境，会在 Linux 建立两个隔离的短期清单。两种测试均无法代替业务签收。
 - 保留真实任务链接、签名、PR、合入结果、部署和回退观察。签收记录按项目分开归档，记录复核人、时间和未决差异。完整证据包仅通过授权渠道交付。公开大屏只使用允许发布的汇总数据。
