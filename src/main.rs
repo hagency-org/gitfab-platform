@@ -58,11 +58,31 @@ enum Cmd {
         #[arg(long)]
         contributor: Option<String>,
     },
+    /// Serve verified reports on their original loopback port, without opening a workshop.
+    Reports {
+        /// Independent trust root with workshop.pub and runner.pub.
+        #[arg(long)]
+        keys: PathBuf,
+        /// Also serve the signed delivery archives at their original, versioned links.
+        #[arg(long)]
+        with_bundles: bool,
+        /// Explicit case directories. Pass the rollback subdirectories separately.
+        #[arg(required = true)]
+        cases: Vec<PathBuf>,
+    },
     Step,
     Serve,
 }
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Cmd::Reports {
+        keys,
+        cases,
+        with_bundles,
+    } = &args.command
+    {
+        return gitfab_platform::reports::serve(keys, cases, *with_bundles);
+    }
     if let Cmd::Check {
         archive,
         keys,
@@ -103,7 +123,7 @@ fn main() -> Result<()> {
     let response = match args.command {
         Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
         Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
-        Cmd::Check { .. } => unreachable!(),
+        Cmd::Check { .. } | Cmd::Reports { .. } => unreachable!(),
         Cmd::Preflight => {
             let board = if store.config.hagency.is_some() {
                 Bridge::new(store.clone())?.check()?

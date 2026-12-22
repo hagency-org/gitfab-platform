@@ -121,7 +121,10 @@ pub fn serve(store: Store) -> anyhow::Result<()> {
 
 fn app(cx: &Cx) -> Result<App> {
     let app = context::<App>(cx);
-    let port = app.store.config.bind_port;
+    check_origin(cx, app.store.config.bind_port)?;
+    Ok(app.clone())
+}
+pub(crate) fn check_origin(cx: &Cx, port: u16) -> Result<()> {
     let host = headers(cx)
         .get("host")
         .and_then(|v| v.to_str().ok())
@@ -135,7 +138,7 @@ fn app(cx: &Cx) -> Result<App> {
     {
         return Err(forbidden().into());
     }
-    Ok(app.clone())
+    Ok(())
 }
 fn authed(cx: &Cx) -> Result<App> {
     let app = app(cx)?;

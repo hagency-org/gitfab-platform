@@ -76,6 +76,10 @@ sample=acceptance/fixtures/DEMO-05
 
 [示例清单](acceptance/worksheet.json)含 60 项检查和 10 个批次字段，可在 Web 中填写、查看历史并导出 JSON。它随程序编译。请为新的清单或[测试材料](acceptance/fixtures/README.md)建立独立运行目录，保留旧版本及其原始证据。
 
+### 在工坊停机后复核历史报告
+
+已有签名交付包和独立留存的公钥时，可用 [`gitfab-platform reports`](docs/operations.md#7-复核封存的报告) 在本机打开原任务的报告链接。启动时会核对归档、回写记录和测试报告。无需运行数据库、接入房间或提供操作凭据。
+
 ## agent-spec 与 AEL
 
 在工坊的「验收清单」中打开「参考项目 AEL 保障」，也可直接查看[五项目看板](https://hagency-org.github.io/gitfab-platform/)和[AEL 保障视图](https://hagency-org.github.io/gitfab-platform/?view=ael&lang=zh)。公开看板按提交验证参考实现的 22 项里程碑测试和 42 个原生黑盒用例。容器检查、签名批次和人工签收分别记录。

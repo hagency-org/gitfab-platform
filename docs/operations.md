@@ -149,3 +149,26 @@ GITFAB_LIVE_WRITE=authorized "$GITFAB_BIN_DIR/gitfab-platform" --home "$GITFAB_H
 - 并发版本冲突时先刷新当前记录。外部调用被中断时，核对分支真实 HEAD、已存在的 PR / 标签、运行容器、镜像摘要及回执。确认无重复风险后带说明恢复。重试上限用尽则保留终态并另建需求。
 - `bootstrap.log`、`workshop-app.log`、`logs/` 和数据库仅供受权排查。不要直接外发运行目录。常见阻塞有令牌失效、项目权限不足、房间加密、镜像下载失败、构建环境网络限制、旧任务仍在执行以及已占用的端口。
 - 由项目维护者记录日志和签名材料的授权访问范围、保留期限与销毁流程。不得将未授权个人信息、隐式推理、私钥或访问凭据加入项目记录。
+
+## 7. 复核封存的报告
+
+原任务中的报告和审计链接指向执行时的工坊地址。工坊停止后，在需要打开这些链接的机器上启动只读报告服务。它使用原端口，只监听 `127.0.0.1`。若端口已被占用，先核实正在运行的进程，避免中断其他工坊。
+
+用另一条可信渠道核对工坊和 Runner 的公钥指纹，再将 `workshop.pub` 和 `runner.pub` 放在独立的公钥目录。每个任务目录内需要 `delivery.tar.gz`、`handoff.json`、`matrix-anchors.json` 和 `test-report.json`。显式列出要看的任务。只有需要复核回退时才加入对应的 `rollback` 子目录。
+
+```sh
+KEYS=/path/to/trusted-public-keys
+CASE=/path/to/evidence/ac-example
+./target/debug/gitfab-platform reports --keys "$KEYS" "$CASE" "$CASE/rollback"
+```
+
+浏览器打开终端显示的地址，或从原看板评论打开测试报告和审计链接。服务会先校验签名、归档摘要、房间回写记录和报告原文，拒绝重复任务或混用不同端口。启动后只从内存返回已核验的版本，修改目录中的文件不会改变已加载的内容。页面中的 PR 和 Release 链接仍需相应平台的访问权限。封存的回写记录只能说明当时的数据，当前房间状态请另行在线回读。
+
+默认不开放交付包下载。若本机其他用户也有权访问交付内容，可在 `reports` 后加 `--with-bundles` 开放所选任务的版本化下载链接。不要通过公网反向代理或端口共享暴露服务。按 Ctrl+C 退出。此命令不打开运行数据库、不登录 Matrix，也没有审批、执行或发布接口。
+
+在原端口空闲时，可以复验两种下载模式、报告完整性和错误请求。测试只在临时目录改动副本。
+
+```sh
+python3 -B tests/report_reader.py --bin ./target/debug/gitfab-platform \
+  --keys "$KEYS" "$CASE" "$CASE/rollback"
+```

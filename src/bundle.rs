@@ -19,7 +19,7 @@ use std::{
 
 const LIMIT: usize = 64 * 1024 * 1024;
 const FORMAT: &str = "gitfab.evidence.v1";
-type Files = BTreeMap<String, Vec<u8>>;
+pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 
 fn check_name(name: &str) -> Result<()> {
     ensure!(
@@ -635,6 +635,11 @@ pub fn check_file(path: &Path, keys: &Path) -> Result<Value> {
 /// # Errors
 /// Fails on malformed entries, contradictory records or invalid signatures.
 pub fn check(data: &[u8], keys: &Path) -> Result<Value> {
+    verified_contents(data, keys).map(|(summary, _)| summary)
+}
+
+/// Keep the verified bytes for offline readers. Never reopen a user-supplied path after checking.
+pub(crate) fn verified_contents(data: &[u8], keys: &Path) -> Result<(Value, Files)> {
     ensure!(data.len() <= LIMIT, "archive too large");
     let gz = GzDecoder::new(data);
     let mut archive = tar::Archive::new(gz.take((LIMIT + 131_072) as u64));
@@ -671,7 +676,7 @@ pub fn check(data: &[u8], keys: &Path) -> Result<Value> {
             && rest.into_inner().into_inner().is_empty(),
         "corrupted gzip trailer"
     );
-    verify_files(&files, keys)
+    Ok((verify_files(&files, keys)?, files))
 }
 
 /// Write a verified archive to a new file.

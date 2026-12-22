@@ -31,20 +31,28 @@ fn path(store: &Store, id: &str, revision: u32) -> Result<PathBuf> {
 /// # Errors
 /// Rejects untrusted keys, invalid archives, changed hashes and unrelated reports.
 pub fn verify(index: &Value, keys: &Path, data: &[u8]) -> Result<Value> {
+    verified_contents(index, keys, data).map(|(summary, _)| summary)
+}
+
+pub(crate) fn verified_contents(
+    index: &Value,
+    keys: &Path,
+    data: &[u8],
+) -> Result<(Value, bundle::Files)> {
     let mut ring = Keyring::default();
     ring.insert(
         "workshop",
         fs::read_to_string(keys.join("workshop.pub"))?.trim(),
     )?;
     ring.verify(index)?;
-    let report = bundle::check(data, keys)?;
+    let (report, files) = bundle::verified_contents(data, keys)?;
     ensure!(
         index["schema_version"] == FORMAT
             && index["report"] == report
             && index["bundle_digest"] == canonical::sha256(data),
         "archive differs from the signed index"
     );
-    Ok(report)
+    Ok((report, files))
 }
 
 /// Freeze a verified run revision and sign a portable index.
