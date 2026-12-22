@@ -50,7 +50,7 @@ fn joined(rooms: &Value, project: &str, space: &str) -> Result<BTreeSet<String>>
     }
     Ok(result)
 }
-fn eligible(state: &[Value], owner: &str, coordinator: &str) -> bool {
+pub(super) fn eligible(state: &[Value], owner: &str, coordinator: &str) -> bool {
     [owner, coordinator].iter().all(|id| {
         state.iter().any(|e| {
             e["type"] == "m.room.member"
@@ -82,7 +82,7 @@ impl Bridge {
 
     // Only for a source from space_rooms(). Scope a copy to one operation; do not
     // modify the shared config, open another database or change its binding.
-    fn scoped(&self, room: &str) -> Result<Self> {
+    pub(super) fn scoped(&self, room: &str) -> Result<Self> {
         let mut child = self.store.clone();
         let h = Arc::make_mut(&mut child.config)
             .hagency
@@ -102,7 +102,7 @@ impl Bridge {
             reader: self.reader.clone(),
         })
     }
-    fn origin_ready(&mut self, room: &str) -> Result<bool> {
+    pub(super) fn room_state(&mut self, room: &str) -> Result<Option<Vec<Value>>> {
         let id = encode(room);
         let status = self.board(false, &format!("/rooms/{id}/service-state"), None)?;
         ensure!(
@@ -110,14 +110,18 @@ impl Bridge {
             "room changed project"
         );
         if status["servicePaused"] != false {
-            return Ok(false);
+            return Ok(None);
         }
         let state = self.mx(Method::GET, &format!("/rooms/{id}/state"), None)?;
-        Ok(eligible(
-            state.as_array().context("missing room state")?,
-            &self.store.config.owner,
-            &self.h.coordinator,
-        ))
+        let Value::Array(events) = state else {
+            anyhow::bail!("missing room state")
+        };
+        Ok(Some(events))
+    }
+    fn origin_ready(&mut self, room: &str) -> Result<bool> {
+        Ok(self
+            .room_state(room)?
+            .is_some_and(|state| eligible(&state, &self.store.config.owner, &self.h.coordinator)))
     }
     // Membership can change while an Agent works. Revalidate before dispatch,
     // publication and independent evidence reads, never default to another room.

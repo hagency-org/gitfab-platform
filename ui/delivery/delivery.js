@@ -114,11 +114,68 @@ async function api(body) {
   return reply;
 }
 
+// Never use a membership snapshot to authorize a command.
+function accessState(access, now) {
+  if (!access) return ["未取得接入记录", "请在工作空间重新核对独立身份和项目权限。", false];
+  if (!Number.isSafeInteger(access.at) || now < access.at - 300000 || now - access.at > 3600000)
+    return ["需重新核对", "接入快照已超过一小时或设备时间不一致，不能据此判定当前权限。", false];
+  const r = access.rooms;
+  if (!r.common)
+    return ["待加入频道", "两个账号需在同一工作空间加入至少一个共同的项目频道。", true];
+  if (!r.eligible)
+    return ["待核对频道", "核对频道服务、邀请策略、双方的成员资格、历史可见性和加密配置。", true];
+  if (!r.pairRooms)
+    return [
+      "待补齐 Agent",
+      "在同一可用频道加入两个已获授权的不同 Agent，分别承担实现和独立审查。可以使用自己的 Agent 或已授权的资源池。",
+      true,
+    ];
+  if (!r.assigned)
+    return [
+      "待核对分工",
+      "在工作空间配置中指定实现者和审查者，核对两个身份同时在场且绑定有效。",
+      true,
+    ];
+  if (!access.production)
+    return [
+      "待核对生产配置",
+      "已找到同频道的两个指定角色。当前核对使用的配置未绑定五个正式业务项目。",
+      true,
+    ];
+  return ["已核对分工", "发送需求前仍须核对主分支、运行中的工坊和实际频道内的角色权限。", true];
+}
+function showAccess() {
+  const a = board.access;
+  const [label, step, valid] = accessState(a, Date.now());
+  const active = valid && a.production && a.rooms.assigned > 0;
+  const cache = [label, a?.at, active].join("/");
+  if ($("access").dataset.state === cache) return;
+  $("access").dataset.state = cache;
+  $("access").hidden = false;
+  $("identity").textContent = valid ? "独立协调账号已核对" : "权限未确认";
+  $("roles").textContent = valid
+    ? `可用频道 ${a.rooms.eligible} · 单频道候选最多 ${a.rooms.candidates} 位`
+    : "需查看最新签名记录";
+  $("nextStep").replaceChildren(tag(label, active ? "good" : "warn"));
+  $("members").replaceChildren(
+    elt("b", "", "身份分工"),
+    elt("div", "", "项目确认人 ", code(board.owner)),
+    elt("div", "", "协调账号 ", code(board.office)),
+  );
+  $("steps").replaceChildren(elt("b", "", "下一步"), document.createTextNode(step));
+  $("accessTime").replaceChildren(
+    elt("b", "", a ? "接入核对 " + time(a.at) : "尚无接入记录"),
+    document.createTextNode(
+      "接入记录随签名清单更新。运行探测仅检查应用版本，派工、审批与合入另行核对。",
+    ),
+  );
+}
 function count(id, n, all) {
   $(id).replaceChildren(String(n), elt("small", "", "/ " + all));
 }
 function createTable() {
   const rows = board.projects;
+  showAccess();
   $("space").textContent = board.space;
   $("room").textContent = board.room;
   $("via").textContent = "协调账号 " + board.office + " · 私有空间";
@@ -396,7 +453,9 @@ function proofView(p) {
       detail("查看空提交和验证摘要", c.negative),
     );
   }
-  right.append(elt("ul", "", ...c.tests.map((t) => elt("li", "", t.text, elt("br"), code(t.test)))));
+  right.append(
+    elt("ul", "", ...c.tests.map((t) => elt("li", "", t.text, elt("br"), code(t.test)))),
+  );
   if (p.newTask) {
     right.querySelector("p").textContent = "已合入的业务基线，保留开发前的对照记录。";
     const prior = elt("details", "", elt("summary", "", "历史版本和独立演练"), left);
@@ -550,7 +609,10 @@ const apps = {
     "检查版本与错误响应",
     "读取部署实例的健康与版本接口，同时验证不存在的路径和不支持的请求方法。",
   ],
-  "DEMO-02": ["任务清单", "使用同一镜像的独立临时副本。每个标签页单独存储，关闭副本或 15 分钟后清空。"],
+  "DEMO-02": [
+    "任务清单",
+    "使用同一镜像的独立临时副本。每个标签页单独存储，关闭副本或 15 分钟后清空。",
+  ],
   "DEMO-03": [
     "检查 Markdown",
     "读取基线 PR 的规格快照，核对命令行与 HTTP 结果。编辑后可再次检查，内容仅发送到私有执行机。",
@@ -872,7 +934,9 @@ function application(p, s) {
           ["conflict", "同 ID 冲突"],
           ["tampered", "签名被篡改"],
           ["float", "非整数"],
-        ].map(([sample, label]) => action("测试拒绝 · " + label, { op: "reject", sample }, "small")),
+        ].map(([sample, label]) =>
+          action("测试拒绝 · " + label, { op: "reject", sample }, "small"),
+        ),
       ),
     );
     if (r?.checked) {
@@ -961,6 +1025,7 @@ setInterval(() => {
 }, 30000);
 function checkStale() {
   if (!board) return;
+  showAccess();
   if (lastResponse && Date.now() - lastResponse > 60000) {
     lastResponse = 0;
     for (const [id, row] of runtime)

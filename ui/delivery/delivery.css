@@ -289,6 +289,75 @@ footer {
   border-radius: 13px;
   min-width: 0;
 }
+.access {
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--sub);
+}
+.access > summary {
+  display: flex;
+  gap: 8px 19px;
+  align-items: center;
+  padding: 12px clamp(16px, 2vw, 30px);
+  cursor: pointer;
+  list-style: none;
+}
+.access summary::-webkit-details-marker {
+  display: none;
+}
+.access strong,
+.access-body b {
+  color: var(--ink);
+}
+.access-toggle {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: var(--accent);
+}
+.access-toggle::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.access[open] .access-toggle::after {
+  transform: translateY(2px) rotate(225deg);
+}
+.access-body {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr 1fr;
+  gap: 14px 30px;
+  padding: 18px clamp(16px, 2vw, 30px);
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.access-body b {
+  display: block;
+  margin-bottom: 5px;
+}
+@media (max-width: 940px) {
+  .access > summary {
+    display: grid;
+    grid-template-columns: 1fr auto;
+  }
+  .access #identity,
+  .access #roles {
+    grid-column: 1 / -1;
+  }
+  .access #nextStep {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .access-toggle {
+    grid-column: 1 / -1;
+  }
+  .access-body {
+    grid-template-columns: 1fr;
+  }
+}
 .matrix {
   overflow: hidden;
 }

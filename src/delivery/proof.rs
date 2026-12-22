@@ -371,9 +371,17 @@ pub(super) fn load(dir: &Path, keys: &Path) -> Result<Board> {
             "base":base,"candidate":candidate,"newTask":null}),
         );
     }
+    let access = match (
+        input.get("accessScope"),
+        snapshot.files.contains_key("access.json"),
+    ) {
+        (None, false) => Value::Null,
+        (Some(_), true) => crate::bridge::access::display(&input, snapshot.json("access.json")?)?,
+        _ => anyhow::bail!("incomplete signed Space access data"),
+    };
     Ok(Board {
         targets,
         view: json!({"office":office,"owner":input["owner"],"room":field(&input,"room")?,"space":field(&input,"space")?,
-        "observed":field(&input,"observed")?,"signature":snapshot.signature,"projects":output}),
+        "observed":field(&input,"observed")?,"access":access,"signature":snapshot.signature,"projects":output}),
     })
 }

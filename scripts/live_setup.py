@@ -177,7 +177,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--home", type=Path, required=True)
     p.add_argument("--config", type=Path, required=True)
-    p.add_argument(
+    discovery = p.add_mutually_exclusive_group()
+    discovery.add_argument(
+        "--access",
+        action="store_true",
+        help="return only verified Space access counts from a disposable profile and exit",
+    )
+    discovery.add_argument(
         "--list-agents",
         action="store_true",
         help="list visible workspace or legacy room members using a disposable profile and exit",
@@ -200,9 +206,10 @@ def main():
             require(all(p.get("production") for p in config["projects"]), "separate runner needs production")
         initialize_keys(folder, bins, runner_public_key=args.runner_public_key)
         (folder / "config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
-        if args.list_agents:
+        if args.list_agents or args.access:
+            command = ["access"] if args.access else ["roster", "--all"]
             subprocess.run(
-                [bins / "gitfab-platform", "--home", folder, "roster", "--all"],
+                [bins / "gitfab-platform", "--home", folder, *command],
                 check=True,
                 timeout=150,
             )

@@ -122,3 +122,45 @@ fn status_widgets_distinguish_awaiting_work_from_observed_processing() {
         String::from_utf8_lossy(&test.stderr)
     );
 }
+
+// @spec: access/capture
+#[test]
+fn workspace_summary_reads_both_members_without_sending_requests_to_agents() {
+    let run = Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("GITFAB_BIN", env!("CARGO_BIN_EXE_gitfab-platform"))
+        .args([
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tests",
+            "-p",
+            "test_workspace.py",
+            "-k",
+            "test_space_access_counts_are_private_and_do_not_dispatch",
+        ])
+        .output()
+        .unwrap();
+    let result = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        run.status.success() && result.contains("Ran 1 test") && !result.contains("skipped"),
+        "{result}"
+    );
+}
+
+// @spec: access/display
+#[test]
+fn the_delivery_page_never_promotes_access_to_workflow_authorization() {
+    let test = Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .arg("tests/access.cjs")
+        .output()
+        .unwrap();
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stderr)
+    );
+}

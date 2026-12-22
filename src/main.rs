@@ -18,6 +18,8 @@ enum Cmd {
     Preview,
     /// Check identity and live board permission; never publishes anything.
     Preflight,
+    /// Check a Space and return only scoped counts. Never assigns a role or approves work.
+    Access,
     /// List visible room agents, or verify the two assigned roles in a bound profile.
     Roster {
         /// Show all visible candidates, without selecting or changing any role.
@@ -166,6 +168,7 @@ fn workshop(args: Args) -> Result<()> {
             .context("another service is running in this directory")?;
     }
     let response = match args.command {
+        Cmd::Access => Bridge::new(store.clone())?.access()?,
         Cmd::Roster { all } => {
             let mut bridge = Bridge::new(store.clone())?;
             bridge.check()?;

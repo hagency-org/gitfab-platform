@@ -340,3 +340,45 @@ fn presentation_binds_typed_actions_to_one_displayed_release() {
         }
     }
 }
+
+// @spec: access/proof
+#[test]
+fn signed_space_facts_are_scoped_and_contain_no_directory_or_aliases() {
+    let b = Bundle::make();
+    assert!(b.load().unwrap().view["access"].is_null());
+    let sample = json!({
+        "schema":"gitfab.space-access.v1","scope":sha256(b"project"),
+        "actors":crate::digest(&["@owner:example.org","@coordinator:example.org"]).unwrap(),
+        "production":false,
+        "at":chrono::DateTime::parse_from_rfc3339(WHEN).unwrap().timestamp_millis(),
+        "rooms":{"common":2,"eligible":2,"candidates":1,"pairRooms":0,"assigned":0}
+    });
+    write(&b.folder(), "access.json", &sample);
+    assert!(b.load().is_err());
+    b.update("index.json", |i| i["accessScope"] = sample["scope"].clone());
+    let view = b.load().unwrap().view["access"].clone();
+    assert_eq!(view["rooms"], sample["rooms"]);
+    for field in ["scope", "actors"] {
+        assert!(view.get(field).is_none());
+    }
+    for (key, invalid) in [
+        ("scope", json!(sha256(b"other"))),
+        ("actors", json!(sha256(b"wrong"))),
+        ("at", json!(sample["at"].as_i64().unwrap() + 90_000)),
+        ("room", json!("!other:server")),
+        ("production", json!("true")),
+    ] {
+        let mut record = sample.clone();
+        record[key] = invalid;
+        write(&b.folder(), "access.json", &record);
+        b.sign();
+        assert!(b.load().is_err());
+    }
+    for key in ["eligible", "candidates", "pairRooms", "assigned"] {
+        let mut record = sample.clone();
+        record["rooms"][key] = json!(3);
+        write(&b.folder(), "access.json", &record);
+        b.sign();
+        assert!(b.load().is_err());
+    }
+}
