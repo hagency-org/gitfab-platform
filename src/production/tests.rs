@@ -435,6 +435,31 @@ fn protected_test_is_visible_and_pinned_in_the_approved_spec() {
     assert!(r.check_production_approval(OWNER, "$confirmation").is_err());
 }
 
+// @spec: increments/startup
+#[test]
+fn isolate_startup_and_keep_the_services_concurrent() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("probe");
+    let compile = Command::new("rustc")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("PROBE_EXE", &bin)
+        .args(["--edition=2024", "tests/support/http_startup.rs", "-o"])
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let output = Command::new(&bin).current_dir(dir.path()).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 // @spec: increments/before
 #[test]
 fn distinguish_missing_behavior_from_a_broken_build() {

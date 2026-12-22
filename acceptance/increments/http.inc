@@ -8,6 +8,10 @@ use std::{
 const SHA: &str = "0112233445566778899aabbccddeeff001122334";
 const OTHER: &str = "0112233445566778899aabbccddeeff00112233e";
 
+// A concurrent spawn can briefly inherit the port reservation before exec.
+// Keep other child launches out until this service is actually listening.
+static STARTUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Service(Child, u16);
 impl Drop for Service {
     fn drop(&mut self) {
@@ -17,6 +21,9 @@ impl Drop for Service {
 }
 impl Service {
     fn start() -> Self {
+        let launch = STARTUP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let port = TcpListener::bind(("127.0.0.1", 0))
             .unwrap()
             .local_addr()
@@ -40,6 +47,7 @@ impl Service {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        drop(launch);
         assert!(s.send("GET", "/health", "", 200).contains("\"ok\""));
         assert!(s.send("GET", "/version", "", 200).contains(SHA));
         s
