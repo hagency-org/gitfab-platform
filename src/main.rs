@@ -20,6 +20,11 @@ enum Cmd {
     Preflight,
     /// Check a Space and return only scoped counts. Never assigns a role or approves work.
     Access,
+    /// Serve read-only Matrix tools on stdin/stdout. Optionally pin a single approved task.
+    Mcp {
+        #[arg(long)]
+        run: Option<String>,
+    },
     /// List visible room agents, or verify the two assigned roles in a bound profile.
     Roster {
         /// Show all visible candidates, without selecting or changing any role.
@@ -105,6 +110,10 @@ enum Cmd {
 }
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Cmd::Mcp { run } = args.command {
+        return gitfab_platform::bridge::mcp::serve(&args.home, run)
+            .map_err(|_| anyhow::anyhow!("Matrix monitor unavailable"));
+    }
     if matches!(args.command, Cmd::Preview) {
         use std::io::Read;
         let mut bytes = Vec::new();
@@ -185,7 +194,11 @@ fn workshop(args: Args) -> Result<()> {
         Cmd::Capture { run, out } => gitfab_platform::delivery::capture(&store, &run, &out)?,
         Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
         Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
-        Cmd::Preview | Cmd::Check { .. } | Cmd::Reports { .. } | Cmd::Showcase { .. } => {
+        Cmd::Preview
+        | Cmd::Mcp { .. }
+        | Cmd::Check { .. }
+        | Cmd::Reports { .. }
+        | Cmd::Showcase { .. } => {
             unreachable!()
         }
         Cmd::Preflight => {

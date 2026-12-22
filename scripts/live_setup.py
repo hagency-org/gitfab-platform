@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
@@ -184,6 +185,11 @@ def main():
         help="return only verified Space access counts from a disposable profile and exit",
     )
     discovery.add_argument(
+        "--mcp",
+        action="store_true",
+        help="serve read-only Space queries over stdio from a disposable profile",
+    )
+    discovery.add_argument(
         "--list-agents",
         action="store_true",
         help="list visible workspace or legacy room members using a disposable profile and exit",
@@ -206,6 +212,13 @@ def main():
             require(all(p.get("production") for p in config["projects"]), "separate runner needs production")
         initialize_keys(folder, bins, runner_public_key=args.runner_public_key)
         (folder / "config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+        if args.mcp:
+            base = [bins / "gitfab-platform", "--home", folder]
+            subprocess.run(base + ["status"], check=True, stdout=subprocess.DEVNULL, timeout=30)
+            for path in (folder / "keys").glob("*.key"):
+                path.unlink()
+            subprocess.run(base + ["mcp"], check=True)
+            return
         if args.list_agents or args.access:
             command = ["access"] if args.access else ["roster", "--all"]
             subprocess.run(
@@ -241,4 +254,6 @@ if __name__ == "__main__":
     try:
         main()
     except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError) as e:
+        if "--mcp" in sys.argv:
+            raise SystemExit("Matrix monitor unavailable") from None
         raise SystemExit(f"setup stopped: {e}")

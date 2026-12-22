@@ -89,19 +89,30 @@ impl Store {
     }
 
     pub(crate) fn open_profile(home: &Path, preview_port: Option<u16>) -> Result<Self> {
+        Self::load(home, preview_port, preview_port.is_some())
+    }
+
+    /// A monitor may read the existing bound database and public trust anchor only.
+    pub(crate) fn monitor(home: &Path) -> Result<Self> {
+        Self::load(home, None, true)
+    }
+
+    fn load(home: &Path, preview_port: Option<u16>, read_only: bool) -> Result<Self> {
         let home = home.canonicalize()?;
         let mut config = Config::read(&home)?;
         let public_key = fs::read_to_string(home.join("keys/workshop.pub"))?
             .trim()
             .to_owned();
         let path = home.join("workshop.sqlite");
-        let (key, conn) = if let Some(port) = preview_port {
+        if let Some(port) = preview_port {
             ensure!(
                 config.mode == crate::Mode::Rehearsal && config.bind_port != port,
                 "use a separate preview port on a rehearsal profile"
             );
             config.bind_port = port;
             config.validate()?;
+        }
+        let (key, conn) = if read_only {
             let conn =
                 Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             conn.execute_batch("PRAGMA query_only=ON;")?;

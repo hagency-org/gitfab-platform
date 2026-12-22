@@ -3,6 +3,7 @@
 pub(crate) mod access;
 pub(crate) mod agents;
 mod anchors;
+pub mod mcp;
 pub(crate) mod recovery;
 mod space;
 pub(crate) mod subtasks;

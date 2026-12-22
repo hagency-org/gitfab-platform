@@ -352,3 +352,80 @@ fn a_card_edited_after_readback_only_holds_its_order_before_work_starts() {
     assert_eq!(store.run(&first.id).unwrap().version, first.version);
     assert_eq!(peer.command("snapshot")["assignments"], 0);
 }
+
+// @spec: matrix-mcp/order
+#[test]
+fn monitor_rechecks_the_bound_order_without_signed_side_effects() {
+    let mut peer = Peer::start(false);
+    let (store, mut bridge) = peer.connect();
+    assert_eq!(bridge.poll(0).unwrap(), 0);
+    let r = peer.submit(&store, &mut bridge, 1);
+    let mut monitor = Store::monitor(peer.home.path()).unwrap();
+    assert!(monitor.observer());
+    assert!(
+        monitor
+            .conn()
+            .unwrap()
+            .execute("DELETE FROM settings", [])
+            .is_err()
+    );
+    // As in Peer::connect, only the test transport points at a loopback peer.
+    Arc::make_mut(&mut monitor.config)
+        .hagency
+        .as_mut()
+        .unwrap()
+        .base
+        .clone_from(&peer.base);
+    let mut observer = Bridge::new(monitor).unwrap();
+    let mut read = |source: &mut Peer| {
+        let before = source.command("snapshot");
+        let result = observer.monitor_task(&r.id);
+        let after = source.command("snapshot");
+        for key in ["assignments", "tasks", "delivery"] {
+            assert_eq!(before[key], after[key]);
+        }
+        assert_eq!(store.run(&r.id).unwrap().version, r.version);
+        result
+    };
+    assert!(read(&mut peer).is_err());
+    assert_eq!(bridge.flush().unwrap(), 1);
+    let record = read(&mut peer).unwrap();
+    assert_eq!(record["project"], "DEMO-01");
+    assert_eq!(record["stage"], "queued");
+    assert_eq!(record["version"], r.version);
+    assert_eq!(record["revision"], r.spec.revision);
+    assert_eq!(record["specDigest"], r.spec.digest);
+    assert_eq!(record["executionHeld"], false);
+    store.mark_module_hold(&r, true).unwrap();
+    assert_eq!(read(&mut peer).unwrap()["executionHeld"], true);
+    store.mark_module_hold(&r, false).unwrap();
+    assert_eq!(record["modules"].as_array().unwrap().len(), 5);
+    assert_eq!(record["requires"].as_object().unwrap().len(), 5);
+    assert_eq!(
+        record["planDigest"],
+        digest(r.module_plan.as_ref().unwrap()).unwrap()
+    );
+    let output = record.to_string();
+    for secret in [
+        &r.input.sender,
+        &r.id,
+        &r.input.room,
+        &r.input.root,
+        &r.input.request,
+        &peer.base,
+    ] {
+        assert!(!output.contains(secret));
+    }
+    for (revoke, restore) in [
+        ("suspend", "resume"),
+        ("leave", "rejoin"),
+        ("tamper", "restore"),
+    ] {
+        peer.command(revoke);
+        assert!(read(&mut peer).is_err(), "{revoke}");
+        peer.command(restore);
+        assert!(read(&mut peer).is_ok(), "{restore}");
+    }
+    peer.command("edit");
+    assert!(read(&mut peer).is_err());
+}
