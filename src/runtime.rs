@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use reqwest::{blocking::Client, redirect::Policy};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs::OpenOptions, io::Read, process::Command, time::Duration};
 
@@ -19,6 +19,70 @@ pub(crate) struct Example {
     revision: u32,
     #[serde(default)]
     text: Option<String>,
+    #[serde(default)]
+    sample: Option<String>,
+    #[serde(default)]
+    task: Option<TaskAction>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TaskAction {
+    op: String,
+    session: Option<String>,
+    id: Option<u64>,
+}
+
+impl TaskAction {
+    fn validate(&self, text: Option<&str>) -> Result<()> {
+        let session = self.session.as_deref().is_some_and(|s| {
+            s.len() == 32
+                && s.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        });
+        let item = self
+            .id
+            .is_some_and(|n| (1..=9_007_199_254_740_991).contains(&n));
+        let valid = match self.op.as_str() {
+            "start" => self.session.is_none() && self.id.is_none(),
+            "list" | "add" | "close" => session && self.id.is_none(),
+            "get" | "complete" | "delete" => session && item,
+            _ => false,
+        };
+        ensure!(
+            valid && text.is_some() == (self.op == "add"),
+            "invalid list operation"
+        );
+        Ok(())
+    }
+}
+
+impl Example {
+    fn validate(&self, project: &str) -> Result<()> {
+        validate_text(project, self.text.as_deref())?;
+        if let Some(action) = &self.task {
+            ensure!(
+                project == "DEMO-02" && self.sample.is_none(),
+                "wrong project for list"
+            );
+            action.validate(self.text.as_deref())?;
+        }
+        if let Some(sample) = self.sample.as_deref() {
+            ensure!(
+                self.text.is_none()
+                    && matches!(
+                        (project, sample),
+                        ("DEMO-03" | "DEMO-04", "inputs")
+                            | (
+                                "DEMO-05",
+                                "valid" | "duplicate" | "conflict" | "tampered" | "float"
+                            )
+                    ),
+                "unknown frozen sample"
+            );
+        }
+        Ok(())
+    }
 }
 
 fn delivery<'a>(store: &Store, run: &'a Run) -> Result<&'a Deployment> {
@@ -80,6 +144,7 @@ fn probe(port: u16, receipt: &Deployment) -> Result<Value> {
 pub(crate) fn inspect(store: &Store, id: &str) -> Result<Value> {
     let run = store.run(id)?;
     let receipt = delivery(store, &run)?;
+    store.verify(id)?;
     let active = probe(run.project.port, receipt).ok();
     Ok(
         json!({"run":id,"revision":run.version,"checked":crate::now_ms(),
@@ -108,15 +173,30 @@ pub(crate) fn exercise(store: &Store, request: &Example) -> Result<Value> {
     let run = store.run(&request.run)?;
     ensure!(request.revision == run.version, "stale task");
     let receipt = delivery(store, &run)?;
-    validate_text(&run.project.id, request.text.as_deref())?;
+    request.validate(&run.project.id)?;
+    let closing = request.task.as_ref().is_some_and(|t| t.op == "close");
     let lock = OpenOptions::new()
         .create(true)
         .append(true)
         .open(store.home.join("samples.lock"))?;
-    fs2::FileExt::try_lock_exclusive(&lock).context("another example is running")?;
+    // A tab leaving DEMO-02 closes its container with a keepalive request.
+    // Give that cleanup time to finish before the next page runs its sample.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match fs2::FileExt::try_lock_exclusive(&lock) {
+            Ok(()) => break,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(e).context("another example is running"),
+        }
+    }
     store.verify(&run.id)?;
     ensure!(
-        probe(run.project.port, receipt)?["matches"] == true,
+        closing || probe(run.project.port, receipt)?["matches"] == true,
         "different deployed version"
     );
     let root = worker::root()?;
@@ -141,6 +221,7 @@ pub(crate) fn exercise(store: &Store, request: &Example) -> Result<Value> {
     }
     // Service ports, release metadata, the image and paths never come from the browser.
     let data = json!({"project":run.project.id,"port":run.project.port,"tests":run.project.tests_digest,
+        "run":run.id,"revision":run.version,"task":request.task,"sample":request.sample,
         "image":receipt.image,"sha":receipt.sha,"tag":receipt.tag,"text":request.text});
     let (status, bytes) = worker::run_bounded(
         &mut cmd,
@@ -152,7 +233,7 @@ pub(crate) fn exercise(store: &Store, request: &Example) -> Result<Value> {
     ensure!(
         result.is_object()
             && store.run(&run.id)?.version == request.revision
-            && probe(run.project.port, receipt)?["matches"] == true,
+            && (closing || probe(run.project.port, receipt)?["matches"] == true),
         "service changed during test"
     );
     Ok(json!({"run":run.id, "revision":run.version,"checked":crate::now_ms(),"result":result}))
@@ -251,6 +332,40 @@ mod tests {
             ),
         ]);
         assert!(probe(port, &sent).is_err());
+    }
+
+    #[test]
+    fn restrict_examples_to_their_own_projects_and_parameters() {
+        let id = "a".repeat(32);
+        let example = |project: &str, mut args: Value| {
+            args["run"] = json!("test");
+            args["revision"] = json!(1);
+            serde_json::from_value::<Example>(args).is_ok_and(|v| v.validate(project).is_ok())
+        };
+        assert!(example("DEMO-02", json!({"task":{"op":"start"}})));
+        let add = json!({"task":{"op":"add","session":id},"text":"新建"});
+        assert!(example("DEMO-02", add.clone()));
+        assert!(!example("DEMO-03", add));
+        for invalid in [
+            json!({"op":"start","session":id}),
+            json!({"op":"start","port":8080}),
+            json!({"op":"delete","session":id,"id":0}),
+            json!({"op":"complete","session":id,"id":9_007_199_254_740_992_u64}),
+            json!({"op":"add","session":id}),
+            json!({"op":"close","session":"../wrong"}),
+            json!({"op":"list","session":id,"id":1}),
+            json!({"op":"other","session":id}),
+        ] {
+            assert!(!example("DEMO-02", json!({"task":invalid})));
+        }
+        assert!(example("DEMO-04", json!({"sample":"inputs"})));
+        assert!(!example(
+            "DEMO-03",
+            json!({"sample":"inputs","text":"edited"})
+        ));
+        assert!(!example("DEMO-01", json!({"sample":"inputs"})));
+        assert!(example("DEMO-05", json!({"sample":"conflict"})));
+        assert!(!example("DEMO-05", json!({"sample":"conflict.jsonl"})));
     }
 
     #[test]

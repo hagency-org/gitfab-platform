@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>演示应用 · GitFab</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23354fc7'/%3E%3Cpath fill='white' d='M7 24L13 8H25L23 12H15L14 15H21L19 19H13L11 24Z'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/apps-file?name=styles" />
+    <script type="module" src="/apps-file?name=workspace"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="wordmark" href="/"><span aria-hidden="true"></span>GitFab</a>
+        <div class="divider"></div>
+        <b>演示应用</b><span id="environment"></span>
+        <div class="grow"></div>
+        <a class="return" href="/">软件工坊</a><a class="return" href="/?view=monitor">监控大屏</a>
+        <button id="account" class="outline">操作员登录</button>
+      </div>
+    </header>
+    <main class="shell layout">
+      <aside>
+        <div class="box choice">
+          <div class="row between">
+            <h2>示范项目</h2>
+            <span class="count" id="count">5</span>
+          </div>
+          <nav id="projects" aria-label="五个示范项目"></nav>
+        </div>
+        <section class="box receipt">
+          <div class="row between">
+            <h2>运行回执</h2>
+            <a id="evidence" hidden>查证据 ↗</a>
+          </div>
+          <label for="deliveries">选择任务</label>
+          <select id="deliveries" disabled></select>
+          <p id="receipt-status"></p>
+          <a id="back-task" hidden>返回任务详情 →</a>
+        </section>
+      </aside>
+      <section class="workspace">
+        <div class="title row between">
+          <div>
+            <div id="serial" class="eyebrow">GITFAB</div>
+            <h1 id="title">演示应用</h1>
+          </div>
+          <div class="row tools">
+            <span id="connect" role="status">正在连接</span
+            ><button id="refresh" aria-label="重新核对服务">刷新</button>
+          </div>
+        </div>
+        <div id="notice" role="alert" hidden></div>
+        <div id="canvas" aria-live="polite"><p class="box muted">正在读取项目与回执…</p></div>
+        <footer class="row between">
+          <span id="footnote"></span><a id="brief" href="/?view=agents">查看派工要求 →</a>
+        </footer>
+      </section>
+    </main>
+    <dialog id="login">
+      <form>
+        <h2>登录演示操作端</h2>
+        <p id="login-hint">输入本实例的操作凭据。凭据只保存在当前标签页。</p>
+        <label for="token">操作凭据</label
+        ><input type="password" id="token" autocomplete="off" minlength="32" required />
+        <p id="error" role="alert"></p>
+        <div class="row end">
+          <button type="button" id="cancel">取消</button
+          ><button class="primary" type="submit">登录</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

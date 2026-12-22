@@ -193,6 +193,8 @@ function roleLabel() {
   $("role").textContent = key() ? "操作员 · 退出" : "只读 · 登录";
 }
 function status() {
+  if (model.showcase)
+    return '<div class="row chips"><span class="live">演练回执 · 只读</span><span class="live off">未连接派工</span></div>';
   const m = model.matrix;
   return `<div class="row chips"><span class="live ${online ? "" : "off"}">${online ? "实时更新" : "轮询中"}</span><span class="live ${m === "ready" ? "" : "off"}">${m === "ready" ? "Hagency 已连接" : m === "connecting" ? "Hagency 连接中" : m ? "Hagency 暂不可用" : "未接入房间"}</span><span class="live ${model.worker === "ready" ? "" : "off"}">Supervisor</span></div>`;
 }
@@ -215,7 +217,8 @@ function headline() {
     : view === "acceptance"
       ? btn("export-sheet", "导出工作表", "primary", "down")
       : view === "studio"
-        ? btn("create", lab ? "发起演练" : model.ui_only ? "准备 UI 需求" : "发起需求", "primary", "plus")
+        ? model.showcase ? btn("applications", "演示应用", "primary", "screen")
+          : btn("create", lab ? "发起演练" : model.ui_only ? "准备 UI 需求" : "发起需求", "primary", "plus")
         : view === "monitor"
           ? btn("follow", follow ? "跟随最新 · 开" : "跟随最新 · 关", follow ? "toggled" : "") +
             btn("full", "全屏", "", "full")
@@ -223,6 +226,8 @@ function headline() {
   const sub =
     view === "agents"
       ? "核对项目房间的执行队伍，按顺序准备五个项目的界面需求。"
+    : model.showcase
+      ? "只读查看演练记录。登录后可测试应用，操作临时清单。"
     : view === "acceptance"
       ? lab
         ? "隔离演练 · 示例验收清单自动关联运行证据，核验结论由操作员填写。"
@@ -316,6 +321,8 @@ function runHeader(s) {
 function controls(s) {
   if (revision) return "";
   const r = s.run;
+  if (model.showcase) return ["complete","rolled_back"].includes(r.stage)
+    ? `<div class="controls">${btn("audit","查看证据","","seal")}</div>` : "";
   const actions = [];
   if (["awaiting_spec", "needs_revision"].includes(r.stage)) {
     actions.push(btn("edit", "修改 Spec"));
@@ -704,7 +711,15 @@ document.addEventListener("click", async (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   const d = b.dataset;
-  if (d.brief) {
+  if (d.action === "applications" || d.action === "open-app") {
+    const query = new URLSearchParams();
+    if (d.action === "open-app" && model.selected) query.set("run", model.selected.run.id);
+    else if (view === "agents" && activeBrief()) query.set("project", activeBrief().id);
+    else if (projectFilter) query.set("project", projectFilter);
+    location.assign("/apps" + (query.size ? "?" + query : ""));
+  } else if (d.appProject) {
+    location.assign("/apps?project="+encodeURIComponent(d.appProject));
+  } else if (d.brief) {
     briefId = d.brief;
     nav();
     render();

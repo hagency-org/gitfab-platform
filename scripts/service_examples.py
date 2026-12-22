@@ -195,10 +195,12 @@ def check04(img, folder):
     }
 
 
-def check05(img, folder):
+def check05(img, folder, selected=None):
     rows = {}
     cases = read(folder / "failures.expected.json")
     for case in ["valid", "duplicate", "conflict", "tampered", "float"]:
+        if selected is not None and case != selected:
+            continue
         name = case + ".jsonl"
         bad = cases.get(name)
         code = bad["exit_code"] if bad else 0
@@ -215,21 +217,19 @@ def check05(img, folder):
         )
         if bad:
             need(
-                r["ok"] is False
-                and all(r[k] == v for k, v in bad.items() if k != "exit_code"),
+                r["ok"] is False and all(r[k] == v for k, v in bad.items() if k != "exit_code"),
                 "异常账本未按预期拒绝",
             )
         else:
             need(r == read(folder / (case + ".expected.json")), "账本与期望汇总不符")
         rows[case] = r
+    need(rows, "未知账本样例")
     return rows
 
 
 def example(task):
     project = task["project"]
-    need(
-        project in {"DEMO-01", "DEMO-02", "DEMO-03", "DEMO-04", "DEMO-05"}, "项目未配置"
-    )
+    need(project in {"DEMO-01", "DEMO-02", "DEMO-03", "DEMO-04", "DEMO-05"}, "项目未配置")
     folder = REPO / "acceptance" / "fixtures" / project
     need(
         folder.is_dir()
@@ -251,6 +251,26 @@ def example(task):
         text is None or (project in ("DEMO-02", "DEMO-03") and isinstance(text, str)),
         "输入与演示类型不符",
     )
+    chosen = task.get("sample")
+    action = task.get("task")
+    if chosen is not None:
+        need(text is None and action is None, "样例请求不能混入编辑内容")
+        if project == "DEMO-03" and chosen == "inputs":
+            return {
+                name: (folder / "samples" / (name + ".md")).read_bytes().decode()
+                for name in ("clean", "combined")
+            }
+        if project == "DEMO-04" and chosen == "inputs":
+            return {
+                "entries": read(folder / "input.json"),
+                "expected": (folder / "expected.digest").read_text().strip(),
+            }
+        need(project == "DEMO-05" and isinstance(chosen, str), "未知样例")
+    if action is not None:
+        need(project == "DEMO-02", "仅允许清单项目操作临时副本")
+        from task_session import run_session
+
+        return run_session(task, docker, req)
     if project == "DEMO-01":
         health = req(port, "/health")
         version = req(port, "/version")
@@ -281,7 +301,7 @@ def example(task):
         return check03(port, folder, text)
     if project == "DEMO-04":
         return check04(img, folder)
-    return check05(img, folder)
+    return check05(img, folder, chosen)
 
 
 if __name__ == "__main__":

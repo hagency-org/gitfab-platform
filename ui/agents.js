@@ -56,6 +56,16 @@ function teamSummary(r) {
 }
 
 function teamPanel() {
+  if (model.showcase)
+    return `<section class="panel roster">
+      <div class="between"><h2>Hagency 分工顺序</h2>${tag("演示 · 不派工", "orange")}</div>
+      <p>先完成 DEMO-01 的公共导航和版本核对，再按 02 到 05 的顺序逐项验证。这里展示独立实现和既有服务回执，不会在 Hagency 创建任务。</p>
+      <div class="order-roles">
+        <div><small>1 · 协调者与 Human</small><strong>建单，等待本人确认 Spec</strong></div>
+        <div><small>2 · Implementer</small><strong>按同一份 Spec 交界面与测试</strong></div>
+        <div><small>3 · Reviewer 与 Human</small><strong>独立审查，再实机验收</strong></div>
+      </div>
+    </section>`;
   const lab = model.mode === "rehearsal";
   const selection = model.agents;
   const obs = roomObservation;
@@ -127,7 +137,9 @@ function agentsView() {
       <article class="panel order-brief">
         <div class="between"><span class="row"><code>${esc(brief.id)}</code>${tag("agent-spec 2.0", "blue")}</span>
           ${task ? `<button type="button" class="btn" data-order-run="${task.id}">查看工单</button>` : tag("需求模板")}</div>
-        <h2>${esc(brief.label)}</h2>
+        <div class="between"><h2>${esc(brief.label)}</h2>
+          ${model.runs.some((r) => r.project === brief.id && !r.ui && ["complete", "rolled_back"].includes(r.stage)) ? `<button type="button" class="btn" data-app-project="${esc(brief.id)}">打开应用</button>` : ""}
+        </div>
         <p>${esc(brief.goal)}</p>
         <h3>接口与操作范围</h3><p>${esc(brief.api)}</p>
         <h3>待演示的操作</h3><ol>${brief.tests.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>

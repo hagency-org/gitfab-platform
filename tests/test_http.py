@@ -80,9 +80,9 @@ class Api(unittest.TestCase):
         self.start()
         self.addCleanup(self.stop)
 
-    def start(self):
+    def start(self, command=None):
         self.process = subprocess.Popen(
-            [BIN, "--home", self.home, "serve"],
+            [BIN, "--home", self.home, *(command or ["serve"])],
             cwd=self.path,
             start_new_session=True,
             env={**os.environ, "GITFAB_ROOT": str(self.path)},
@@ -200,6 +200,46 @@ class Api(unittest.TestCase):
             doc = response.read().decode()
             self.assertIn(run["id"], doc)
             self.assertNotIn(self.token, doc)
+
+    def test_showcase_without_signing_or_owner_credentials(self):
+        run = self.create("展示端只读")
+        self.stop()
+        owner = self.token
+        # This is a fresh, private test profile. Remove these files from its search path.
+        for leaf in ("keys/workshop.key", "operator.token"):
+            (self.home / leaf).rename(self.path / Path(leaf).name)
+        key = self.path / "showcase.token"
+        self.token = uuid.uuid4().hex
+        key.write_text(self.token)
+        key.chmod(0o600)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        self.base = f"http://127.0.0.1:{port}"
+        self.start(["showcase", "--port", str(port), "--token-file", key])
+        self.assertTrue(self.request("state")[1]["showcase"])
+        self.assertEqual(self.request("login", {})[0], 200)
+        self.assertEqual(
+            self.request("login", {}, extra={"Authorization": "Bearer " + owner})[0], 403
+        )
+        self.assertEqual(self.request("agents/check", {})[0], 403)
+        create = {"key":str(uuid.uuid4()),"project":"DEMO-02","request":"refused"}
+        self.assertEqual(self.request("tasks", create)[0], 403)
+        self.assertEqual(self.approve(run), 403)
+        self.assertEqual(self.state()["run"], run)
+        with HTTP.open(self.base + "/apps") as response:
+            self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
+            self.assertNotIn(self.token, response.read().decode())
+        for code in ["styles", "workspace", *(f"DEMO-0{i}" for i in range(1, 6))]:
+            with HTTP.open(self.base + "/apps-file?name=" + code) as response:
+                self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                self.assertIn(
+                    "text/css" if code == "styles" else "text/javascript",
+                    response.headers["Content-Type"],
+                )
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            HTTP.open(self.base + "/apps-file?name=proposal-0.json")
+        self.assertEqual(failure.exception.code, 404)
 
     def test_concurrent_intake_and_approval(self):
         body = dict(key=str(uuid.uuid4()), project="DEMO-01", request="repeat")

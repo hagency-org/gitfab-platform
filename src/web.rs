@@ -89,22 +89,41 @@ fn listen(store: &Store) {
 /// Fails on invalid operator credentials, failed recovery, or a listener error.
 pub fn serve(store: Store) -> anyhow::Result<()> {
     let operator = crate::secret(&store.home.join("operator.token"))?;
+    serve_with(store, operator)
+}
+
+/// Serve an existing rehearsal on a separate port. No worker, signing key, Matrix
+/// connection or write access to the workshop database is needed for these views.
+///
+/// # Errors
+/// Fails for a live profile, incorrect binding, invalid operator file or occupied port.
+pub fn showcase(home: &Path, port: u16, token_file: &Path) -> anyhow::Result<()> {
+    let store = Store::open_profile(home, Some(port))?;
+    let operator = crate::secret(token_file)?;
+    serve_with(store, operator)
+}
+
+fn serve_with(store: Store, operator: String) -> anyhow::Result<()> {
     ensure!(operator.len() >= 32, "operator key is too short");
-    worker::reconcile(&store)?;
+    if !store.observer() {
+        worker::reconcile(&store)?;
+    }
     let daemon = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     daemon.block_on(async move {
         let addr = ("127.0.0.1", store.config.bind_port);
         let listener = tokio::net::TcpListener::bind(addr).await?;
-        if store.config.hagency.is_some() {
-            note(&store, "matrix", "connecting");
+        if !store.observer() {
+            if store.config.hagency.is_some() {
+                note(&store, "matrix", "connecting");
+                let copy = store.clone();
+                thread::spawn(move || listen(&copy));
+            }
+            note(&store, "worker", "ready");
             let copy = store.clone();
-            thread::spawn(move || listen(&copy));
+            thread::spawn(move || supervise(&copy));
         }
-        note(&store, "worker", "ready");
-        let copy = store.clone();
-        thread::spawn(move || supervise(&copy));
         println!(
             "GitFab • http://{} • {:?}",
             listener.local_addr()?,
@@ -141,6 +160,14 @@ pub(crate) fn check_origin(cx: &Cx, port: u16) -> Result<()> {
     Ok(())
 }
 fn authed(cx: &Cx) -> Result<App> {
+    let app = operator_app(cx)?;
+    if app.store.observer() {
+        return Err(forbidden().into());
+    }
+    Ok(app)
+}
+
+fn operator_app(cx: &Cx) -> Result<App> {
     let app = app(cx)?;
     let token = headers(cx)
         .get("authorization")
@@ -182,6 +209,7 @@ async fn dashboard(cx: &Cx) -> Result<impl View> {
     let primary = app.store.clone();
     let selected = query(cx, "run");
     let mode = match app.store.config.mode {
+        crate::Mode::Rehearsal if app.store.observer() => "应用演示",
         crate::Mode::Rehearsal => "隔离演练",
         crate::Mode::Live if app.store.config.ui_only() => "仅 UI 提案",
         crate::Mode::Live => "真实接入",
@@ -204,6 +232,7 @@ async fn dashboard(cx: &Cx) -> Result<impl View> {
                 <span class="mode">(mode)</span>
                 <nav id="nav">
                   <button data-view="studio" class="active">"软件工坊"</button>
+                  <button data-action="applications">"演示应用"</button>
                   <button data-view="agents">"Agent 与派工"</button>
                   <button data-view="monitor">"监控大屏"</button>
                   <button data-view="audit">"证据与账本"</button>
@@ -360,6 +389,43 @@ fn proposal_file(store: &Store, current: &Run, file: &str) -> anyhow::Result<Vec
     }
 }
 
+#[route(GET "./apps")]
+async fn applications(cx: &Cx) -> Result<Response> {
+    app(cx)?;
+    Ok(Response::builder()
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
+        .body(Body::from(include_str!("../ui/apps/index.html")))?)
+}
+
+#[route(GET "./apps-file")]
+async fn application_asset(cx: &Cx) -> Result<Response> {
+    app(cx)?;
+    let name = param(cx, "name")?;
+    let content = match name.as_str() {
+        "styles" => include_str!("../ui/apps/styles.css"),
+        "workspace" => include_str!("../ui/apps/workspace.js"),
+        "DEMO-01" => include_str!("../ui/apps/demo_01.js"),
+        "DEMO-02" => include_str!("../ui/apps/demo_02.js"),
+        "DEMO-03" => include_str!("../ui/apps/demo_03.js"),
+        "DEMO-04" => include_str!("../ui/apps/demo_04.js"),
+        "DEMO-05" => include_str!("../ui/apps/demo_05.js"),
+        _ => return Err(not_found().into()),
+    };
+    let mime = if name == "styles" {
+        "text/css; charset=utf-8"
+    } else {
+        "text/javascript; charset=utf-8"
+    };
+    Ok(Response::builder()
+        .header("Content-Type", mime)
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(Body::from(content))?)
+}
+
 #[route(GET "./api/state")]
 async fn state(cx: &Cx) -> Result<Json<Value>> {
     let store = app(cx)?.store;
@@ -388,7 +454,7 @@ async fn state(cx: &Cx) -> Result<Json<Value>> {
         Ok(json!({"projects":store.config.projects,"mode":store.config.mode,"owner":store.config.owner,"worker":store.setting("worker")?,
             "matrix":if h.is_some(){store.setting("matrix")?}else{None},"coordinator":h.map(|c|&c.coordinator),
             "agents":store.config.agents(),"ui_only":store.config.ui_only(),"orders":crate::orders::briefs()?,
-            "delivery_checks":checks,
+            "delivery_checks":checks,"showcase":store.observer(),
             "room":h.map(|c|&c.room),"runs":list,"selected":detail,"now":crate::now_ms()}))
     }).await
 }
@@ -418,7 +484,7 @@ async fn runtime(cx: &Cx) -> Result<Json<Value>> {
 
 #[route(POST "./api/samples")]
 async fn samples(cx: &Cx, Json(request): Json<crate::runtime::Example>) -> Result<Json<Value>> {
-    let store = authed(cx)?.store;
+    let store = operator_app(cx)?.store;
     perform(move || crate::runtime::exercise(&store, &request)).await
 }
 #[route(POST "./api/acceptance")]
@@ -431,7 +497,7 @@ async fn annotation(
 }
 #[route(POST "./api/login")]
 async fn login(cx: &Cx) -> Result<Json<Value>> {
-    let a = authed(cx)?;
+    let a = operator_app(cx)?;
     Ok(Json(json!({"owner":a.store.config.owner})))
 }
 #[derive(Deserialize)]

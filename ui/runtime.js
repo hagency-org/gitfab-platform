@@ -2,7 +2,7 @@
 // Keep service observations separate from the signed, historical delivery details.
 function runtimeButton(run) {
   return !revision && ["complete", "rolled_back"].includes(run.stage)
-    ? btn("runtime", "测试项目", "primary", "screen")
+    ? btn("runtime", "测试项目", "", "screen") + btn("open-app", "打开应用", "primary", "arrow")
     : "";
 }
 

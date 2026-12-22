@@ -27,7 +27,8 @@ use std::{
 pub struct Store {
     pub home: PathBuf,
     pub config: Arc<Config>,
-    key: Arc<Key>,
+    key: Option<Arc<Key>>,
+    public_key: String,
     // Share one WAL connection in this process. Opening and closing a connection per query
     // races the Unix VFS's last-close path, especially during simultaneous dashboard refreshes.
     db: Arc<Mutex<Connection>>,
@@ -75,26 +76,48 @@ impl Store {
     /// # Errors
     /// Requires working private keys, valid configuration and writable storage.
     pub fn open(home: &Path) -> Result<Self> {
+        Self::open_profile(home, None)
+    }
+
+    pub(crate) fn observer(&self) -> bool {
+        self.key.is_none()
+    }
+
+    pub(crate) fn open_profile(home: &Path, preview_port: Option<u16>) -> Result<Self> {
         let home = home.canonicalize()?;
-        let config = Config::read(&home)?;
-        let key = Key::load(&home.join("keys/workshop.key"), "workshop")?;
-        ensure!(
-            fs::read_to_string(home.join("keys/workshop.pub"))?.trim() == key.public_base64(),
-            "key mismatch"
-        );
+        let mut config = Config::read(&home)?;
+        let public_key = fs::read_to_string(home.join("keys/workshop.pub"))?
+            .trim()
+            .to_owned();
+        let path = home.join("workshop.sqlite");
+        let (key, conn) = if let Some(port) = preview_port {
+            ensure!(
+                config.mode == crate::Mode::Rehearsal && config.bind_port != port,
+                "use a separate preview port on a rehearsal profile"
+            );
+            config.bind_port = port;
+            config.validate()?;
+            let conn =
+                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            conn.execute_batch("PRAGMA query_only=ON;")?;
+            (None, conn)
+        } else {
+            let key = Key::load(&home.join("keys/workshop.key"), "workshop")?;
+            ensure!(public_key == key.public_base64(), "key mismatch");
+            let conn = Connection::open(path)?;
+            conn.execute_batch("PRAGMA foreign_keys=ON;PRAGMA synchronous=FULL;")?;
+            (Some(Arc::new(key)), conn)
+        };
         let (changed, _) = tokio::sync::watch::channel(0);
-        let conn = Connection::open(home.join("workshop.sqlite"))?;
         conn.busy_timeout(Duration::from_secs(5))?;
-        conn.execute_batch("PRAGMA foreign_keys=ON;PRAGMA synchronous=FULL;")?;
         let store = Self {
             db: Arc::new(Mutex::new(conn)),
             home,
             config: Arc::new(config),
-            key: Arc::new(key),
+            key,
+            public_key,
             changed,
         };
-        let conn = store.conn()?;
-        conn.execute_batch(include_str!("schema.sql"))?;
         let binding = digest(&(
             store.config.mode,
             &store.config.owner,
@@ -103,13 +126,16 @@ impl Store {
                 .hagency
                 .as_ref()
                 .map(|h| (&h.base, &h.room, &h.project, &h.coordinator)),
-            store.key.public_base64(),
+            &store.public_key,
         ))?;
-        conn.execute(
-            "INSERT OR IGNORE INTO settings VALUES('binding',?1)",
-            [&binding],
-        )?;
-        drop(conn);
+        if !store.observer() {
+            let conn = store.conn()?;
+            conn.execute_batch(include_str!("schema.sql"))?;
+            conn.execute(
+                "INSERT OR IGNORE INTO settings VALUES('binding',?1)",
+                [&binding],
+            )?;
+        }
         ensure!(
             store.setting("binding")?.as_deref() == Some(&binding),
             "different lab, project, key or mode; choose another data directory"
@@ -352,9 +378,10 @@ impl Store {
         let memory = json!({"schema_version":schema::MEMORY,"event_id":format!("{id}-memory"),"task_id":run.id,
             "timestamp":timestamp,"project":run.project.id,"module":c.phase,"spec":run.spec.digest,
             "contributor":actor,"action":c.action,"input_digest":input,"output_digest":output,"token_delta":c.delta});
+        let key = self.key.as_ref().context("read-only session")?;
         let mut batch = vec![
-            self.key.sign(&task, "keys/workshop.pub")?,
-            self.key.sign(&memory, "keys/workshop.pub")?,
+            key.sign(&task, "keys/workshop.pub")?,
+            key.sign(&memory, "keys/workshop.pub")?,
         ];
         let role = if actor == run.input.sender {
             "human"
@@ -490,7 +517,7 @@ impl Store {
             (run, batches)
         };
         let mut ring = Keyring::default();
-        ring.insert(&self.key.id, &self.key.public_base64())?;
+        ring.insert("workshop", &self.public_key)?;
         let mut all = vec![];
         let mut context = String::new();
         let mut events = String::new();
@@ -579,7 +606,11 @@ impl Store {
                 || value["schema_version"] == "gitfab.anchors.v1",
             "unsupported manifest type"
         );
-        Ok(self.key.sign(value, "keys/workshop.pub")?)
+        Ok(self
+            .key
+            .as_ref()
+            .context("read-only session")?
+            .sign(value, "keys/workshop.pub")?)
     }
 
     /// Compare both journal streams with their committed versions.

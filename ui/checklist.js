@@ -86,7 +86,7 @@ function checkRow(id, title, num, task) {
  <div><div class="row"><b>${esc(title)}</b> ${task?.reference ? tag(task.reference) : ""}</div>
  ${task ? `<p>${esc(task.step)}</p><small class="proof">核验材料　${esc(task.proof)}</small>` : ""}
  ${row.note ? `<div class="check-note">${esc(row.note)}</div>` : task ? "" : "<p>待填写</p>"}
- </div><div>${task ? tag(row.result, colors[row.result]) : ""}<button class="btn flat" data-annotate="${esc(id)}">${row.version ? "记录 · " + row.version : "填写记录"}</button></div></div>`;
+ </div><div>${task ? tag(row.result, colors[row.result]) : ""}${model.showcase ? "" : `<button class="btn flat" data-annotate="${esc(id)}">${row.version ? "记录 · " + row.version : "填写记录"}</button>`}</div></div>`;
 }
 function editCheck(id) {
   const task = sheet.items.find((t) => t.id === id);

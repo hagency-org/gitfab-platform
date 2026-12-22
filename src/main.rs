@@ -83,10 +83,21 @@ enum Cmd {
         cases: Vec<PathBuf>,
     },
     Step,
+    /// Open the five demo UIs alongside a rehearsal, with a read-only task database.
+    Showcase {
+        #[arg(long)]
+        port: u16,
+        /// Separate operator credential for temporary samples only.
+        #[arg(long)]
+        token_file: PathBuf,
+    },
     Serve,
 }
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Cmd::Showcase { port, token_file } = &args.command {
+        return gitfab_platform::web::showcase(&args.home, *port, token_file);
+    }
     if let Cmd::Reports {
         keys,
         cases,
@@ -152,7 +163,7 @@ fn workshop(args: Args) -> Result<()> {
         }
         Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
         Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
-        Cmd::Check { .. } | Cmd::Reports { .. } => unreachable!(),
+        Cmd::Check { .. } | Cmd::Reports { .. } | Cmd::Showcase { .. } => unreachable!(),
         Cmd::Preflight => {
             let board = if store.config.hagency.is_some() {
                 let mut bridge = Bridge::new(store.clone())?;
