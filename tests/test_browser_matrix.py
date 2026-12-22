@@ -1,0 +1,204 @@
+"""Offline contracts for the disposable cross-browser harness."""
+
+import http.client
+import json
+import threading
+import unittest
+from pathlib import Path
+
+import browser_matrix as b
+
+
+def fixture():
+    projects, states = [], []
+    for i, code in enumerate(b.PROJECTS):
+        release = {
+            "tag": f"v1.0.{i}",
+            "sha": str(i) * 40,
+            "image": b.digest(code.encode()),
+        }
+        projects.append({"id": code, "base": release})
+        states.append({"id": code, **release, "state": "matched"})
+    return {
+        "board": {
+            "ok": True,
+            "board": {"signature": b.digest(b"snapshot"), "projects": projects},
+        },
+        "status": {"ok": True, "items": states},
+        "open": {
+            "ok": True,
+            "data": {"digest": b.digest(b"metrics")},
+            "draft": {
+                "digest": b.digest(b"draft"),
+                "plan": {"sources": [{"id": "example"}], "fields": ["stars", "forks"]},
+            },
+        },
+    }
+
+
+def data(inputs=None):
+    values = inputs or fixture()
+
+    def read(path, op):
+        if op is None:
+            return (b.ROOT / "ui" / b.ASSETS[path]).read_bytes()
+        return b.encode(values[op])
+
+    return b.Data(17912, read)
+
+
+def checked():
+    projects = [
+        code + "-" + pane for code in b.PROJECTS for pane in ("app", "proof", "spec")
+    ]
+    return {
+        "errors": 0,
+        "phase": "complete",
+        "channels": 1,
+        "sizes": [
+            [key, width, width, width]
+            for key in ["access", "insights"]
+            for width in b.WIDTHS
+        ]
+        + [[key, 320, 303, 303] for key in projects],
+        "projects": projects,
+        "sources": ["example"],
+        "curves": ["example/stars", "example/forks"],
+    }
+
+
+class Source(unittest.TestCase):
+    def test_rejects_nonlocal_inputs_and_unmatched_projects(self):
+        for port in (
+            -1,
+            True,
+            "https://example.invalid",
+            "127.0.0.1:17912",
+            "http://operator@localhost/",
+        ):
+            with self.assertRaises(ValueError):
+                b.Data(port)
+        with self.assertRaises(ValueError):
+            b.Data(17912, lambda *_: b"stale")
+        for key in ("image", "tag", "sha", "id", "state"):
+            d = fixture()
+            d["status"]["items"][1][key] = "unknown"
+            with self.assertRaises(ValueError):
+                data(d)
+        d = data()
+        self.assertEqual(set(d.data), {"board", "status", "open"})
+        self.assertEqual(len(d.meta["fingerprints"]), 11)
+        for op in ("activate", "publish", "approve", "write", "draft"):
+            with self.assertRaises(ValueError):
+                d.read("/api/insights", op)
+
+
+class Isolation(unittest.TestCase):
+    def test_only_same_origin_session_may_read_the_frozen_inputs(self):
+        with b.Local(data()) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+
+                def ask(path, body=None, **extra):
+                    client = http.client.HTTPConnection(server.host, timeout=3)
+                    headers = {
+                        "Content-Type": "application/json",
+                        "Origin": server.origin,
+                        **extra,
+                    }
+                    try:
+                        client.request(
+                            "POST" if body else "GET",
+                            path,
+                            b.encode(body) if body else None,
+                            headers,
+                        )
+                        response = client.getresponse()
+                        response.read()
+                        return response.status
+                    finally:
+                        client.close()
+
+                self.assertEqual(ask(server.prefix + "/check"), 200)
+                self.assertEqual(ask(server.prefix + "/check", Host="wrong"), 404)
+                self.assertEqual(ask("/insights"), 404)
+                self.assertEqual(ask("/insights", Cookie=server.cookie), 200)
+                self.assertEqual(ask(server.prefix + "/../etc/passwords"), 404)
+                api = server.prefix + "/api/delivery"
+                self.assertEqual(ask(api, {"op": "status"}), 200)
+                self.assertEqual(ask(api, {"op": "board", "extra": 1}), 403)
+                self.assertEqual(ask("/api/delivery", {"op": "status"}), 403)
+                self.assertEqual(
+                    ask(api, {"op": "status"}, Origin="https://example.invalid"), 403
+                )
+                self.assertEqual(
+                    ask(api, {"op": "status"}, **{"Sec-Fetch-Site": "cross-site"}), 403
+                )
+                for op in (
+                    "create",
+                    "activate",
+                    "publish",
+                    "approve",
+                    "write",
+                    "draft",
+                    "spec",
+                    "claim",
+                ):
+                    self.assertEqual(
+                        ask("/api/insights", {"op": op}, Cookie=server.cookie), 403
+                    )
+                    self.assertEqual(ask(api, {"op": op}), 403)
+                self.assertFalse(server.finished.is_set())
+                self.assertEqual(ask("/result", checked(), Cookie=server.cookie), 200)
+                self.assertEqual(ask("/result", checked(), Cookie=server.cookie), 409)
+                self.assertTrue(server.report["ok"])
+            finally:
+                server.shutdown()
+                thread.join()
+
+
+class Views(unittest.TestCase):
+    def test_incomplete_and_duplicate_views_do_not_pass(self):
+        context = data()
+        self.assertTrue(b.safe_report(context, checked()))
+        for key in ("projects", "curves", "sources", "sizes"):
+            result = checked()
+            result[key].pop()
+            self.assertFalse(b.safe_report(context, result))
+        result = checked()
+        result["sizes"][0][-1] += 10
+        self.assertFalse(b.safe_report(context, result))
+        result = checked()
+        result["curves"][1] = result["curves"][0]
+        self.assertFalse(b.safe_report(context, result))
+        result = checked()
+        result["errors"] = 1
+        self.assertFalse(b.safe_report(context, result))
+        result = checked()
+        result["phase"] = "layout"
+        self.assertFalse(b.safe_report(context, result))
+
+
+class Report(unittest.TestCase):
+    def test_no_raw_environment_or_arbitrary_strings_enter_reports(self):
+        context = data()
+        for bad in (
+            {"reason": "secret"},
+            {"password": "x"},
+            {"sizes": [["user", 320, 320, 320]]},
+            {"sources": ["unapproved"]},
+            {"channels": True},
+        ):
+            with self.assertRaises(ValueError):
+                b.safe_report(context, {**checked(), **bad})
+        client = b.browser("Macintosh Chrome/150.0 Edg/150.17 private")
+        self.assertEqual(
+            client, {"platform": "Macintosh", "name": "Edge", "version": "150.17"}
+        )
+        self.assertFalse(context.meta["physicalTouch"])
+        self.assertNotIn(str(Path.home()), json.dumps(context.meta))
+
+
+if __name__ == "__main__":
+    unittest.main()

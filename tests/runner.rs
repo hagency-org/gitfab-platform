@@ -164,3 +164,46 @@ fn the_delivery_page_never_promotes_access_to_workflow_authorization() {
         String::from_utf8_lossy(&test.stderr)
     );
 }
+
+fn compatibility(class: &str) {
+    let result = Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["-B", "tests/test_browser_matrix.py", class])
+        .output()
+        .unwrap();
+    let details = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success() && details.contains("Ran 1 test"),
+        "{details}"
+    );
+}
+
+// @spec: compatibility/source
+#[test]
+fn compatibility_uses_only_local_resources_and_current_deployments() {
+    compatibility("Source");
+}
+
+// @spec: compatibility/isolation
+#[test]
+fn compatibility_cannot_trigger_delivery_or_outlive_its_session() {
+    compatibility("Isolation");
+}
+
+// @spec: compatibility/views
+#[test]
+fn compatibility_requires_each_view_and_rejects_overflow() {
+    compatibility("Views");
+    let result = Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["--check", "tests/browser_matrix.js"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+}
+
+// @spec: compatibility/report
+#[test]
+fn compatibility_does_not_accept_private_fields_or_claim_device_coverage() {
+    compatibility("Report");
+}
