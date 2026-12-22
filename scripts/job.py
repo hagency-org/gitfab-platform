@@ -706,6 +706,20 @@ def review():
     return result
 
 
+def observe_tag(tag, commit, publish):
+    """Check one exact lightweight tag on both sides of the publication call."""
+    ref = "refs/tags/" + tag
+    expected = f"{commit}\t{ref}\n".encode()
+    existing = git("ls-remote", "origin", ref)
+    require(existing in (b"", expected), "existing tag changed or unexpected reference")
+    url = publish()
+    require(git("ls-remote", "origin", ref) == expected, "published tag mismatch")
+    return url, {
+        "schema": "gitfab.tag-probe.v1", "tag": tag, "sha": commit,
+        "before": "matching" if existing else "absent", "after": "matching",
+    }
+
+
 def release():
     tests, _ = validate_build()
     b = RUN["build"]
@@ -774,18 +788,19 @@ docker run --rm --pull=never -p "127.0.0.1:${PORT:-8080}:8080" gf-local/DEMO:TAG
                 review=current["review"], spec_digest=RUN["spec"]["digest"],
                 source_digest=tests["project_ci"]["source_digest"], report_digest=b["report_digest"],
             )
-            write(OUT / "integration.json", merge)
-        ref = "refs/tags/" + TAG
         require(
             git("remote", "get-url", "origin").decode().strip() == UPSTREAM + ".git",
             "wrong release target",
         )
-        existing = git("ls-remote", "origin", ref).decode()
-        require(not existing or existing.split()[0] == commit, "existing tag points to another commit")
-        url = forge("release", "--tag", TAG, "--target", commit, "--notes-file", OUT / "release.md")[
-            "url"
-        ]
-        require(git("ls-remote", "origin", ref).decode().split()[0] == commit, "published tag mismatch")
+        def publish():
+            return forge(
+                "release", "--tag", TAG, "--target", commit, "--notes-file", OUT / "release.md"
+            )["url"]
+
+        url, observation = observe_tag(TAG, commit, publish)
+        if PRODUCTION:
+            # This file is hashed by the release and included in the signed bundle.
+            write(OUT / "integration.json", {**merge, "tagProbe": observation})
     else:
         existing = git("tag", "--list", TAG).strip()
         if not existing:

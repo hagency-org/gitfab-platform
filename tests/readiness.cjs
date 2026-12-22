@@ -81,6 +81,26 @@ async function main() {
     rows.initialMs = await p.evaluate(() => Math.round(performance.now()));
     console.log("Ready", rows.initialMs + " ms");
     await save(p, "overview");
+    if (process.argv.includes("--prepared")) {
+      await p.locator("#timings summary").click();
+      assert.equal(await p.locator("#timing-body article").count(), 5);
+      assert.match(await p.locator("#timing-result").textContent(), /暂不计算/);
+      const dl = p.waitForEvent("download");
+      await click(p, "导出计时记录");
+      const file = await dl;
+      rows.timing = JSON.parse(fs.readFileSync(await file.path(), "utf8"));
+      await file.delete();
+      assert.equal(rows.timing.bounded, 0);
+      assert.equal(rows.timing.accepted, 0);
+      assert.equal(rows.timing.p95UpperMs, null);
+      assert.ok(rows.timing.projects.length===5 && rows.timing.projects.every(x=>x.status==="pending"));
+      await save(p, "timings");
+      for (const size of sizes) {
+        await p.setViewportSize(size);
+        await fits(p);
+      }
+      await p.locator("#timings summary").click();
+    }
     for (const size of sizes) {
       await p.setViewportSize(size);
       await fits(p);

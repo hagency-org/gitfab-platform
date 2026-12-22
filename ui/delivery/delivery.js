@@ -173,9 +173,52 @@ function showAccess() {
 function count(id, n, all) {
   $(id).replaceChildren(String(n), elt("small", "", "/ " + all));
 }
+function showTiming(report) {
+  if (report?.schema !== "gitfab.timing.v1") return;
+  const text = (ms) => Number.isSafeInteger(ms) && ms >= 0 ?
+    (ms < 1000 ? String(ms) + " 毫秒" : (ms / 1000).toFixed(3) + " 秒") : "—";
+  const states = new Map([
+    ["bounded", "新标签"], ["missing", "缺少标签记录"], ["reused", "沿用旧标签"],
+    ["order", "顺序异常"], ["incomplete", "缺少记录"], ["mismatch", "记录不匹配"],
+    ["clock", "时钟异常"]
+  ]);
+  $("timing-count").textContent = "正式任务 " + report.accepted + "/5 · 有效样本 " + report.bounded + "/5";
+  $("timing-result").textContent = Number.isSafeInteger(report.p95UpperMs) ?
+    "P95 上界 " + text(report.p95UpperMs) : "样本未齐，暂不计算 P95";
+  const rows = elt("div", "timing-grid");
+  for (const row of report.projects) {
+    const mx = row.matrix;
+    const d = row.delivery;
+    rows.append(elt("article", "",
+      elt("b", "", row.project),
+      elt("small", "", row.status === "pending" ? "没有正式交付" : states.get(d?.status) || "无法核对"),
+      pairs([
+        ["首版 Spec", text(mx?.draftMs)], ["确认至分工", text(mx?.modulesMs)],
+        ["签发至探活", text(d?.issuedToReceiptMs)], ["部署上界", text(d?.upperMs)]
+      ]), mx?.status === "unavailable" ? note("Matrix 记录不足") : ""));
+  }
+  const download = button("导出计时记录", () => {
+    const blob = new Blob([JSON.stringify(report, null, 2) + "\n"], {type:"application/json"});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "gitfab-timing.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, "small");
+  $("timing-body").replaceChildren(
+    rows,
+    note("首版 Spec 从需求发出算起。分工从本人确认算起。两段均截止到原讨论串的回写，使用 Matrix 时间。"),
+    note("部署上界从首次启动发布算到工坊收到探活回执，包含签发前的工作。仅统计发布前查无标签且发布后提交一致的任务。"),
+    note("每个项目仅取首次交付。五项齐备后按最近秩计算 P95，这一批的上界等于最大值。演练、回退和恢复不增加样本。"),
+    group(download)
+  );
+  $("timings").hidden = false;
+}
 function createTable() {
   const rows = board.projects;
   showAccess();
+  showTiming(board.timing);
   $("space").textContent = board.space;
   $("room").textContent = board.room;
   $("via").textContent = "协调账号 " + board.office + " · 私有空间";

@@ -301,6 +301,8 @@ impl Evidence {
             "tests":summary["blackbox"],"tokens":summary["tokens"],"evidence":anchors["events"].as_array().context("empty observation")?.len(),
             "deployed":receipt["deployed_at"],"image":d.image,"sbom":d.sbom_digest,
             "receipt":d.receipt_id,"active":current});
+        let events = memory_events(files.get("events.jsonl").context("missing signed ledger")?)?;
+        view["timing"] = super::timing::observe(&r, &events, &link, &anchors)?;
         if let Some(plan) = &r.module_plan {
             view["modules"] =
                 json!({"items":plan.items,"ids":summary["subtasks"],"cards":r.module_cards()});
@@ -315,7 +317,7 @@ impl Evidence {
             current,
             view,
             artifact: sha256(&self.archive),
-            events: memory_events(files.get("events.jsonl").context("missing signed ledger")?)?,
+            events,
         })
     }
 }

@@ -33,6 +33,9 @@ struct Args {
     /// Collect delivery references and, only for DEMO-05, the signed data for its approved sources.
     #[arg(long, conflicts_with_all=["accept","worker","plan"])]
     materialize: Option<PathBuf>,
+    /// Offline private report from the five verified initial deliveries. No sockets.
+    #[arg(long,conflicts_with_all=["accept","worker","plan","materialize"])]
+    timings: bool,
     #[arg(long, default_value_t = 17912)]
     port: u16,
 }
@@ -212,6 +215,10 @@ async fn main() -> anyhow::Result<()> {
             "{}",
             gitfab_platform::delivery::materialize(&home, &output)?
         );
+        return Ok(());
+    }
+    if args.timings {
+        println!("{}", gitfab_platform::delivery::timings_report(&home)?);
         return Ok(());
     }
     if args.plan {

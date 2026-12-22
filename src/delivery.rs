@@ -2,7 +2,9 @@
 //! Linux addresses, a forge token, an upstream session id or a write-capable generic RPC.
 mod promotion;
 mod proof;
+mod timing;
 pub use promotion::{accept, capture, materialize, plan};
+pub use timing::timings_report;
 #[cfg(test)]
 mod tests;
 use anyhow::{Context, Result, ensure};
@@ -300,6 +302,7 @@ impl Delivery {
         let config = home.join("config");
         let mut board = proof::load(&home.join("board"), &config)?;
         promotion::load(home, &mut board)?;
+        timing::attach(&mut board)?;
         let key = config.join("client.key");
         let m = fs::symlink_metadata(&key)?;
         ensure!(
