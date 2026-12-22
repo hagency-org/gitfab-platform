@@ -24,6 +24,15 @@ struct Args {
     home: PathBuf,
     #[arg(long)]
     worker: Option<SocketAddrV4>,
+    /// Inspect a verified private case and append it to the local release history. No sockets.
+    #[arg(long,conflicts_with_all=["worker","plan"])]
+    accept: Option<PathBuf>,
+    /// Print a verified, non-secret worker deployment summary. No sockets.
+    #[arg(long, conflicts_with = "worker")]
+    plan: bool,
+    /// Collect delivery references and, only for DEMO-05, the signed data for its approved sources.
+    #[arg(long, conflicts_with_all=["accept","worker","plan"])]
+    materialize: Option<PathBuf>,
     #[arg(long, default_value_t = 17912)]
     port: u16,
 }
@@ -194,6 +203,21 @@ async fn published(cx: &Cx) -> Result<Response> {
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let home = args.home.canonicalize()?;
+    if let Some(dir) = args.accept {
+        println!("{}", gitfab_platform::delivery::accept(&home, &dir)?);
+        return Ok(());
+    }
+    if let Some(output) = args.materialize {
+        println!(
+            "{}",
+            gitfab_platform::delivery::materialize(&home, &output)?
+        );
+        return Ok(());
+    }
+    if args.plan {
+        println!("{}", gitfab_platform::delivery::plan(&home)?);
+        return Ok(());
+    }
     let service = args
         .worker
         .map(|worker| Delivery::open(&home, worker).map(Arc::new))

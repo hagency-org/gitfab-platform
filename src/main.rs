@@ -34,6 +34,12 @@ enum Cmd {
     Anchors {
         run: String,
     },
+    /// Collect an acknowledged live revision and independent Space readback into a new private directory.
+    Capture {
+        run: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Export a completed, verified run to a signed, private tar.gz archive.
     Export {
         run: String,
@@ -173,6 +179,7 @@ fn workshop(args: Args) -> Result<()> {
             let data = serde_json::from_slice(&buf)?;
             Bridge::new(store.clone())?.ask_room(&run, version, &data)?
         }
+        Cmd::Capture { run, out } => gitfab_platform::delivery::capture(&store, &run, &out)?,
         Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
         Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
         Cmd::Preview | Cmd::Check { .. } | Cmd::Reports { .. } | Cmd::Showcase { .. } => {

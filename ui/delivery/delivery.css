@@ -786,3 +786,26 @@ footer {
     font-size: 11px;
   }
 }
+
+.proposal h4 {
+  color: var(--ink);
+  font-size: 14px;
+  margin: 18px 0 4px;
+}
+.proposal p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.proposal details {
+  margin-top: 16px;
+}
+.filters [aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--selected);
+}
+.card details .card {
+  box-shadow: none;
+  margin: 10px 0;
+}

@@ -140,10 +140,14 @@ impl Bridge {
     /// # Errors
     /// Returns an error if the task has changed, any record is missing, or the readers disagree.
     pub fn anchors(&mut self, id: &str) -> Result<Value> {
-        if self.h.space.is_some() {
+        if let Some(space) = self.h.space.clone() {
             let room = self.store.run(id)?.input.room;
-            return self.authorized_origin(&room)?.anchors(id);
+            return self.authorized_origin(&room)?.anchors_for(id, Some(&space));
         }
+        self.anchors_for(id, None)
+    }
+
+    fn anchors_for(&mut self, id: &str, space: Option<&str>) -> Result<Value> {
         self.check()?;
         let state = self.store.snapshot(id)?;
         let run = &state.run;
@@ -222,10 +226,15 @@ impl Bridge {
             matched && self.store.run(id)?.version == run.version,
             "approval absent or task changed during audit"
         );
-        let observation=self.store.sign_manifest(&json!({"schema_version":"gitfab.anchors.v1","run":id,"revision":run.version,
+        let mut evidence = json!({"schema_version":"gitfab.anchors.v1","run":id,"revision":run.version,
             "mode":run.mode,"project":run.project.id,"room":self.h.room,"board_id":board,"root":root,
             "coordinator":self.h.coordinator,"approval":approval,"request_event_id":source,"spec":run.spec.digest,
-            "events":events,"attachment":record["attachment"],"bundle_digest":record["index"]["bundle_digest"]}))?;
+            "events":events,"attachment":record["attachment"],"bundle_digest":record["index"]["bundle_digest"]});
+        if run.project.production.is_some() {
+            evidence["origin"] = json!({"base":self.h.base,"project":self.h.project,
+                 "space":space.context("production requires a verified Space origin")?});
+        }
+        let observation = self.store.sign_manifest(&evidence)?;
         handoff::validate_anchors(
             &observation,
             &record["index"],

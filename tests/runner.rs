@@ -76,3 +76,34 @@ fn reject_stale_or_duplicated_private_dispatches() {
 fn review_has_bound_test_results_and_rejects_other_changes() {
     suite("ReviewChannel");
 }
+
+fn promotion_suite(section: &str) {
+    let result = Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["-B", "tests/test_promotion.py", section])
+        .output()
+        .unwrap();
+    let details = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success() && !details.contains("Ran 0 tests"),
+        "{details}"
+    );
+}
+
+// @spec: promotion/runtime
+#[test]
+fn current_targets_must_match_the_verified_deployment_tail() {
+    promotion_suite("Runtime");
+}
+
+// @spec: promotion/service
+#[test]
+fn incremental_http_operations_preserve_provenance_and_state() {
+    promotion_suite("Service");
+}
+
+// @spec: promotion/tools
+#[test]
+fn cli_reports_are_bound_to_tag_ancestry_and_original_signed_rows() {
+    promotion_suite("Tools");
+}

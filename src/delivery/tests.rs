@@ -3,8 +3,8 @@ use gitfab_events::{canonical::sha256, evidence, sign::Key};
 
 const WHEN: &str = "2026-02-01T12:00:00Z";
 
-struct Bundle {
-    place: tempfile::TempDir,
+pub(super) struct Bundle {
+    pub(super) place: tempfile::TempDir,
     editor: Key,
     runner: Key,
 }
@@ -14,7 +14,7 @@ fn write(dir: &Path, file: &str, data: &Value) {
 }
 
 impl Bundle {
-    fn make() -> Self {
+    pub(super) fn make() -> Self {
         let me = Self {
             place: tempfile::tempdir().unwrap(),
             editor: Key::generate("workshop").unwrap(),
@@ -38,7 +38,7 @@ impl Bundle {
         me.sign();
         me
     }
-    fn folder(&self) -> std::path::PathBuf {
+    pub(super) fn folder(&self) -> std::path::PathBuf {
         self.place.path().join("board")
     }
     fn sign(&self) {
@@ -50,7 +50,7 @@ impl Bundle {
             &self.editor.sign(&manifest, "workshop.pub").unwrap(),
         );
     }
-    fn load(&self) -> Result<Board> {
+    pub(super) fn load(&self) -> Result<Board> {
         proof::load(&self.folder(), self.place.path())
     }
     fn update(&self, file: &str, edit: impl FnOnce(&mut Value)) {
@@ -290,4 +290,53 @@ fn the_board_does_not_upgrade_preview_or_control_to_approval() {
     );
     b.update("index.json", |v| v["negative"] = json!(true));
     assert!(b.load().is_err());
+}
+
+// @spec: promotion/presentation
+#[test]
+fn presentation_binds_typed_actions_to_one_displayed_release() {
+    let mut board = Bundle::make().load().unwrap();
+    let compare = json!({"op":"compare","id":"DEMO-01","sha":"1".repeat(40),"previous":true});
+    let payload = |board: &Board, raw: Value| board.operation(raw)?.payload(board, None);
+    assert!(payload(&board, compare.clone()).is_err());
+    board.view["projects"][0]["newTask"] = json!({"revision":4,"state":"restored"});
+    assert!(payload(&board, compare.clone()).is_err());
+    let mut raw = compare;
+    raw["revision"] = json!(4);
+    assert_eq!(
+        payload(&board, raw.clone()).unwrap()["op"],
+        "compare_previous"
+    );
+    for (key, value) in [
+        ("revision", json!(3)),
+        ("sha", json!("2".repeat(40))),
+        ("host", json!("localhost")),
+        ("expected", json!("3".repeat(40))),
+        ("url", json!("https://example.invalid/")),
+    ] {
+        let mut edited = raw.clone();
+        edited[key] = value;
+        assert!(payload(&board, edited).is_err());
+    }
+    board.view["projects"][0]["newTask"]["state"] = json!("rolled_back");
+    assert!(payload(&board, raw).is_err());
+    board.view["projects"][1]["newTask"] = json!({"revision":9,"state":"released"});
+    let s = Session {
+        remote: "a".repeat(32),
+        until: Instant::now() + Duration::from_secs(42),
+    };
+    for name in ["all", "open", "done", "../", "", "ALL"] {
+        let raw = json!({"op":"tasks","id":"DEMO-02","sha":"2".repeat(40),"revision":9,
+            "task":{"op":"view","filter":name}});
+        let accepted = board
+            .operation(raw)
+            .and_then(|op| op.payload(&board, Some(&s)));
+        if matches!(name, "all" | "open" | "done") {
+            let data = accepted.unwrap();
+            assert_eq!(data["revision"], 9);
+            assert_eq!(data["task"]["filter"], name);
+        } else {
+            assert!(accepted.is_err());
+        }
+    }
 }

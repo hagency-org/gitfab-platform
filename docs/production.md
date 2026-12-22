@@ -1,0 +1,123 @@
+# 从 Hagency 需求到五个项目的正式发布
+
+在 GitFab 使用 agent-spec 2.0。把本文件当作操作手册。实际进度以独立签名记录和 [线上复核单](../milestones/rollout.md) 为准。浏览器预览、演练和人工验收分别留档。
+
+## 1. 确认操作边界
+
+| 位置 | 职责 | 留在本机的权限 |
+| --- | --- | --- |
+| 原生协调服务 | 在指定 Hagency Space 发现已授权项目房间，收发任务及确认卡片，保存流程数据库与附件 | 独立协调账号、第二成员读回凭据、工坊签名私钥 |
+| 代码工作站 | 绑定五个仓库，检查合入记录，执行受控 Git 操作，组装操作输入 | GitCode 与 GitHub 访问凭据、独立看板签名私钥 |
+| Linux x86_64 执行机 | 按固定镜像离线检查源代码，构建部署、探活及回退，提供五种受限操作 | Runner 签名私钥、容器引擎和本地镜像仓库 |
+| 私有交付页面 | 只读核对证据和调用当前版本允许的操作 | 独立公钥和 mTLS 客户端证书 |
+
+协调服务与交付页面可在同一台 Mac mini 以不同目录、进程运行。容器只在 Linux 启用。保留 Hagency 的身份和授权机制。项目不指定大模型、个人工作目录、操作系统品牌或第三方技能。
+
+准备四个不同的 Matrix 身份。项目确认人持有需求决策权，协调账号负责路由，另两个身份负责实现、审查。角色必须在当前项目的实际授权范围内，本地或资源池 Agent 都需要通过 Hagency 的可用性和权限检查。直接提及实现者可能在工坊之外单独启动一次执行。提交需求时只提及协调账号。给不同的团队或权限范围配置独立的目录、角色、公钥和访问控制。
+
+## 2. 固定业务基线
+
+先用代码平台逐仓核实已发布来源、基线 PR、审核和默认分支。保留首版发布标签的祖先关系，合入后核对 PR 头、合入树和 main 的提交，避免使用截断历史的压缩合并。恢复标签、当期需求和上线版本分别可追溯。
+
+1. 取得原始签名交付中的 PRD 摘要，保留 `PRD.md` 与已发布版本。核对 `specs/next.md` 和 `milestones/delivery.md`。
+2. 使用下列命令为每个项目产生一行固定的项目输入。`COMMIT` 是已核实的默认分支完整提交。`PORT` 沿用同一项目在执行机上的回退基线端口。由管理员从受信来源提供这些变量。命令示例中的所有路径均使用绝对路径，输出放在仓库之外。
+3. 在同一版本的工坊和 Linux 执行机上核对原始兼容性测试、可复现的开发前失败及受保护用例指纹。未合入 PR 只允许执行准备性检查。
+
+```sh
+umask 077
+python3 -B scripts/production.py "$CODE" --project "$ID" --backend "$BACKEND" \
+  --repo "$SLUG" --commit "$COMMIT" --prd-digest "$APPROVED_PRD" \
+  | jq --argjson port "$PORT" '.[0].port = $port' > "$WORK/$ID.json"
+```
+
+将五个已核对的项目按 01 至 05 合并为目标清单，在持有仓库访问凭据的代码工作站执行。
+
+```sh
+jq -s 'add' "$WORK"/DEMO-0[1-5].json > "$WORK/targets.json"
+python3 -B scripts/preflight.py "$WORK/targets.json" --inspect-tree \
+  --bin-dir "$BIN" --out "$WORK/baseline.json"
+```
+
+任何新的基线、用例、受保护文件或工具镜像都需要重新核对。不要编辑证据使预检通过。
+
+## 3. 连接项目和角色
+
+以 [Space 配置示例](../config/space.example.json) 为起点。正式服务使用 `ui_only=false`，实际空间、项目、两名授权 Agent、隔离的工作目录和与 Linux 一致的仓库配置。凭据文件仅授予服务用户读写权限。令牌、内网地址、SSH 私钥及个人路径均不进入业务仓库。复制经过验证的基线摘要和 Runner 公钥到协调主机。选择新的 `COORD`，不要复用历史演练数据库。
+
+```sh
+python3 -B scripts/live_setup.py --home "$COORD" --config "$PROFILE" \
+  --baseline "$WORK/baseline.json" --runner-public-key "$RUNNER_PUB" --bin-dir "$BIN"
+"$BIN/gitfab-platform" --home "$COORD" preflight
+"$BIN/gitfab-platform" --home "$COORD" roster
+python3 -B scripts/courier.py export --home "$COORD" --bin-dir "$BIN" > "$WORK/worker.json"
+```
+
+导出与运行时均设置 `GITFAB_PROJECT_CI_IMAGE` 为已复核的 Linux 工具镜像 ID。导出的 `worker.json` 只含配置和公钥指纹。工作站需要该文件和独立核实的两个公钥。Linux 的 `runner.json` 绑定相同项目和镜像，执行机保留原来的部署实例标识、端口和历史回执。各节点使用同一份发布代码。
+
+- 协调主机的固定 SSH 命令运行 `scripts/courier.py endpoint`。工作站通过私有可执行文件 `GITFAB_OFFICE_TRANSPORT` 连接这个命令。
+- 工作站的另一个固定命令 `GITFAB_RUNNER_TRANSPORT` 仅连接 `scripts/linux_worker.py`。使用严格主机密钥核对，按主机单独选择密钥。交付网页无权选择 SSH 主机或命令。
+- 先在工作站执行 `python3 -B scripts/courier.py probe --home "$WORKER" --bin-dir "$BIN"`，比对主机、项目和签名指纹。探测成功不代表角色有授权。
+- 确认身份、凭据、默认分支、模型与费用授权后，协调进程使用 `GITFAB_DISPATCH=private` 和 `GITFAB_LIVE_WRITE=authorized` 运行 `gitfab-platform --home "$COORD" serve`。代码工作站使用同样的显式写权限运行 `python3 -B scripts/courier.py serve --home "$WORKER" --bin-dir "$BIN"`。工作站不设置 `GITFAB_DISPATCH=private`。监控两端错误和访问范围。首次同步建立游标，收到就绪信号后再发新消息。
+
+## 4. 在 Hagency 逐项执行
+
+确认人在工作空间的已授权项目频道中发送新消息，使用客户端实际的账号提及。以 `@协调账号 DEMO-01 核对当前运行版本和上一次签名发布的差异` 为例。查看原线程与项目卡片，确认实现者、审查者、需求版本、行为边界、用例、基线和摘要。在原审批卡确认当前 Spec。修改需求后重新确认新版本。不要把下载的预览文件、普通文本或旧审批用作授权。
+
+| 顺序 | 正式业务动作 | 对照和回退 |
+| --- | --- | --- |
+| 01 | 期望提交只取自当前与前版回执，执行两个版本比较 | 正确区分相等和不同，回退后保留四项兼容检查 |
+| 02 | 用两个标签页打开独立清单，输入中文任务，完成、筛选、再删除 | 服务端保留顺序，计数覆盖全量，筛选保留未提交的输入 |
+| 03 | 从同一已发布的 PR 读取文档，检查错误和行号，修订重验 | CLI 与 HTTP 报告逐项一致，本地修订不冒充已提交文件 |
+| 04 | 选 01 或 02 的前后发布标签，生成可下载的 Markdown | 核对完整祖先关系、变更与贡献者，重复生成正文和摘要一致 |
+| 05 | 以 05 首次发布时已核验的 01 至 04 的计量记录做四维复算 | 重复输入只增加重复数，冲突、篡改、非整数各自拒绝，保留原始签名 |
+
+实现、受保护测试、独立审查、合入和发布都要对应同一个受审提交。人工核对 PR 后按代码平台权限合入。明确区分原生 CI、外部 Linux 项目检查和实际测试报告。检查未回报时不宣称通过。用原线程支持的恢复操作推进等待合入的任务。各项目在继续下一项前完成一次实际回退和恢复，分别保存三个阶段的证据。
+
+## 5. 导入正式结果
+
+以下命令每个阶段重复一次。使用新的私有 `CASE`、`EXPORT` 和 `PACKAGE` 目录名。它们由命令创建。首先由协调服务通过另一位成员重新读回任务。导出的是原先附到看板的签名归档和本次独立读回，不再打包工作目录。
+
+```sh
+"$BIN/gitfab-platform" --home "$COORD" capture "$RUN" --out "$CASE"
+"$BIN/gitfab-platform" check "$CASE/delivery.tar.gz" --keys "$COORD/keys" \
+  --index "$CASE/handoff.json" --anchors "$CASE/matrix-anchors.json"
+```
+
+在私有交付页面目录 `PORTAL` 保留由独立看板密钥签署的 `board/`、`config/workshop.pub` 和 `config/runner.pub`。首次导入时将独立复核的 `worker.json`、正式 `workshop.pub`、`runner.pub` 安装到 `config/online/`。在受控副本中准备首次切换，以免服务重启时遇到已配置信任但尚无记录的状态。若验证失败，保留上次有效配置继续排查。
+
+```sh
+"$BIN/gitfab-delivery" --home "$PORTAL" --accept "$CASE"
+"$BIN/gitfab-delivery" --home "$PORTAL" --plan
+"$BIN/gitfab-delivery" --home "$PORTAL" --materialize "$EXPORT"
+```
+
+服务启动时逐笔验证 `delivery.sqlite`。完整备份数据库、原始导入目录和公钥。停止写入后备份或使用 SQLite 一致性备份。相同阶段和归档重复导入不会增加进度。尝试跳过项目、跳过回退直接恢复、用其它任务替换、混用团队密钥或缺少真实读回都会被拒绝。
+
+### 组装输入和切换
+
+在独立管理通道中核对上一步的 `expected` 摘要。在工作站准备所有仓库的完整、最新标签和授权快照。`REPOS` 下的子目录命名为 `DEMO-01` 至 `DEMO-05`。第四项可显式选择第二项为来源，首选项目在后续回退与恢复中保持一致。`BOARD_KEY` 是与已部署看板公钥对应的私钥文件，放在受控目录中，同目录提供 `workshop.pub`。
+
+```sh
+python3 -B scripts/release_inputs.py --materialized "$EXPORT" --expected "$EXPECTED" \
+  --repos "$REPOS" --source DEMO-01 --output "$PACKAGE" \
+  --board-key "$BOARD_KEY" --gitfab "$BIN/gitfab"
+```
+
+单独核对返回的 `manifest` 摘要。通过认证的私有连接传输签名包到 Linux。`OPS` 是已有的受限服务目录，`RUNNER` 是保存部署回执和 Runner 公钥的执行目录。Linux 在 `$OPS/approval/workshop.pub` 固定看板公钥，在 `$OPS/approval/online.pub` 固定正式工坊公钥。拒绝从待验包自取信任根。先只读核对计划，操作员确认无误后再切换。
+
+```sh
+python3 -B scripts/activate.py --home "$OPS" --runner "$RUNNER" --gitfab "$BIN/gitfab" \
+  --package "$PACKAGE" --manifest "$MANIFEST" --dry-run
+python3 -B scripts/activate.py --home "$OPS" --runner "$RUNNER" --gitfab "$BIN/gitfab" \
+  --package "$PACKAGE" --manifest "$MANIFEST"
+```
+
+切换只更新受限操作服务的选中版本，不启动容器，不修改 Hagency。执行机核对已验签的健康回执、回退前后关系、SBOM、容器标识、端口、镜像和 HTTP 返回。随后原子切换 `selection.json`。无法匹配时关闭业务操作，切勿手改版本号或删除历史文件。回退与恢复应先由正式任务执行并取得新签名，再按此节顺序导入新状态。
+
+mini 只重载独立的 `gitfab-delivery`，用 `--home "$PORTAL" --worker "$PRIVATE_IP:$PORT"` 指向私有 mTLS 服务，浏览器用本机回环地址或经批准的私有转发。核对「实例版本一致」和「核验证据」，逐项操作业务。切换后重新载入页面、重新创建短期清单。
+
+## 6. 验证与移交
+
+- 运行 `cargo test --workspace --locked`、`python3 -B -m unittest discover -s tests`、`agent-spec verify promotion`。自动测试覆盖 [六项发布规则](../milestones/promotion.md)。
+- 安装 Chrome 和 Playwright Core 后，`node tests/promotion.cjs` 在离线环境验证新版视图。`node tests/readiness.cjs http://127.0.0.1:17912/ --prepared` 针对仍使用历史版本且已生成草稿的准备环境，会在 Linux 建立两个隔离的短期清单。两种测试均无法代替业务签收。
+- 保留真实任务链接、签名、PR、合入结果、部署和回退观察。签收记录按项目分开归档，记录复核人、时间和未决差异。完整证据包仅通过授权渠道交付。公开大屏只使用允许发布的汇总数据。

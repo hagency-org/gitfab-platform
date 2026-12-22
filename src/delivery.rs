@@ -1,6 +1,8 @@
 //! Private operations and deployment evidence. The browser never receives credentials,
 //! Linux addresses, a forge token, an upstream session id or a write-capable generic RPC.
+mod promotion;
 mod proof;
+pub use promotion::{accept, capture, materialize, plan};
 #[cfg(test)]
 mod tests;
 use anyhow::{Context, Result, ensure};
@@ -26,6 +28,30 @@ struct Target {
 struct Board {
     targets: BTreeMap<String, Target>,
     view: Value,
+}
+
+impl Board {
+    fn accepted(&self, id: &str) -> &Value {
+        self.view["projects"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|p| p["id"] == id))
+            .map_or(&Value::Null, |p| &p["newTask"])
+    }
+
+    fn operation(&self, mut raw: Value) -> Result<Operation> {
+        // Bind a browser tab to the displayed deployment even if a restore reuses a SHA.
+        let displayed = raw
+            .as_object_mut()
+            .context("invalid request")?
+            .remove("revision");
+        let current = raw["id"]
+            .as_str()
+            .map(|id| self.accepted(id))
+            .filter(|v| !v.is_null())
+            .map(|v| v["revision"].clone());
+        ensure!(displayed == current, "expired deployment view");
+        Ok(serde_json::from_value(raw)?)
+    }
 }
 
 #[derive(Default)]
@@ -66,7 +92,8 @@ impl History {
             let found = rows.and_then(|a| {
                 let mut it = a.iter().filter(|r| r["id"] == *id);
                 let r = it.next()?;
-                it.next().is_none().then_some(r)
+                (it.next().is_none() && r["revision"] == board.accepted(id)["revision"])
+                    .then_some(r)
             });
             items.push(self.project(id, t, found, now));
         }
@@ -83,12 +110,21 @@ struct Session {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Task {
     Start {},
+    View { filter: Filter },
     List {},
     Add { text: String },
     Get { id: u64 },
     Complete { id: u64 },
     Delete { id: u64 },
     Close {},
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Filter {
+    All,
+    Open,
+    Done,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +140,11 @@ enum InvalidInput {
 enum Operation {
     Status {},
     Board {},
+    Compare {
+        id: String,
+        sha: String,
+        previous: bool,
+    },
     Inspect {
         id: String,
         sha: String,
@@ -141,6 +182,12 @@ enum Operation {
 impl Operation {
     fn payload(self, board: &Board, active: Option<&Session>) -> Result<Value> {
         let (id, sha, expect, mut msg) = match self {
+            Self::Compare { id, sha, previous } => (
+                id,
+                sha,
+                "DEMO-01",
+                json!({"op":if previous{"compare_previous"}else{"compare"}}),
+            ),
             Self::Inspect { id, sha } => (id, sha, "DEMO-01", json!({"op":"example"})),
             Self::Tasks { id, sha, task } => (id, sha, "DEMO-02", task.message(active)?),
             Self::Document { id, sha } => (id, sha, "DEMO-03", json!({"op":"document"})),
@@ -172,6 +219,15 @@ impl Operation {
             id == expect && board.targets.get(&id).is_some_and(|t| t.sha == sha),
             "unapproved target"
         );
+        let live = board.accepted(&id);
+        let advanced = !live.is_null() && live["state"] != "rolled_back";
+        if msg["op"] == "compare" || msg["op"] == "compare_previous" || msg["task"]["op"] == "view"
+        {
+            ensure!(advanced, "current release does not offer this action");
+        }
+        if !live.is_null() {
+            msg["revision"] = live["revision"].clone();
+        }
         msg["id"] = json!(id);
         msg["sha"] = json!(sha);
         Ok(msg)
@@ -200,6 +256,7 @@ impl Task {
             Self::Complete { id } => json!({"op":"complete","id":id}),
             Self::Delete { id } => json!({"op":"delete","id":id}),
             Self::List {} => json!({"op":"list"}),
+            Self::View { filter } => json!({"op":"view","filter":filter}),
             Self::Close {} => json!({"op":"close"}),
         };
         if let Some(id) = task["id"].as_u64() {
@@ -241,7 +298,8 @@ impl Delivery {
             "private worker address required"
         );
         let config = home.join("config");
-        let board = proof::load(&home.join("board"), &config)?;
+        let mut board = proof::load(&home.join("board"), &config)?;
+        promotion::load(home, &mut board)?;
         let key = config.join("client.key");
         let m = fs::symlink_metadata(&key)?;
         ensure!(
@@ -306,7 +364,7 @@ impl Delivery {
     /// Refuses any other request, mismatched project, expired session or invalid response.
     pub async fn post(&self, tab: &str, raw: Value) -> Result<Value> {
         ensure!(uuid::Uuid::parse_str(tab).is_ok(), "missing tab");
-        let op: Operation = serde_json::from_value(raw)?;
+        let op = self.board.operation(raw)?;
         match op {
             Operation::Board {} => return Ok(json!({"ok":true,"board":self.board.view})),
             Operation::Status {} => return Ok(self.status().await),
@@ -324,7 +382,10 @@ impl Delivery {
         let msg = op.payload(&self.board, sessions.as_ref().and_then(|m| m.get(tab)))?;
         let mut data = self.request(&msg).await?;
         ensure!(
-            data["id"] == msg["id"] && data["sha"] == msg["sha"] && data["result"].is_object(),
+            data["id"] == msg["id"]
+                && data["sha"] == msg["sha"]
+                && data["result"].is_object()
+                && data["revision"] == msg["revision"],
             "unbound result"
         );
         if let Some(mut map) = sessions.take() {

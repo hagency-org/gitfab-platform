@@ -272,7 +272,8 @@ fn foundation(p: &Project, ci: &Value, tool: &str, obs: &Value) -> Result<Value>
         json!({"pr":number,"url":link,"sha":p.baseline,"state":state,"native":host,"external":external,
         "read":field(obs,"last_read")?,"source":ci["source_digest"],"tests":ci["reports"]["delivery"]["items"],
         "agentSpec":ci["agent_spec"],"proposal":contract.proposal,"title":name,
-        "digest":contract.proposal_digest,"prd":p.prd_digest}),
+        "digest":contract.proposal_digest,"prd":p.prd_digest,"protected":contract.protected_digest,
+        "cases":p.tests_digest,"port":p.port}),
     )
 }
 
@@ -372,7 +373,7 @@ pub(super) fn load(dir: &Path, keys: &Path) -> Result<Board> {
     }
     Ok(Board {
         targets,
-        view: json!({"office":office,"room":field(&input,"room")?,"space":field(&input,"space")?,
+        view: json!({"office":office,"owner":input["owner"],"room":field(&input,"room")?,"space":field(&input,"space")?,
         "observed":field(&input,"observed")?,"signature":snapshot.signature,"projects":output}),
     })
 }

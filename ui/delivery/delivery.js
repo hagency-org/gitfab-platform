@@ -36,6 +36,9 @@ const fmt = new Intl.DateTimeFormat("zh-CN", {
 });
 const time = (value) => (value ? fmt.format(new Date(value)) : "尚无记录");
 const short = (v) => v.slice(0, 8);
+const current = (p) => p.newTask?.active ?? p.base;
+const advanced = (p) => !!p.newTask && p.newTask.state !== "rolled_back";
+const stages = { released: "正式版本", rolled_back: "已回退", restored: "已恢复" };
 const provider = (p) => (p.backend === "gitcode" ? "GitCode" : "GitHub");
 const elt = (name, cls, ...children) => {
   const node = document.createElement(name);
@@ -119,13 +122,15 @@ function createTable() {
   $("space").textContent = board.space;
   $("room").textContent = board.room;
   $("via").textContent = "协调账号 " + board.office + " · 私有空间";
-  $("explain").textContent = "选择项目操作历史版本，核对代码和测试，再查看下一项需求。";
+  $("explain").textContent = rows.some((p) => p.newTask)
+    ? "操作当前签名版本，追溯需求确认、审查、发布和回退记录。"
+    : "五个应用当前运行历史版本。选择项目试用、核对基线或准备新需求。";
   count("merged", rows.filter((p) => p.candidate.state === "merged").length, rows.length);
   count("released", rows.filter((p) => p.newTask?.receipt).length, rows.length);
   $("forgeStamp").textContent =
     "代码平台快照 " + time(Math.min(...rows.map((p) => Date.parse(p.candidate.read))));
   for (const p of rows) {
-    const b = p.base,
+    const b = current(p),
       c = p.candidate;
     const icon = elt("span", "index", p.id.slice(-2));
     const choose = button("", () => select(p, "app", true), "pick");
@@ -150,7 +155,20 @@ function createTable() {
         elt("span", "check", "Linux " + c.tests.length + "/" + c.tests.length),
         elt("small", c.native === "failed" ? "bad" : "", native[c.native]),
       ),
-      elt("div", "", c.title, elt("small", "", c.before ? "待发起 · 新增 0/2" : "待发起")),
+      elt(
+        "div",
+        "",
+        c.title,
+        elt(
+          "small",
+          p.newTask ? (advanced(p) ? "good" : "warn") : "",
+          p.newTask
+            ? stages[p.newTask.state] + " · " + short(b.sha)
+            : c.before
+              ? "待发起 · 新增 0/2"
+              : "待发起",
+        ),
+      ),
     );
     row.dataset.project = p.id;
     row.onclick = (e) => {
@@ -244,26 +262,75 @@ function liveContent(p) {
       ? "已核对实例健康、完整提交和镜像摘要。"
       : "暂时关闭业务操作。请核对版本或重新探测。";
   const fields = [
-    ["签名版本", code(p.base.tag)],
+    ["签名版本", code(current(p).tag)],
     ["当前版本", r.tag ? code(r.tag) : "未取得"],
     ["当前提交", r.sha ? code(r.sha) : "未取得"],
     ["上次一致", time(r.lastSuccess)],
   ];
   if (r.state === "mismatch")
     fields.push(
-      ["预期提交", code(p.base.sha)],
+      ["预期提交", code(current(p).sha)],
       ["当前镜像", code(r.image || "未取得")],
-      ["预期镜像", code(p.base.image)],
+      ["预期镜像", code(current(p).image)],
     );
   return [
-    elt("div", "flex", elt("h3", "", "运行基线"), elt("span", "grow"), tag(label, tone)),
+    elt(
+      "div",
+      "flex",
+      elt("h3", "", p.newTask ? stages[p.newTask.state] : "演练 · 历史版本"),
+      elt("span", "grow"),
+      tag(label, tone),
+    ),
     note(informational),
     pairs(fields),
     group(
       button("查看核验依据", () => select(p, "proof"), "small"),
-      button("下一项需求", () => select(p, "spec"), "small"),
+      button(p.newTask ? "查看已确认需求" : "下一项需求", () => select(p, "spec"), "small"),
     ),
   ];
+}
+function forgeLink(p, value) {
+  const home = p.backend === "github" ? "https://github.com/" : "https://gitcode.com/";
+  if (typeof value !== "string" || !value.startsWith(home + p.repo + "/")) return code(value);
+  const link = elt("a", "pr", value.split("/").slice(-2).join("/"));
+  link.href = value;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+function deliveredView(p) {
+  const n = p.newTask;
+  const history = board.changes.filter((x) => x.project === p.id);
+  const results = card(
+    stages[n.state] + " · 已验签",
+    "原始任务、Matrix 读回、实现与独立审查记录已与交付归档交叉核对。",
+  );
+  results.append(
+    pairs([
+      ["需求版本", "Spec v" + n.specRevision],
+      ["任务", code(n.run)],
+      ["变更 PR", forgeLink(p, n.pr)],
+      ["发布", forgeLink(p, n.release)],
+      ["通过检查", n.tests + " 项黑盒测试"],
+      ["发布提交", code(n.commit)],
+      ["合入提交", code(n.merged)],
+      ["报告指纹", code(n.report)],
+      ["部署时间", time(n.deployed)],
+      ["当前回执", code(n.active.receipt_id)],
+      ["当前镜像", code(n.active.image)],
+      ["当前 SBOM", code(n.active.sbom_digest)],
+      ["归档摘要", code(n.digest)],
+    ]),
+    elt("h3", "", "交付记录"),
+    pairs(
+      history.map((x) => [
+        stages[x.state],
+        elt("span", "", code(short(x.active)), elt("small", "", x.receipt)),
+      ]),
+    ),
+    detail("核对版本和签名归档", history),
+  );
+  return results;
 }
 function proofView(p) {
   const b = p.base,
@@ -330,19 +397,66 @@ function proofView(p) {
     );
   }
   right.append(elt("ul", "", ...c.tests.map((t) => elt("li", "", t.text, elt("br"), code(t.test)))));
+  if (p.newTask) {
+    right.querySelector("p").textContent = "已合入的业务基线，保留开发前的对照记录。";
+    const prior = elt("details", "", elt("summary", "", "历史版本和独立演练"), left);
+    right.append(prior);
+    return [deliveredView(p), right];
+  }
   return [left, right];
+}
+function proposalContent(text) {
+  const container = elt("div", "proposal");
+  for (const part of text.split("\n## ").slice(1)) {
+    const [caption, ...body] = part.split("\n");
+    if (caption.trim() === "来源") continue;
+    container.append(elt("h4", "", caption.trim()), elt("p", "", body.join("\n").trim()));
+  }
+  container.append(detail("展开原始提案和来源", text));
+  return container;
 }
 function specView(p) {
   const c = p.candidate,
     proposal = c.proposal;
-  const left = card("需求草稿 · " + c.title, "agent-spec 2.0 · 尚未发起");
-  left.append(elt("pre", "prose", proposal), pairs([["提案摘要", code(c.digest)]]));
+  const n = p.newTask;
+  const left = card(
+    (n ? "业务需求 · " : "需求草稿 · ") + c.title,
+    n
+      ? "agent-spec 2.0 · 原始提案。已确认的完整 Spec 请按右侧任务和摘要在 Hagency 原线程核对。"
+      : "agent-spec 2.0 · 尚未发起",
+  );
+  left.append(proposalContent(proposal), pairs([["提案摘要", code(c.digest)]]));
   if (c.criteria)
     left.append(
       elt("h3", "", "新增行为和验收条件"),
       note(c.criteria),
       pairs([["对照程序", code(c.before.gate)]]),
     );
+  if (n) {
+    const proof = card(
+      "Human 已确认 · Spec v" + n.specRevision,
+      "在 Hagency 的工作空间查看原线程和项目卡片，核对已绑定的分工。",
+    );
+    proof.append(
+      pairs([
+        ["工作空间", board.space],
+        ["房间 ID", code(n.room)],
+        ["需求事件", code(n.root)],
+        ["任务", code(n.run)],
+        ["卡片", code(n.board)],
+        ["确认人", n.confirmedBy],
+        ["确认时间", time(n.approvedAt)],
+        ["确认事件", code(n.approval)],
+        ["正式 Spec 摘要", code(n.spec)],
+        ["协调账号", board.office],
+        ["实现者", n.implementer],
+        ["独立审查者", n.reviewer],
+        ["已读回事件", String(n.evidence)],
+      ]),
+      group(button("查看交付记录", () => select(p, "proof"), "primary")),
+    );
+    return [left, proof];
+  }
   const right = card(
     "从 Hagency 发起",
     "配置完成后，在下方工作空间的项目频道中发新消息，只提及协调账号。",
@@ -459,8 +573,35 @@ function download(name, text, format) {
   setTimeout(() => URL.revokeObjectURL(href), 1500);
 }
 function application(p, s) {
-  const box = card(...apps[p.id]),
+  const modern = advanced(p),
+    n = p.newTask;
+  const labels = {
+    "DEMO-01": ["运行版本对照", "用当前回执和上一版回执中的提交分别对照正在运行的服务。"],
+    "DEMO-02": [
+      "筛选任务清单",
+      "每个标签页单独使用临时副本。切换筛选会重新核对三类计数，15 分钟后副本自动关闭。",
+    ],
+    "DEMO-03": [
+      "定位 PR 文档问题",
+      "从批准的发布提交读取文档，比较 /review、/check 和 CLI 的完整诊断。手动编辑只在私有执行机复核，不会提交变更。",
+    ],
+    "DEMO-04": [
+      "生成版本说明",
+      "从同一仓库两个已发布标签之间的提交生成 Markdown，连续运行两次并独立核对摘要。",
+    ],
+    "DEMO-05": [
+      "复算签名账本",
+      "对照前四个正式任务的计量记录与四维汇总。此处显示合同计量单位，与模型账单分开。",
+    ],
+  };
+  const [name, desc] = modern
+    ? labels[p.id]
+    : n && ["DEMO-04", "DEMO-05"].includes(p.id)
+      ? labels[p.id]
+      : apps[p.id];
+  const box = card(name, desc),
     out = elt("section", "result");
+  if (n && !modern) box.append(note("当前已回退，仅启用上一版本支持的操作。"));
   out.setAttribute("aria-live", "polite");
   const action = (label, payload, cls = "outline") => {
     const b = button(label, () => run(typeof payload === "function" ? payload() : payload), cls);
@@ -477,7 +618,13 @@ function application(p, s) {
       paintStatus();
     }
     try {
-      const res = await api({ ...args, id: p.id, sha: p.base.sha });
+      const res = await api({ ...args, id: p.id, sha: current(p).sha, revision: n?.revision });
+      if (
+        res.id !== p.id ||
+        res.sha !== current(p).sha ||
+        (res.revision ?? null) !== (n?.revision ?? null)
+      )
+        throw new Error("版本已变化，请重新载入交付页面。");
       s.result = res.result;
       s.at = res.checked;
       if (args.op === "tasks") {
@@ -495,8 +642,25 @@ function application(p, s) {
   }
   const r = s.result;
   if (p.id === "DEMO-01") {
-    box.append(group(action("运行 4 项检查", { op: "inspect" }, "primary")));
-    if (r)
+    if (modern)
+      box.append(
+        group(
+          action("核对本次发布", { op: "compare", previous: false }, "primary"),
+          action("对照上个版本", { op: "compare", previous: true }),
+        ),
+      );
+    box.append(group(action("运行 4 项检查", { op: "inspect" }, modern ? "outline" : "primary")));
+    if (r && Object.hasOwn(r, "matches")) {
+      out.append(
+        tag(r.matches ? "本次发布与实例一致" : "上个版本与实例不同", r.matches ? "good" : "warn"),
+        pairs([
+          ["预期提交", code(r.expected)],
+          ["实例提交", code(r.git_sha)],
+          ["运行版本", code(r.version)],
+        ]),
+        detail("查看版本对照响应", r),
+      );
+    } else if (r)
       out.append(
         pairs([
           ["GET /health", tag("200 · " + r.health.status, "good")],
@@ -539,7 +703,33 @@ function application(p, s) {
         group(title, add, task("刷新清单", "list"), task("关闭副本", "close")),
         note("副本到期 " + time(s.until)),
       );
-      if (!r?.items?.length) out.append(note("清单为空，可添加任务。"));
+      if (modern) {
+        const all = r?.items ?? [],
+          done = all.filter((x) => x.completed).length;
+        const counts = r?.counts ?? { all: all.length, open: all.length - done, done };
+        const filters = group(
+          ...[
+            ["all", "全部"],
+            ["open", "未完成"],
+            ["done", "已完成"],
+          ].map(([filter, label]) => {
+            const b = action(
+              label + " " + counts[filter],
+              { op: "tasks", task: { op: "view", filter } },
+              "small",
+            );
+            b.setAttribute("aria-pressed", String(filter === (r?.filter ?? "all")));
+            return b;
+          }),
+        );
+        filters.classList.add("filters");
+        filters.setAttribute("role", "group");
+        filters.setAttribute("aria-label", "按完成状态筛选任务");
+        box.append(filters);
+        if (r?.counts) out.append(note("已核对三类计数、顺序和原清单。"));
+      }
+      if (!r?.items?.length)
+        out.append(note(r?.counts?.all ? "没有符合筛选条件的任务。" : "清单为空，可添加任务。"));
       for (const item of r?.items || []) {
         const line = elt(
           "div",
@@ -586,10 +776,27 @@ function application(p, s) {
       s.markdown = input.value;
       out.replaceChildren(note("内容已编辑，请重新检查。"));
     };
-    box.append(group(action("读取并检查 PR #" + p.candidate.pr, { op: "document" }), check), input);
+    box.append(
+      group(
+        action(n ? "读取并检查交付 PR" : "读取并检查 PR #" + p.candidate.pr, { op: "document" }),
+        check,
+      ),
+      input,
+    );
     if (r?.input === input.value) {
       const x = r.response;
-      if (r.matches) out.append(note("CLI 与 HTTP 一致 · " + short(r.commit) + " / " + r.path));
+      if (r.matches) {
+        out.append(note("CLI 与 HTTP 一致 · " + short(r.commit) + " / " + r.path));
+        if (r.review)
+          out.append(
+            tag(r.edited ? "本地修订 · 未提交" : "已核对 PR 文档", r.edited ? "warn" : "good"),
+            pairs([
+              ["来源提交", code(r.commit)],
+              ["来源摘要", code(r.original)],
+              ["检查内容", code(r.source)],
+            ]),
+          );
+      }
       out.append(
         group(
           tag(x.summary.error + " 处错误", x.summary.error ? "bad" : "good"),
@@ -634,12 +841,19 @@ function application(p, s) {
         group(
           button(
             "下载 Markdown",
-            () => download("candidate-release-notes.md", r.markdown, "text/markdown"),
+            () =>
+              download(
+                r.merged ? "release-notes-" + r.range.at(-1) + ".md" : "candidate-release-notes.md",
+                r.markdown,
+                "text/markdown",
+              ),
             "small",
           ),
         ),
         pairs([
-          ["来源", r.range.join(" · ")],
+          ...(r.repository ? [["来源仓库", r.repository]] : []),
+          ["来源", r.range.join(r.merged ? ".." : " · ")],
+          ...(r.rangeVerified ? [["范围行", "已逐字核对"]] : []),
           ["输入摘要", code(r.source)],
           ["正文摘要", code(r.digest)],
         ]),
@@ -667,7 +881,7 @@ function application(p, s) {
         pairs([
           ["输入记录", r.events + " 条 · " + r.duplicates + " 条重复"],
           ["去重后", String(r.events - r.duplicates) + " 条"],
-          ["演练总量", String(r.total)],
+          [n ? "去重计量" : "演练总量", String(r.total)],
           ...Object.entries(r.projects).map(([k, v]) => [k, String(v)]),
           [
             "维度核对",
@@ -681,6 +895,33 @@ function application(p, s) {
           ["来源摘要", code(r.source)],
         ]),
       );
+      if (r.audit)
+        out.append(
+          tag("四维审计报告与原账本一致", "good"),
+          pairs(
+            Object.entries({
+              project: "项目",
+              module: "模块",
+              spec: "规格",
+              contributor: "贡献身份",
+            }).map(([k, v]) => [
+              v,
+              r.audit.dimensions[k].groups + " 组 · 合计 " + r.audit.dimensions[k].total,
+            ]),
+          ),
+          group(
+            button(
+              "下载汇总报告",
+              () =>
+                download(
+                  "ledger-audit.json",
+                  JSON.stringify(r.audit, null, 2) + "\n",
+                  "application/json",
+                ),
+              "small",
+            ),
+          ),
+        );
     } else if (r) {
       const test = Object.values(r)[0];
       out.append(
@@ -696,7 +937,7 @@ function application(p, s) {
   if (s.error) out.replaceChildren(elt("div", "notice", s.error));
   else if (s.busy) out.replaceChildren(note("正在调用 " + p.id + "…"));
   else if (s.at && out.childElementCount)
-    out.append(note("上次调用 " + time(s.at) + " · " + short(p.base.sha)));
+    out.append(note("上次调用 " + time(s.at) + " · " + short(current(p).sha)));
   if (s.busy) box.querySelectorAll("input,textarea").forEach((i) => (i.disabled = true));
   box.append(out);
   return box;

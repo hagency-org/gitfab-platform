@@ -8,7 +8,7 @@ GitFab 是一套用 Rust 和 [Topcoat](https://github.com/tokio-rs/topcoat) 构�
 
 ## 快速开始
 
-[五个演示应用与派工验收](docs/demo-apps.md) · [Hagency 工作空间接入](docs/hagency-agents.md) · [用文字生成项目运营大屏](docs/observatory.md)
+[五个项目的正式交付流程](docs/production.md) · [五个演示应用与派工验收](docs/demo-apps.md) · [Hagency 工作空间接入](docs/hagency-agents.md) · [用文字生成项目运营大屏](docs/observatory.md)
 
 已有部署回执时，在工作台或监控大屏点「打开应用」，按顺序演示健康与版本、任务清单、Markdown 检查、发布说明和 Open Token 账本。使用 `showcase` 可为原有演练额外开一个只读查看任务的入口。它只允许已登录的演示操作员运行样例和操作独立的临时清单。
 
@@ -115,6 +115,7 @@ done
 | `gitfab-platform` | Topcoat Web 服务、Matrix 同步、审批、编排和证据归档 | [src](src/) · [ui](ui/) |
 | `gitfab` | 事件规范化、Ed25519 签名与验签、账本复算 | [gitfab-events](crates/gitfab-events/) |
 | `gitfab-forge` | GitCode 和 GitHub 仓库、分支、PR 与 Release | [gitfab-forge](crates/gitfab-forge/) |
+| `gitfab-delivery` | 私有交付看板、签名导入与当前应用操作 | [生产交付](docs/production.md) |
 | `gitfab-runner` | 容器部署、探活、回执与回退 | [gitfab-runner](crates/gitfab-runner/) |
 
 各程序均提供 `--help`。环境管理和导出工具位于 [scripts](scripts/)，模型接入位于 [adapters](adapters/)，验收命令位于 [acceptance](acceptance/)。
