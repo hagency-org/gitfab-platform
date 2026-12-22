@@ -7,6 +7,7 @@ credentials. It has no generic Matrix endpoint or way to submit a Human action.
 """
 
 import argparse
+import base64
 import contextlib
 import fcntl
 import json
@@ -36,17 +37,61 @@ from setup import REPO, fixture_digest, sha
 
 from production import DIGEST, require
 
-VERSION = "gitfab.dispatch.v1"
-ACTIVE = {"executing", "reviewing", "releasing", "deploying", "rolling_back", "restoring"}
-PUBLIC_FIELDS = ("owner", "projects", "platform", "registry", "public_url", "timeout_secs", "mode")
+VERSION = "gitfab.dispatch.v2"
+ACTIVE = {
+    "executing",
+    "reviewing",
+    "releasing",
+    "deploying",
+    "rolling_back",
+    "restoring",
+}
+PUBLIC_FIELDS = (
+    "owner",
+    "projects",
+    "platform",
+    "registry",
+    "public_url",
+    "timeout_secs",
+    "mode",
+)
 
 
 def public_config(config):
     room = config["hagency"]
     return {
         **{key: config[key] for key in PUBLIC_FIELDS},
-        "hagency": {key: room[key] for key in ("base", "coordinator", "space", "project", "agents")},
+        "hagency": {
+            key: room[key]
+            for key in ("base", "coordinator", "space", "project", "agents")
+        },
     }
+
+
+def node_scope(home, config):
+    """Only public fingerprints cross the first-use review boundary."""
+    image = os.environ.get("GITFAB_PROJECT_CI_IMAGE", "")
+    require(DIGEST.fullmatch(image), "expected pinned runner image")
+    trust = {}
+    for name in ("runner", "workshop"):
+        path = home / "keys" / (name + ".pub")
+        require(path.is_file() and not path.is_symlink(), "missing public key")
+        raw = base64.b64decode(path.read_bytes().strip(), validate=True)
+        require(len(raw) == 32, "unexpected public key")
+        trust[name] = sha(raw)
+    require(
+        trust["runner"] != trust["workshop"],
+        "runner and coordinator must be independent",
+    )
+    return {**public_config(config), "nodes": {**trust, "image": image}}
+
+
+def accepted_scope(home, config):
+    expected = node_scope(home, config)
+    require(
+        config == expected, "worker configuration differs from approved fingerprints"
+    )
+    return sha(encode(expected))
 
 
 def validate(config, run):
@@ -62,7 +107,12 @@ def validate(config, run):
         and config["hagency"]["base"].startswith("https://")
         and config["owner"] == inputs["sender"] == spec["approved_by"]
         and len(
-            {config["owner"], config["hagency"]["coordinator"], team["implementer"], team["reviewer"]}
+            {
+                config["owner"],
+                config["hagency"]["coordinator"],
+                team["implementer"],
+                team["reviewer"],
+            }
         )
         == 4
         and inputs["matrix"] is True
@@ -78,13 +128,20 @@ def validate(config, run):
         and inputs["project"] == project["id"]
         and re.fullmatch(r"DEMO-0[1-5]", project["id"])
         and DIGEST.fullmatch(spec["digest"])
+        and type(spec["revision"]) is int
+        and spec["revision"] >= 1
+        and spec["digest"]
+        == sha(encode([run["id"], project, spec["revision"], spec["body"]]))
+        and run["id"]
+        == "gf-" + sha(encode([True, inputs["room"], inputs["root"]]))[7:27]
         and project["production"]["proposal_digest"] in spec["body"]
         and project["production"]["protected_digest"] in spec["body"]
         and increment_gate.digest(project["id"]) in spec["body"]
         and TASK.fullmatch(run["id"])
         and run["stage"] in ACTIVE
         and 0 <= run["round"] <= 2
-        and fixture_digest(REPO / "acceptance" / "fixtures" / project["id"]) == project["tests_digest"],
+        and fixture_digest(REPO / "acceptance" / "fixtures" / project["id"])
+        == project["tests_digest"],
         "job outside the confirmed workspace",
     )
     if run["stage"] in {"releasing", "deploying", "rolling_back", "restoring"}:
@@ -107,7 +164,9 @@ def active(home, run):
     with contextlib.closing(
         sqlite3.connect((home / "workshop.sqlite").as_uri() + "?mode=ro", uri=True)
     ) as db:
-        current = db.execute("SELECT snapshot FROM runs WHERE id=?", (run["id"],)).fetchone()
+        current = db.execute(
+            "SELECT snapshot FROM runs WHERE id=?", (run["id"],)
+        ).fetchone()
         return bool(current and json.loads(current[0]) == run)
 
 
@@ -190,14 +249,16 @@ def accept(home, offer, answer):
         require(
             sha(report) == result["report_digest"]
             and strict(report)["sha"] == result["sha"]
-            and data[f"delivery-v{run['spec']['revision']}.md"] == run["spec"]["body"].encode(),
+            and data[f"delivery-v{run['spec']['revision']}.md"]
+            == run["spec"]["body"].encode(),
             "changed test report",
         )
     elif stage == "reviewing":
         require(strict(data[f"review-{idx}.json"]) == result, "different review")
     elif stage == "releasing":
         require(
-            all(sha(body) == result["files"][name] for name, body in data.items()), "release changed"
+            all(sha(body) == result["files"][name] for name, body in data.items()),
+            "release changed",
         )
     else:
         prefix = {"rolling_back": "rollback-", "restoring": "restore-"}.get(stage, "")
@@ -224,7 +285,7 @@ def submit(home, config, run):
         "schema": VERSION,
         "nonce": secrets.token_hex(20),
         "run": run,
-        "config": sha(encode(public_config(config))),
+        "config": sha(encode(node_scope(home, config))),
         "expires": int(time.time()) + config["timeout_secs"] - 5,
     }
     path = folder / "current.json"
@@ -244,6 +305,10 @@ def submit(home, config, run):
 def coordinator(home, binary, request):
     """The only dispatch endpoint. Expose it over local stdin/stdout, never through the web UI."""
     require(request.get("schema") == VERSION, "bad request")
+    if request.get("op") == "status":
+        require(set(request) == {"schema", "op"}, "invalid status request")
+        profile = strict(private(home / "config.json").read_bytes())
+        return {"schema": VERSION, "scope": sha(encode(node_scope(home, profile)))}
     path = home / "dispatch/current.json"
     op = request["op"]
     if op == "fetch" and not path.exists():
@@ -253,7 +318,10 @@ def coordinator(home, binary, request):
     current(offer, ref if op == "fetch" else request.get("ticket"), int(time.time()))
     run = offer["run"]
     config = strict(private(home / "config.json").read_bytes())
-    require(active(home, run) and offer["config"] == sha(encode(public_config(config))), "stale work")
+    require(
+        active(home, run) and offer["config"] == sha(encode(node_scope(home, config))),
+        "stale work",
+    )
     validate(config, run)
     answer = path.with_name(offer["nonce"] + ".answer")
     if op == "fetch":
@@ -277,7 +345,14 @@ def coordinator(home, binary, request):
         }
         env["GITFAB_LIVE_WRITE"] = "authorized"
         reply = subprocess.run(
-            [binary / "gitfab-platform", "--home", home, "room-agent", run["id"], str(run["version"])],
+            [
+                binary / "gitfab-platform",
+                "--home",
+                home,
+                "room-agent",
+                run["id"],
+                str(run["version"]),
+            ],
             input=encode(data),
             capture_output=True,
             env=env,
@@ -297,7 +372,9 @@ def coordinator(home, binary, request):
 
 def send(message):
     return transport(
-        os.environ["GITFAB_OFFICE_TRANSPORT"], {"schema": VERSION, **message}, timeout=7200
+        os.environ["GITFAB_OFFICE_TRANSPORT"],
+        {"schema": VERSION, **message},
+        timeout=7200,
     )
 
 
@@ -319,15 +396,18 @@ def work(home, binary):
     from order_checks import toolchain
 
     require(os.environ.get("GITFAB_LIVE_WRITE") == "authorized", "live writes disabled")
-    require(os.environ.get("GITFAB_RUNNER_TRANSPORT"), "missing separate Linux transport")
+    require(
+        os.environ.get("GITFAB_RUNNER_TRANSPORT"), "missing separate Linux transport"
+    )
     config = strict(private(home / "worker.json").read_bytes())
+    fingerprint = accepted_scope(home, config)
     reply = send({"op": "fetch"})
     if reply.get("idle") is True:
         return False
     offer = reply["offer"]
     ref = ticket(offer)
     current(offer, ref, int(time.time()))
-    require(offer["config"] == sha(encode(public_config(config))), "different worker scope")
+    require(offer["config"] == fingerprint, "different worker scope")
     run = offer["run"]
     validate(config, run)
     os.environ["GITFAB_DISPATCH_TICKET"] = encode(ref).decode()
@@ -345,13 +425,17 @@ def work(home, binary):
             "rolling_back": lambda: job.deploy(True),
             "restoring": lambda: job.deploy(True, restore=True),
         }[run["stage"]]()
-        files = {name: b64(private(job.OUT / name).read_bytes()) for name in names(run, result)}
+        files = {
+            name: b64(private(job.OUT / name).read_bytes())
+            for name in names(run, result)
+        }
         answer = {"result": result, "files": files}
     except Exception as error:  # noqa: BLE001 - do not leak transport or provider details
         code = str(error) if isinstance(error, OrderError) else "delivery_interrupted"
         answer = {"failure": code}
         with job.LOG.open("a") as log:
             log.write(f"\n{run['stage']} stopped ({type(error).__name__})\n")
+    check_lease()
     response = send({"op": "finish", "ticket": ref, **answer})
     require(response["ticket"] == ref, "result not acknowledged")
     return True
@@ -359,11 +443,23 @@ def work(home, binary):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("endpoint", "once", "serve"))
+    parser.add_argument(
+        "action", choices=("endpoint", "export", "probe", "once", "serve")
+    )
     parser.add_argument("--home", required=True, type=Path)
     parser.add_argument("--bin-dir", required=True, type=Path)
     args = parser.parse_args()
     home, binary = args.home.resolve(strict=True), args.bin_dir.resolve(strict=True)
+    if args.action == "export":
+        config = strict(private(home / "config.json").read_bytes())
+        sys.stdout.buffer.write(encode(node_scope(home, config)))
+        return
+    if args.action == "probe":
+        config = strict(private(home / "worker.json").read_bytes())
+        expected = {"schema": VERSION, "scope": accepted_scope(home, config)}
+        require(send({"op": "status"}) == expected, "coordinator profile mismatch")
+        print(json.dumps(expected))
+        return
     if args.action == "endpoint":
         request = strict(sys.stdin.buffer.read(MAX_PACKET + 1))
         response = encode(coordinator(home, binary, request))
@@ -378,7 +474,10 @@ def main():
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 if args.action == "once":
                     raise
-                print(f"Delivery node unavailable ({type(exc).__name__}).", file=sys.stderr)
+                print(
+                    f"Delivery node unavailable ({type(exc).__name__}).",
+                    file=sys.stderr,
+                )
                 busy = False
             if args.action == "once":
                 return

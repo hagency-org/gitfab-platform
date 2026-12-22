@@ -133,7 +133,11 @@ function createTable() {
     choose.setAttribute("aria-controls", "panel");
     choose.setAttribute("aria-label", "打开 " + p.id + " " + p.title);
     const badge = elt("span", "signal", "正在探测");
-    const phase = elt("small", c.state === "open" ? "warn" : "", branches[c.state] + " · " + short(c.sha));
+    const phase = elt(
+      "small",
+      c.state === "open" ? "warn" : "",
+      branches[c.state] + " · " + short(c.sha),
+    );
     const row = elt(
       "div",
       "cols project",
@@ -177,7 +181,9 @@ function select(p, view, scroll = false) {
     $("panel").focus({ preventScroll: true });
   }
 }
-document.querySelectorAll("[data-pane]").forEach((b) => (b.onclick = () => select(selected, b.dataset.pane)));
+document
+  .querySelectorAll("[data-pane]")
+  .forEach((b) => (b.onclick = () => select(selected, b.dataset.pane)));
 window.addEventListener("hashchange", () => {
   const p = board?.projects.find((p) => "#" + p.id === location.hash);
   if (p) select(p, "app", true);
@@ -205,7 +211,9 @@ function paintStatus() {
   const block = $("live");
   if (block) block.replaceChildren(...liveContent(selected));
   const st = state.get(selected.id);
-  document.querySelectorAll("[data-operation]").forEach((b) => (b.disabled = st.busy || !ready(selected)));
+  document
+    .querySelectorAll("[data-operation]")
+    .forEach((b) => (b.disabled = st.busy || !ready(selected)));
 }
 async function refresh() {
   if (refreshing || !board) return;
@@ -292,7 +300,10 @@ function proofView(p) {
       detail("查看四次切换记录", b.exercise),
     );
   }
-  const right = card("基线提交 · " + branches[c.state], "基线 PR 准备业务源码和兼容性测试。新需求另行派工。");
+  const right = card(
+    "基线提交 · " + branches[c.state],
+    "基线 PR 准备业务源码和兼容性测试。新需求另行派工。",
+  );
   right.append(
     pairs([
       ["仓库", prLink(p, p.repo + " #" + c.pr)],
@@ -311,13 +322,20 @@ function proofView(p) {
       detail("查看开发前测试", c.before),
     );
   }
+  if (c.negative) {
+    right.append(
+      elt("h3", "", "拒绝无改动提交"),
+      note("隔离执行保留了原代码。原有检查通过，两项新需求检查均未通过，交付已被拦截。"),
+      detail("查看空提交和验证摘要", c.negative),
+    );
+  }
   right.append(elt("ul", "", ...c.tests.map((t) => elt("li", "", t.text, elt("br"), code(t.test)))));
   return [left, right];
 }
 function specView(p) {
   const c = p.candidate,
     proposal = c.proposal;
-  const left = card("需求草稿 · " + c.title, "agent-spec 2.0 · 待确认");
+  const left = card("需求草稿 · " + c.title, "agent-spec 2.0 · 尚未发起");
   left.append(elt("pre", "prose", proposal), pairs([["提案摘要", code(c.digest)]]));
   if (c.criteria)
     left.append(
@@ -325,9 +343,50 @@ function specView(p) {
       note(c.criteria),
       pairs([["对照程序", code(c.before.gate)]]),
     );
-  const right = card("从 Hagency 发起", "配置完成后，在指定空间内的新消息中只提及协调账号。");
-  const intent = proposal.split("\n## 使用场景\n")[1]?.split("\n## ")[0].trim() || c.title;
-  const message = board.office + " " + p.id + " 请按项目提案实现以下需求。" + intent;
+  const right = card(
+    "从 Hagency 发起",
+    "配置完成后，在下方工作空间的项目频道中发新消息，只提及协调账号。",
+  );
+  const intent =
+    c.draft?.request || proposal.split("\n## 使用场景\n")[1]?.split("\n## ")[0].trim() || c.title;
+  const message = board.office + " " + p.id + " " + intent;
+  if (c.draft) {
+    const download = button(
+      "下载 Spec 草稿",
+      () => {
+        const header =
+          "> 离线预览 · 基线候选 " +
+          c.sha +
+          "\n> 未提交，待绑定授权角色。请在 Hagency 原任务核对正式版本。\n\n";
+        const url = URL.createObjectURL(
+          new Blob([header, c.draft.body], { type: "text/markdown;charset=utf-8" }),
+        );
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = p.id + "-" + short(c.sha) + "-preview.md";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      },
+      "small",
+    );
+    left
+      .querySelector("p")
+      .after(
+        group(download),
+        detail("展开完整 Spec 预览", c.draft.body),
+        note(
+          "基于候选提交 " +
+            short(c.sha) +
+            "。正式版本会绑定合入后的提交、房间需求和授权角色，摘要随之更新。",
+        ),
+      );
+    left.append(
+      pairs([
+        ["预览摘要", code(c.draft.draft_digest)],
+        ["预估消息", (c.draft.estimated_bytes.event / 1024).toFixed(1) + " KiB · 含消息封装"],
+      ]),
+    );
+  }
   const copy = button(
     "复制需求草稿",
     async () => {
@@ -373,13 +432,19 @@ function render() {
 }
 
 const apps = {
-  "DEMO-01": ["检查版本与错误响应", "读取部署实例的健康与版本接口，同时验证不存在的路径和不支持的请求方法。"],
+  "DEMO-01": [
+    "检查版本与错误响应",
+    "读取部署实例的健康与版本接口，同时验证不存在的路径和不支持的请求方法。",
+  ],
   "DEMO-02": ["任务清单", "使用同一镜像的独立临时副本。每个标签页单独存储，关闭副本或 15 分钟后清空。"],
   "DEMO-03": [
     "检查 Markdown",
     "读取基线 PR 的规格快照，核对命令行与 HTTP 结果。编辑后可再次检查，内容仅发送到私有执行机。",
   ],
-  "DEMO-04": ["生成候选发布说明", "从两个实际 PR 的已核实快照生成 Markdown。命令行连续运行两次并核对摘要。"],
+  "DEMO-04": [
+    "生成候选发布说明",
+    "从两个实际 PR 的已核实快照生成 Markdown。命令行连续运行两次并核对摘要。",
+  ],
   "DEMO-05": [
     "复算 Open Token",
     "校验前四个项目的历史签名事件，按事件 ID 去重。演练计量不代表实际模型账单。",
@@ -545,7 +610,12 @@ function application(p, s) {
           "small",
         );
         out.append(
-          elt("div", "listitem", elt("span", "", code(f.rule_id), " · ", f.message || f.severity), jump),
+          elt(
+            "div",
+            "listitem",
+            elt("span", "", code(f.rule_id), " · ", f.message || f.severity),
+            jump,
+          ),
         );
       }
       out.append(detail("查看诊断原文", x));
@@ -614,7 +684,10 @@ function application(p, s) {
     } else if (r) {
       const test = Object.values(r)[0];
       out.append(
-        tag(test.ok === false ? "异常样本已被拒绝" : "异常样本未拦截", test.ok === false ? "good" : "bad"),
+        tag(
+          test.ok === false ? "异常样本已被拒绝" : "异常样本未拦截",
+          test.ok === false ? "good" : "bad",
+        ),
         note("独立反例测试，不写入账本。"),
         elt("pre", "", JSON.stringify(test, null, 2)),
       );
@@ -649,7 +722,8 @@ function checkStale() {
   if (!board) return;
   if (lastResponse && Date.now() - lastResponse > 60000) {
     lastResponse = 0;
-    for (const [id, row] of runtime) runtime.set(id, { state: "expired", lastSuccess: row.lastSuccess });
+    for (const [id, row] of runtime)
+      runtime.set(id, { state: "expired", lastSuccess: row.lastSuccess });
     $("stamp").textContent = "探测已过期，请刷新。";
     paintStatus();
   }

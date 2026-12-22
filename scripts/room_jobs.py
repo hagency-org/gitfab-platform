@@ -16,16 +16,39 @@ sys.path.insert(0, str(REPO / "adapters"))
 import model  # Shared result validators only.
 
 
+def review_report(report):
+    """Carry condition results and bindings without a second copy of long prose or a build log."""
+
+    def summary(group):
+        return {
+            key: group[key]
+            for key in ("id", "passed", "state", "reviewed")
+            if key in group
+        } | {
+            "items": [
+                {k: item[k] for k in ("key", "test", "verdict", "source") if k in item}
+                for item in group["items"]
+            ]
+        }
+
+    data = {k: v for k, v in report.items() if k not in {"cargo", "diagnostics"}}
+    if "project_ci" in data:
+        ci = dict(data["project_ci"])
+        ci["reports"] = {key: summary(group) for key, group in ci["reports"].items()}
+        data["project_ci"] = ci
+        if "agent_spec" in data:
+            gate = dict(data["agent_spec"])
+            gate["report"] = summary(gate["report"])
+            data["agent_spec"] = gate
+    return data
+
+
 def compact(context):
     """Omit dependency inventories, not the evidence the reviewer needs to bind the result."""
     payload = dict(context)
     for name in ("tests", "previous_tests"):
         if payload.get(name):
-            payload[name] = {
-                key: value
-                for key, value in payload[name].items()
-                if key not in {"cargo", "diagnostics"}
-            }
+            payload[name] = review_report(payload[name])
     return payload
 
 
@@ -41,6 +64,7 @@ def rpc(home, binary, run, cfg, instructions, context):
     model.plain(payload, 46_000)
     if run["project"].get("production") and os.environ.get("GITFAB_OFFICE_TRANSPORT"):
         import courier
+
         answer = courier.room_agent(json.loads(payload))
         return answer["result"], answer["agent"]
     # The Rust bridge holds the same application lock on OAuth rotation as the listener.
@@ -51,7 +75,14 @@ def rpc(home, binary, run, cfg, instructions, context):
         if k in {"PATH", "HOME", "LANG", "TMPDIR", "GITFAB_LIVE_WRITE", "SSL_CERT_FILE"}
     }
     proc = subprocess.run(
-        [binary / "gitfab-platform", "--home", home, "room-agent", run["id"], str(run["version"])],
+        [
+            binary / "gitfab-platform",
+            "--home",
+            home,
+            "room-agent",
+            run["id"],
+            str(run["version"]),
+        ],
         input=payload.encode(),
         check=False,
         capture_output=True,
@@ -99,7 +130,10 @@ def responder(home, binary, run, cfg):
                 instruction += "\n" + model.MARKDOWN_TESTS
         try:
             result, agent = rpc(home, binary, run, cfg, instruction, data)
-            if agent["role"] != role or agent["room"]["mxid"] != run["order"]["agents"][role]:
+            if (
+                agent["role"] != role
+                or agent["room"]["mxid"] != run["order"]["agents"][role]
+            ):
                 raise OrderError("room_reply")
             return result, agent
         except OrderError:
@@ -128,7 +162,12 @@ def service_adapter(home, binary, run, cfg, role, context):
 
 def ui_paths(project):
     slug = project.lower().replace("-", "_")
-    return (f"ui/apps/{slug}.js", f"tests/{slug}.cjs", f"src/apps/{slug}.rs", f"docs/{slug}.md")
+    return (
+        f"ui/apps/{slug}.js",
+        f"tests/{slug}.cjs",
+        f"src/apps/{slug}.rs",
+        f"docs/{slug}.md",
+    )
 
 
 def ui_instructions(project):
@@ -248,7 +287,14 @@ def patch(files, run):
             f"UI proposal {run['id']} {run['spec']['digest']} round {run['round']}",
         )
         commit = git("rev-parse", "HEAD").decode().strip()
-        diff = git("show", "--format=", "--no-ext-diff", "--no-renames", "--no-textconv", "HEAD")
+        diff = git(
+            "show",
+            "--format=",
+            "--no-ext-diff",
+            "--no-renames",
+            "--no-textconv",
+            "HEAD",
+        )
         return commit, diff, inspected
 
 
@@ -341,6 +387,8 @@ def ui_job(home, binary, run, cfg, out, write, link):
             {"spec": spec, "diff": diff.decode(), "tests": report, "binding": binding},
         )
     else:
-        verdict = dict(binding, verdict="reject", reason="文件或语法检查未通过，请按报告修复。")
+        verdict = dict(
+            binding, verdict="reject", reason="文件或语法检查未通过，请按报告修复。"
+        )
     write(out / f"review-{index}.json", verdict)
     return verdict

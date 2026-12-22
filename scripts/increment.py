@@ -83,7 +83,7 @@ def context(root, data, sources):
             workspace[name] = (root / name).read_text()
     return {
         "spec": data["spec"],
-        "project": project["id"],
+        "project": project,
         "round": data["round"],
         "prd": prd.decode(),
         "current": sources,

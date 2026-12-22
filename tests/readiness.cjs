@@ -78,7 +78,30 @@ async function main() {
       await use(p, id);
       await click(p, "核验证据");
       assert.ok((await p.locator("#detail").textContent()).includes("已验签"));
+      if (process.argv.includes("--prepared")) {
+        assert.ok((await p.locator("#detail").textContent()).includes("拒绝无改动提交"));
+      }
       await click(p, "查看需求");
+      if (process.argv.includes("--prepared")) {
+        const wait = p.waitForEvent("download");
+        await click(p, "下载 Spec 草稿");
+        const file = await wait;
+        const contents = fs.readFileSync(await file.path(), "utf8");
+        await file.delete();
+        assert.ok(file.suggestedFilename().startsWith(id + "-"));
+        assert.ok(
+          contents.startsWith("> 离线预览") &&
+            contents.includes("待授权") &&
+            contents.includes("## 验收"),
+        );
+        await p.getByText("展开完整 Spec 预览", { exact: true }).click();
+        const body = await p.locator("details[open] pre").textContent();
+        const hash = "sha256:" + createHash("sha256").update(body).digest("hex");
+        assert.ok(contents.endsWith(body) && (await p.locator("#detail").textContent()).includes(hash));
+        assert.ok(body.includes("# " + id + " · ") && body.includes("对照测试摘要"));
+        (rows.previews ||= {})[id] = hash;
+        if (id === "DEMO-01") await save(p, "draft");
+      }
       const draft = await p.locator("#detail pre").last().textContent();
       assert.ok(draft.startsWith("@") && draft.includes(" " + id + " ") && !draft.includes(" UI "));
       await click(p, "操作应用");

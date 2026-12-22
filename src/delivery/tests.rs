@@ -254,3 +254,40 @@ fn baseline_success_cannot_become_a_new_delivery() {
     assert_eq!(row["candidate"]["native"], "unbound");
     assert!(row["newTask"].is_null());
 }
+
+// @spec: dispatch/show
+#[test]
+fn the_board_does_not_upgrade_preview_or_control_to_approval() {
+    let b = Bundle::make();
+    let index: Value =
+        serde_json::from_slice(&fs::read(b.folder().join("index.json")).unwrap()).unwrap();
+    for (i, r) in index["projects"].as_array().unwrap().iter().enumerate() {
+        let dir = b.folder().join(format!("DEMO-0{}", i + 1));
+        let draft=crate::production::preview(&serde_json::to_vec(&json!({
+            "project":r["project"],"request":"核对版本与回退路径","prd":"prd","instructions":"review",
+            "current":{"src/main.rs":"fn main(){}"},"scaffold":{"Cargo.toml":"[package]"}
+        })).unwrap()).unwrap();
+        write(&dir, "preview.json", &draft);
+    }
+    b.update("index.json", |v| v["drafts"] = json!(true));
+    let board = b.load().unwrap().view;
+    for r in board["projects"].as_array().unwrap() {
+        let d = &r["candidate"]["draft"];
+        assert_eq!(d["project"], r["id"]);
+        assert!(r["newTask"].is_null());
+        assert_eq!(d["mode"], "preview");
+    }
+    b.update("DEMO-01/preview.json", |v| {
+        v["body"] = json!("pretend approval");
+        v["draft_digest"] = json!(sha256(b"pretend approval"));
+    });
+    assert!(b.load().is_err());
+    let b = Bundle::make();
+    write(
+        &b.folder(),
+        "DEMO-01/negative.json",
+        &json!({"passed":true}),
+    );
+    b.update("index.json", |v| v["negative"] = json!(true));
+    assert!(b.load().is_err());
+}

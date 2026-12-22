@@ -14,6 +14,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Render a non-authorizing production Spec from JSON on stdin. Never opens the workshop.
+    Preview,
     /// Check identity and live board permission; never publishes anything.
     Preflight,
     /// List visible room agents, or verify the two assigned roles in a bound profile.
@@ -95,6 +97,16 @@ enum Cmd {
 }
 fn main() -> Result<()> {
     let args = Args::parse();
+    if matches!(args.command, Cmd::Preview) {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .lock()
+            .take(128_001)
+            .read_to_end(&mut bytes)?;
+        println!("{}", gitfab_platform::production::preview(&bytes)?);
+        return Ok(());
+    }
     if let Cmd::Showcase { port, token_file } = &args.command {
         return gitfab_platform::web::showcase(&args.home, *port, token_file);
     }
@@ -163,7 +175,9 @@ fn workshop(args: Args) -> Result<()> {
         }
         Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
         Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
-        Cmd::Check { .. } | Cmd::Reports { .. } | Cmd::Showcase { .. } => unreachable!(),
+        Cmd::Preview | Cmd::Check { .. } | Cmd::Reports { .. } | Cmd::Showcase { .. } => {
+            unreachable!()
+        }
         Cmd::Preflight => {
             let board = if store.config.hagency.is_some() {
                 let mut bridge = Bridge::new(store.clone())?;

@@ -1,6 +1,6 @@
 //! Accept authenticated Matrix events in one approved Space or a legacy room.
 //! Outbound writes use stable transaction keys and another Space member verifies each comment.
-mod agents;
+pub(crate) mod agents;
 mod anchors;
 pub(crate) mod recovery;
 mod space;

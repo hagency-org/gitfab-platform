@@ -109,6 +109,72 @@ impl Gate {
         Ok(())
     }
 
+    /// A diagnostic run can establish rejection, never delivery. An empty commit has a new
+    /// commit SHA but exactly the same tree and original frozen behavior.
+    pub(crate) fn unchanged(&self, original: &Value, report: &Value) -> Result<Value> {
+        let ci = &report["project_ci"];
+        let pair = &ci["increment"];
+        let sha = ci["sha"].as_str().context("missing diagnostic sha")?;
+        ensure!(
+            report["sha"] == sha
+                && ci["baseline"] != sha
+                && is_sha(sha)
+                && report["exit_code"] == 0
+                && report["blackbox"]["ok"] == true
+                && report["passed"] == false
+                && ci["reports"] == original["reports"]
+                && ci["reports"].is_object()
+                && report["blackbox"]["sections"]
+                    .as_object()
+                    .is_some_and(|groups| !groups.is_empty()
+                        && groups
+                            .values()
+                            .all(|g| g["failed"] == json!([]) && g["passed"].as_u64().is_some()))
+                && ci["verified"] == false
+                && ci["exit_code"] == 1
+                && report["platform"] == "linux/amd64"
+                && report["image_platform"] == "linux/amd64"
+                && report["machine"] == "x86_64"
+                && report["tested_image"].as_str().is_some_and(is_digest)
+                && pair["schema"] == VERSION
+                && pair["spec"] == ci["spec_digest"]
+                && pair["spec"] == report["spec_digest"]
+                && pair["spec"].as_str().is_some_and(is_digest)
+                && [
+                    "baseline",
+                    "source_digest",
+                    "tree",
+                    "image",
+                    "repo",
+                    "project",
+                    "protected_digest",
+                    "proposal_digest",
+                    "agent_spec",
+                    "platform",
+                    "schema"
+                ]
+                .into_iter()
+                .all(|key| ci[key] == original[key]),
+            "not an unchanged-source control"
+        );
+        self.control(&pair["before"], ci)?;
+        self.validate(
+            &pair["after"],
+            ci["project"].as_str().context("unknown project")?,
+            sha,
+            ci["image"].as_str().context("unknown image")?,
+            false,
+        )?;
+        ensure!(
+            pair["after"]["source"] == ci["source_digest"],
+            "candidate source changed"
+        );
+        Ok(
+            json!({"commit":sha,"tree":ci["tree"],"image":report["tested_image"],
+            "before":pair["before"]["log_digest"],"after":pair["after"]["log_digest"]}),
+        )
+    }
+
     pub(crate) fn check_pair(&self, ci: &Value) -> Result<()> {
         let pair = &ci["increment"];
         let id = ci["project"].as_str().context("missing project")?;

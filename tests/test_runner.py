@@ -22,6 +22,7 @@ import increment
 import increment_gate
 import job
 import linux_worker
+import room_jobs
 import runner_link as link
 from order_checks import OrderError
 from setup import fixture_digest, sha
@@ -35,10 +36,20 @@ class Worker(Checkout):
     def setUp(self):
         super().setUp()
         self.project.update(
-            tests_digest=fixture_digest(ROOT / "acceptance/fixtures/DEMO-01"), port=19101
+            tests_digest=fixture_digest(ROOT / "acceptance/fixtures/DEMO-01"),
+            port=19101,
         )
-        self.request = {"id": ID, "project": self.project, "round": 0, "spec": {"digest": SPEC}}
-        self.config = {"projects": [self.project], "image": IMAGE, "platform": "linux/amd64"}
+        self.request = {
+            "id": ID,
+            "project": self.project,
+            "round": 0,
+            "spec": {"digest": SPEC},
+        }
+        self.config = {
+            "projects": [self.project],
+            "image": IMAGE,
+            "platform": "linux/amd64",
+        }
         self.message = link.binding(self.request, "test", self.sha, IMAGE)
         self.message["candidate"] = link.candidate(self.root, self.sha, self.request)
         self.message["control"] = link.baseline_objects(self.root, self.project)
@@ -51,7 +62,8 @@ class Worker(Checkout):
 class Source(Worker):
     def test_git_source_round_trip_in_disposable_database(self):
         self.assertEqual(
-            self.reconstruct(self.message["candidate"]), production.snapshot(self.root, self.sha)
+            self.reconstruct(self.message["candidate"]),
+            production.snapshot(self.root, self.sha),
         )
         for name, body in (
             ("src/main.rs", b"changed"),
@@ -125,7 +137,11 @@ class Execution(Worker):
 
         with patch.object(link, "exchange", return_value=ok):
             self.assertEqual(read(), ok)
-            for k, v in (("exit_code", 1), ("spec_digest", sha(b"stale")), ("blackbox", {"ok": False})):
+            for k, v in (
+                ("exit_code", 1),
+                ("spec_digest", sha(b"stale")),
+                ("blackbox", {"ok": False}),
+            ):
                 with (
                     patch.object(link, "exchange", return_value={**ok, k: v}),
                     self.assertRaises(ValueError),
@@ -140,7 +156,12 @@ class Execution(Worker):
         log = b"ok"
         ci = self.receipt()
         stage, _ = linux_worker.load_state(self.root, self.message, self.project)
-        for suite, black in ((True, False), (False, True), (False, False), (True, True)):
+        for suite, black in (
+            (True, False),
+            (False, True),
+            (False, False),
+            (True, True),
+        ):
             report = {
                 "machine": "x86_64",
                 "image_platform": "linux/amd64",
@@ -156,13 +177,19 @@ class Execution(Worker):
             with (
                 patch.object(job, "docker_test", return_value=report),
                 patch.object(job, "LOG", self.root / "run.log", create=True),
-                patch.object(linux_worker.project_ci, "execute", return_value=(project_ci, log)),
+                patch.object(
+                    linux_worker.project_ci, "execute", return_value=(project_ci, log)
+                ),
             ):
-                tests = linux_worker.run_test(self.root, self.message, self.project, self.config, stage)
+                tests = linux_worker.run_test(
+                    self.root, self.message, self.project, self.config, stage
+                )
             self.assertIs(tests["passed"], suite and black)
             state = json.loads((stage / "state.json").read_bytes())
             self.assertIs(state["passed"], suite and black)
-            self.assertEqual(state["source"], production.fingerprint(files, protected_only=False))
+            self.assertEqual(
+                state["source"], production.fingerprint(files, protected_only=False)
+            )
 
     def test_timeout_or_wrong_packet_does_not_succeed(self):
         env = {"GITFAB_RUNNER_TRANSPORT": "/path/to/transport"}
@@ -174,7 +201,9 @@ class Execution(Worker):
             link.exchange(self.message)
         with (
             patch.dict(os.environ, env),
-            patch.object(link, "transport", side_effect=subprocess.TimeoutExpired("ssh", 5)),
+            patch.object(
+                link, "transport", side_effect=subprocess.TimeoutExpired("ssh", 5)
+            ),
             self.assertRaises(subprocess.TimeoutExpired),
         ):
             link.exchange(self.message)
@@ -189,7 +218,9 @@ class Deploy(Worker):
         state = {k: v for k, v in self.message.items() if k not in ("op", "candidate")}
         state.update(parent=self.baseline, passed=True)
         job.write(folder / "state.json", state)
-        self.assertEqual(linux_worker.load_state(self.root, deploy, self.project)[1], state)
+        self.assertEqual(
+            linux_worker.load_state(self.root, deploy, self.project)[1], state
+        )
         for key, val in (
             ("sha", "f" * 40),
             ("round", 1),
@@ -200,7 +231,9 @@ class Deploy(Worker):
                 linux_worker.load_state(self.root, {**deploy, key: val}, self.project)
         for num in (1, 2):
             with self.assertRaises(ValueError):
-                linux_worker.load_state(self.root, {**self.message, "round": num}, self.project)
+                linux_worker.load_state(
+                    self.root, {**self.message, "round": num}, self.project
+                )
         job.write(folder / "state.json", {**state, "passed": False})
         with self.assertRaises(ValueError):
             linux_worker.load_state(self.root, deploy, self.project)
@@ -249,7 +282,9 @@ class Deploy(Worker):
                 prefix + doc + ".sig": link.b64(b"test bytes"),
                 prefix + doc + ".sha256": link.b64(b"checksum"),
             }
-            return link.restore_evidence(self.root, req, {"deployment": deployment, "artifacts": files})
+            return link.restore_evidence(
+                self.root, req, {"deployment": deployment, "artifacts": files}
+            )
 
         self.assertEqual(receive(request, receipt), deployment)
         for k, v in (
@@ -261,7 +296,12 @@ class Deploy(Worker):
         ):
             with self.assertRaises(ValueError):
                 receive(request, {**receipt, k: v})
-        rollback = {**request, "op": "rollback", "receipt_id": "latest", "previous": "v1.2.3"}
+        rollback = {
+            **request,
+            "op": "rollback",
+            "receipt_id": "latest",
+            "previous": "v1.2.3",
+        }
         receipt["rollback"] = {"result": "passed", "from_release_id": "latest"}
         self.assertEqual(receive(rollback, receipt, "rollback-"), deployment)
         with self.assertRaises(ValueError):
@@ -310,17 +350,34 @@ class Queue(Worker):
             + " "
             + increment_gate.digest("DEMO-01"),
         )
+        self.request["id"] = "gf-" + sha(link.encode([True, "!room:t", "$start"]))[7:27]
+        self.request["spec"]["digest"] = sha(
+            link.encode(
+                [self.request["id"], self.project, 1, self.request["spec"]["body"]]
+            )
+        )
+        ci = patch.dict(os.environ, GITFAB_PROJECT_CI_IMAGE=IMAGE)
+        ci.start()
+        self.addCleanup(ci.stop)
+        (self.root / "keys").mkdir()
+        for name in ("runner", "workshop"):
+            (self.root / "keys" / (name + ".pub")).write_text(
+                link.b64(name[0].encode() * 32)
+            )
         self.offer = {
             "schema": courier.VERSION,
             "run": self.request,
-            "config": sha(link.encode(courier.public_config(self.config))),
+            "config": sha(link.encode(courier.node_scope(self.root, self.config))),
             "expires": int(time.time()) + 120,
             "nonce": "1" * 40,
         }
         conn = sqlite3.connect(self.root / "workshop.sqlite")
         self.addCleanup(conn.close)
         conn.execute("create table runs(id text,snapshot text)")
-        conn.execute("insert into runs values (?,?)", (ID, json.dumps(self.request)))
+        conn.execute(
+            "insert into runs values (?,?)",
+            (self.request["id"], json.dumps(self.request)),
+        )
         conn.commit()
         (self.root / "dispatch").mkdir()
         courier.atomic(self.root / "dispatch/current.json", link.encode(self.offer))
@@ -328,11 +385,17 @@ class Queue(Worker):
         self.ref = courier.ticket(self.offer)
 
     def endpoint(self, op, **data):
-        return courier.coordinator(self.root, self.root, dict(schema=courier.VERSION, op=op, **data))
+        return courier.coordinator(
+            self.root, self.root, dict(schema=courier.VERSION, op=op, **data)
+        )
 
     def test_authorized_stage_and_expiry(self):
         courier.validate(self.config, self.request)
-        for k, v in (("approved_by", "@bot:t"), ("approval_event", "$start"), ("body", "old")):
+        for k, v in (
+            ("approved_by", "@bot:t"),
+            ("approval_event", "$start"),
+            ("body", "old"),
+        ):
             bad = copy.deepcopy(self.request)
             bad["spec"][k] = v
             with self.assertRaises(ValueError):
@@ -362,12 +425,148 @@ class Queue(Worker):
             courier.accept(self.root, self.offer, result)
         self.request["version"] += 1
         with self.assertRaises(ValueError):
-            courier.accept(self.root, self.offer, {**result, "ticket": courier.ticket(self.offer)})
+            courier.accept(
+                self.root, self.offer, {**result, "ticket": courier.ticket(self.offer)}
+            )
 
     def test_no_unlisted_files_imported(self):
         with self.assertRaises(ValueError):
             courier.accept(
-                self.root, self.offer, {"ticket": self.ref, "result": {}, "files": {"../file": "eA=="}}
+                self.root,
+                self.offer,
+                {"ticket": self.ref, "result": {}, "files": {"../file": "eA=="}},
+            )
+
+
+class Transfer(Queue):
+    def test_profile_exchange_has_no_grant_or_handshake_side_effect(self):
+        self.config["hagency"].update(
+            token_file="/secret/grant", reader_token_file="/reader"
+        )
+        profile = courier.node_scope(self.root, self.config)
+        self.assertNotIn(b"/secret", link.encode(profile))
+        self.assertNotIn(b"/reader", link.encode(profile))
+        self.assertEqual(
+            self.endpoint("status"),
+            {
+                "schema": courier.VERSION,
+                "scope": courier.accepted_scope(self.root, profile),
+            },
+        )
+        self.assertIn("offer", self.endpoint("fetch"))
+        with patch.dict(os.environ, GITFAB_PROJECT_CI_IMAGE=sha(b"changed")):
+            with self.assertRaises(ValueError):
+                self.endpoint("fetch")
+            with self.assertRaises(ValueError):
+                courier.accepted_scope(self.root, profile)
+        # Public fingerprints are pinned independently of the identity of the SSH target.
+        (self.root / "keys/runner.pub").write_text(link.b64(b"z" * 32))
+        with self.assertRaises(ValueError):
+            self.endpoint("validate", ticket=self.ref)
+        with self.assertRaises(ValueError):
+            courier.accepted_scope(self.root, profile)
+
+    def test_unsent_and_changed_orders_are_rejected(self):
+        for change in ("room", "root", "body", "revision"):
+            altered = copy.deepcopy(self.request)
+            if change == "room":
+                altered["input"]["room"] = "!elsewhere:team"
+            elif change == "root":
+                altered["input"]["root"] = "$modified"
+            elif change == "body":
+                altered["spec"]["body"] += " new requirement"
+            else:
+                altered["spec"]["revision"] += 1
+            with self.assertRaises(ValueError):
+                courier.validate(self.config, altered)
+
+    def test_only_one_offered_version_can_cross_stdio(self):
+        import concurrent.futures
+
+        # Run the actual endpoint in another process. It must have no way to accept a Human decision.
+        def call(op, **args):
+            message = link.encode({"schema": courier.VERSION, "op": op, **args})
+            return subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    ROOT / "scripts/courier.py",
+                    "endpoint",
+                    "--home",
+                    self.root,
+                    "--bin-dir",
+                    self.root,
+                ],
+                input=message,
+                capture_output=True,
+                check=False,
+            )
+
+        self.assertEqual(link.strict(call("fetch").stdout)["offer"], self.offer)
+        self.assertNotEqual(call("approve", ticket=self.ref).returncode, 0)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(
+                pool.map(
+                    lambda _: call("finish", ticket=self.ref, failure="room_member"),
+                    range(2),
+                )
+            )
+        self.assertEqual(sum(r.returncode == 0 for r in results), 1)
+        self.assertTrue(link.strict(call("fetch").stdout)["idle"])
+        self.assertNotEqual(call("validate", ticket=self.ref).returncode, 0)
+
+
+class ReviewChannel(Worker):
+    def test_review_payload_preserves_all_decisions_and_provenance(self):
+        ci = self.receipt()
+        binding = {
+            "spec_digest": SPEC,
+            "sha": self.sha,
+            "report_digest": sha(b"report"),
+        }
+        original = {
+            "spec": {"digest": SPEC},
+            "binding": binding,
+            "diff": "original change",
+            "tests": {
+                "project_ci": ci,
+                "agent_spec": {"report": ci["reports"]["delivery"], "sha": self.sha},
+                "blackbox": {"ok": True},
+                "cargo": {"dependency": "do not expose"},
+                "diagnostics": "private log",
+            },
+        }
+        keep = copy.deepcopy(original)
+        compact = room_jobs.compact(original)
+        self.assertEqual(original, keep)
+        self.assertEqual(compact["binding"], binding)
+        self.assertEqual(compact["spec"], original["spec"])
+        self.assertEqual(compact["diff"], original["diff"])
+        self.assertNotIn("private log", json.dumps(compact))
+        self.assertNotIn("do not expose", json.dumps(compact))
+        tests = compact["tests"]
+        self.assertEqual(tests["project_ci"]["increment"], ci["increment"])
+        self.assertEqual(
+            tests["project_ci"]["reports"]["delivery"]["items"][0]["verdict"], "pass"
+        )
+        self.assertEqual(tests["agent_spec"]["report"]["items"][0]["key"], "one")
+        self.assertEqual(tests["project_ci"]["tree"], ci["tree"])
+        self.assertEqual(tests["blackbox"], original["tests"]["blackbox"])
+        for field in binding:
+
+            def reply(role, ctx, field=field):
+                self.assertEqual(role, "reviewer")
+                return {
+                    "binding": {**ctx["binding"], field: "other"},
+                    "verdict": "approve",
+                    "reason": "looks good",
+                }, {}
+
+            with self.assertRaises(ValueError):
+                room_jobs.model.review(original, responder=reply)
+        with self.assertRaises(OrderError):
+            room_jobs.rpc(
+                None, None, self.request, {}, "instruction", {"diff": "改" * 16_000}
             )
 
 
@@ -375,7 +574,11 @@ class Roles(unittest.TestCase):
     def setUp(self):
         self.source = {"src/main.rs": "fn main() {}\n"}
         self.edits = [
-            {"path": "src/main.rs", "before": "fn main()", "after": "mod increment;\nfn main()"},
+            {
+                "path": "src/main.rs",
+                "before": "fn main()",
+                "after": "mod increment;\nfn main()",
+            },
             {
                 "path": "src/increment.rs",
                 "before": "",
@@ -395,7 +598,13 @@ class Roles(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 increment.apply_edits(
-                    self.source, {"edits": [*self.edits, {"path": path, "before": "", "after": "x"}]}
+                    self.source,
+                    {
+                        "edits": [
+                            *self.edits,
+                            {"path": path, "before": "", "after": "x"},
+                        ]
+                    },
                 )
         for body in (
             "unsafe {}",
@@ -411,7 +620,12 @@ class Roles(unittest.TestCase):
         with self.assertRaises(ValueError):
             increment.apply_edits(
                 self.source,
-                {"edits": [*self.edits, {"path": "src/main.rs", "before": "absent", "after": "x"}]},
+                {
+                    "edits": [
+                        *self.edits,
+                        {"path": "src/main.rs", "before": "absent", "after": "x"},
+                    ]
+                },
             )
         self.assertEqual(self.source["src/main.rs"], "fn main() {}\n")
 
@@ -436,11 +650,15 @@ class Roles(unittest.TestCase):
                     "approval_event": "$decision",
                 },
             }
-            increment.implement(args, lambda role, data: ({"edits": self.edits}, {}), root)
+            increment.implement(
+                args, lambda role, data: ({"edits": self.edits}, {}), root
+            )
             self.assertTrue((root / "src/main.rs").read_text().endswith(tail))
             args["spec"]["approved_by"] = None
             with self.assertRaises(ValueError):
-                increment.implement(args, lambda *_: self.fail("sent without approval"), root)
+                increment.implement(
+                    args, lambda *_: self.fail("sent without approval"), root
+                )
 
 
 class Secrets(Worker):
@@ -452,7 +670,11 @@ class Secrets(Worker):
         stub.chmod(0o700)
         with patch.dict(
             os.environ,
-            {"HOME_SECRET": "x", "GITFAB_GITHUB_TOKEN_FILE": "y", "GITFAB_GITCODE_TOKEN_FILE": "z"},
+            {
+                "HOME_SECRET": "x",
+                "GITFAB_GITHUB_TOKEN_FILE": "y",
+                "GITFAB_GITCODE_TOKEN_FILE": "z",
+            },
         ):
             self.assertEqual(link.transport(stub, {"test": "ok"}), {"test": "ok"})
         stub.chmod(0o755)
@@ -467,9 +689,17 @@ class Secrets(Worker):
         self.request["spec"].update(
             body="private scope", approved_by="@human:e", approval_event="$approve"
         )
-        self.request.update(input={"private": "owner credential"}, oauth={"refresh_token": "sensitive"})
+        self.request.update(
+            input={"private": "owner credential"}, oauth={"refresh_token": "sensitive"}
+        )
         data = link.encode(link.binding(self.request, "test", self.sha, IMAGE))
-        for value in (b"sensitive", b"@human:e", b"credential", b"private scope", b"$approve"):
+        for value in (
+            b"sensitive",
+            b"@human:e",
+            b"credential",
+            b"private scope",
+            b"$approve",
+        ):
             self.assertNotIn(value, data)
 
 

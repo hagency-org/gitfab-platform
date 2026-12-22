@@ -125,6 +125,10 @@ fn single_line(text: &str) -> String {
 
 impl Order {
     pub(crate) fn draft(&self, project: &Project, input: &Intake, goal: &str) -> Result<String> {
+        self.render(project, &input.root, goal)
+    }
+
+    pub(crate) fn render(&self, project: &Project, source: &str, goal: &str) -> Result<String> {
         validate_text(goal, 3000)?;
         let goal = if let Some(contract) = &project.production {
             contract.describe(&project.id, goal)?
@@ -165,7 +169,7 @@ impl Order {
         };
         Ok(format!(
             "# {id} · {title}\n\n## 目标\n{purpose}\n\n## 验收\n- `binding` 实现、测试和审查使用 Human 确认的同一版需求与任务，核对执行身份和待审提交。\n{requirements}\n\n## 相关文档\n- 需求来源 {}\n- 实现 {}\n- 审查 {}\n- 服务基线 {} {} {}\n- 冻结 PRD {}\n- 冻结用例 {}\n",
-            input.root,
+            source,
             self.agents.implementer,
             self.agents.reviewer,
             project.repo,

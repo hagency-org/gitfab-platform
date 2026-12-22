@@ -64,3 +64,15 @@ fn restored_only_after_verified_rollback() {
         "{details}"
     );
 }
+
+// @spec: dispatch/transport
+#[test]
+fn reject_stale_or_duplicated_private_dispatches() {
+    suite("Transfer");
+}
+
+// @spec: dispatch/review
+#[test]
+fn review_has_bound_test_results_and_rejects_other_changes() {
+    suite("ReviewChannel");
+}

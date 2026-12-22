@@ -1,5 +1,6 @@
 //! Extra invariants for projects delivered from an existing, approved application tree.
 pub(crate) mod increments;
+pub(crate) mod preview;
 use crate::{
     Config, Mode, digest,
     domain::{Build, Review, Run, validate_text},
@@ -7,6 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use gitfab_events::canonical::sha256;
+pub use preview::preview;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,7 +62,13 @@ impl Contract {
         Ok(format!(
             "{}\n\n项目提案（specs/next.md）\n{}\n\n提案摘要 {}\n受保护的源码与检查摘要 {}\n\n本次新增行为与自动验收\n{}\n对照测试摘要 {}\n\n在 Linux 隔离环境复验业务基线和本次改动。旧版必须能运行并缺少新增行为，新版必须通过原有和新增检查。合入目标分支并核对源码树后方可发布。",
             fold(goal),
-            fold(&self.proposal),
+            self.proposal
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| format!("> {}", fold(line.trim_start_matches('#'))))
+                .collect::<Vec<_>>()
+                .join("\n"),
             self.proposal_digest,
             self.protected_digest,
             gate.criteria()?,

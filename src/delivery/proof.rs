@@ -339,6 +339,24 @@ pub(super) fn load(dir: &Path, keys: &Path) -> Result<Board> {
             candidate["before"] = before;
             candidate["criteria"] = json!(gate.criteria()?);
         }
+        if input["drafts"] == true {
+            let draft = snapshot.json(&format!("{id}/preview.json"))?;
+            crate::production::preview::check(&p, &draft)?;
+            candidate["draft"] = draft;
+        }
+        if input["negative"] == true {
+            let name = format!("{id}/negative.json");
+            let raw = snapshot.bytes(&name)?;
+            let report: Value = serde_json::from_slice(&raw)?;
+            ensure!(
+                report["cases_digest"] == p.tests_digest,
+                "different test inputs"
+            );
+            let gate = crate::production::increments::definition(id)?;
+            let mut stat = gate.unchanged(&ci, &report)?;
+            stat["digest"] = json!(sha256(&raw));
+            candidate["negative"] = stat;
+        }
         targets.insert(
             id.clone(),
             Target {

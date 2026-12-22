@@ -679,3 +679,140 @@ fn production_switch_is_a_direct_reply_to_current_delivery() {
     ));
     assert!(intent(&card, &run, ROOM, &reply).is_none());
 }
+
+fn in_progress() -> Run {
+    let mut r = request();
+    r.advance(&decision(&r), OWNER, "$approved", 110).unwrap();
+    r.advance(&Action::Start(Job::Execute), "supervisor", "job-1", 120)
+        .unwrap();
+    r
+}
+
+fn python_packet(r: &Run) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["-B","-c",r#"
+import json,sys,tempfile
+from pathlib import Path
+sys.path.insert(0,"scripts")
+import increment,room_jobs
+import courier
+from unittest.mock import patch
+run=json.load(sys.stdin)
+with tempfile.TemporaryDirectory() as name:
+    root=Path(name)
+    (root/'PRD.md').write_bytes(b'prd')
+    context=increment.context(root,run,{'src/main.rs':'fn main() { println!("中文"); }'})
+    with patch.dict('os.environ',GITFAB_OFFICE_TRANSPORT='/never-execute'),patch.object(courier,'room_agent') as send:
+        send.return_value={"agent":{},"result":{}}
+        room_jobs.rpc(None,None,run,{},increment.IMPLEMENT,context)
+        print(json.dumps(send.call_args.args[0]))
+"#]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(r).unwrap())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+// @spec: dispatch/context
+#[test]
+fn python_implementation_packet_matches_the_real_matrix_contract() {
+    use crate::bridge::agents::prompt;
+    let r = in_progress();
+    let input = python_packet(&r);
+    let text = input["instructions"].as_str().unwrap();
+    let data = &input["context"];
+    let event = prompt(&r, text, data).unwrap();
+    assert_eq!(
+        event["io.gitfab.assignment.v1"]["spec_digest"],
+        r.spec.digest
+    );
+    assert_eq!(
+        event["m.mentions"]["user_ids"],
+        json!([r.order.as_ref().unwrap().agents.implementer])
+    );
+    for (key, bad) in [
+        ("project", json!(r.project.id)),
+        ("round", json!(1)),
+        ("spec", json!({"digest":r.spec.digest})),
+    ] {
+        let mut changed = data.clone();
+        changed[key] = bad;
+        assert!(prompt(&r, text, &changed).is_err());
+    }
+    let mut changed = data.clone();
+    changed["project"]["baseline"] = json!("2".repeat(40));
+    assert!(prompt(&r, text, &changed).is_err());
+    let mut bad = r.clone();
+    bad.spec.approved_by = Some(BOT.to_owned());
+    assert!(prompt(&bad, text, data).is_err());
+    assert!(prompt(&request(), text, data).is_err());
+}
+
+// @spec: dispatch/preview
+#[test]
+fn preview_cannot_create_approval_or_change_the_project() {
+    let p = request().project;
+    let mut args = json!({"project":p,"request":"核对版本","instructions":"implement",
+        "current":{"src/main.rs":"fn main() {}"},"scaffold":{"Cargo.toml":"[package]"},"prd":"prd"});
+    let draft = |v: &Value| preview(&serde_json::to_vec(v).unwrap());
+    let response = draft(&args).unwrap();
+    assert_eq!(response["mode"], "preview");
+    assert_eq!(response["baseline"], p.baseline);
+    let body = response["body"].as_str().unwrap();
+    assert!(body.contains(&increments::definition(&p.id).unwrap().digest));
+    assert!(body.contains(&p.production.as_ref().unwrap().protected_digest));
+    assert!(body.contains("待授权") && body.contains("待接收"));
+    assert!(!body.contains(OWNER));
+    for key in [
+        "id",
+        "approval_event",
+        "approved_by",
+        "spec",
+        "ticket",
+        "digest",
+        "current",
+        "prd",
+        "request_event",
+    ] {
+        assert!(response.get(key).is_none());
+    }
+    for (key, value) in [
+        ("prd", "other"),
+        ("request", "UI 其他"),
+        ("approval_event", "$fake"),
+    ] {
+        let mut bad = args.clone();
+        bad[key] = json!(value);
+        assert!(draft(&bad).is_err());
+    }
+    args["project"]["production"]["proposal"] = json!("different");
+    assert!(draft(&args).is_err());
+}
+
+// @spec: dispatch/capacity
+#[test]
+fn validate_request_and_wire_size_after_utf8_and_json_escaping() {
+    use crate::bridge::agents::prompt;
+    let r = in_progress();
+    let mut d = json!({"project":r.project,"round":0,"spec":r.spec,"current":"正常"});
+    assert!(prompt(&r, "核对", &d).is_ok());
+    d["current"] = json!("字".repeat(16_000));
+    assert!(prompt(&r, "核对", &d).is_err());
+    d["current"] = json!("\\".repeat(15_000));
+    assert!(
+        prompt(&r, "核对", &d)
+            .unwrap_err()
+            .to_string()
+            .contains("上限")
+    );
+    d["current"] = json!("ghp_forbidden");
+    assert!(prompt(&r, "核对", &d).is_err());
+}
