@@ -4,6 +4,7 @@ pub mod bundle;
 pub mod checklist;
 pub mod domain;
 pub mod handoff;
+pub mod orders;
 pub mod reports;
 mod runtime;
 pub mod store;
@@ -42,6 +43,11 @@ pub struct Hagency {
     pub coordinator: String,
     pub token_file: PathBuf,
     pub reader_token_file: PathBuf,
+    /// When present both roles run through Hagency. Local model adapters are forbidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<orders::Agents>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ui_only: bool,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +200,28 @@ impl Config {
                 h.reader_token_file != h.token_file,
                 "readback needs another member"
             );
+            if let Some(agents) = &h.agents {
+                ensure!(
+                    self.mode == Mode::Live,
+                    "room agents require a live profile"
+                );
+                ensure!(
+                    self.implementer.is_none() && self.reviewer.is_none(),
+                    "room agents cannot be combined with local adapters"
+                );
+                agents.validate(&self.owner, &h.coordinator)?;
+            }
+        }
+        self.validate_execution()
+    }
+
+    fn validate_execution(&self) -> Result<()> {
+        if self.ui_only() {
+            ensure!(
+                self.agents().is_some() && self.registry.is_none(),
+                "UI-only profiles require a room team and must not have a registry"
+            );
+            return Ok(());
         }
         if self.mode == Mode::Live {
             ensure!(self.hagency.is_some(), "live mode requires Hagency");
@@ -201,6 +229,9 @@ impl Config {
                 self.registry.as_ref().is_some_and(|r| !r.is_empty()),
                 "live mode requires a registry"
             );
+            if self.agents().is_some() {
+                return Ok(());
+            }
             let a = self
                 .implementer
                 .as_ref()
@@ -222,6 +253,15 @@ impl Config {
         }
         Ok(())
     }
+    #[must_use]
+    pub fn agents(&self) -> Option<&orders::Agents> {
+        self.hagency.as_ref()?.agents.as_ref()
+    }
+    #[must_use]
+    pub fn ui_only(&self) -> bool {
+        self.hagency.as_ref().is_some_and(|h| h.ui_only)
+    }
+
     /// Look up a configured demonstration by ID.
     ///
     /// # Errors

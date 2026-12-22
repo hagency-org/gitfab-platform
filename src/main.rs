@@ -16,6 +16,18 @@ struct Args {
 enum Cmd {
     /// Check identity and live board permission; never publishes anything.
     Preflight,
+    /// List visible room agents, or verify the two assigned roles in a bound profile.
+    Roster {
+        /// Show all visible candidates, without selecting or changing any role.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Internal worker RPC. Only usable for a currently authorized, active job.
+    #[command(hide = true)]
+    RoomAgent {
+        run: String,
+        version: u32,
+    },
     /// Check Matrix events, task comments and the signed index as an independent Space member.
     Anchors {
         run: String,
@@ -102,6 +114,10 @@ fn main() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    workshop(args)
+}
+
+fn workshop(args: Args) -> Result<()> {
     let store = Store::open(&args.home)?;
     let write = matches!(args.command, Cmd::Step | Cmd::Sync | Cmd::Serve);
     if write && store.config.mode == gitfab_platform::Mode::Live {
@@ -121,12 +137,30 @@ fn main() -> Result<()> {
             .context("another service is running in this directory")?;
     }
     let response = match args.command {
+        Cmd::Roster { all } => {
+            let mut bridge = Bridge::new(store.clone())?;
+            bridge.check()?;
+            bridge.members(all)?
+        }
+        Cmd::RoomAgent { run, version } => {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            std::io::stdin().lock().take(80_001).read_to_end(&mut buf)?;
+            anyhow::ensure!(buf.len() <= 80_000, "oversize worker input");
+            let data = serde_json::from_slice(&buf)?;
+            Bridge::new(store.clone())?.ask_room(&run, version, &data)?
+        }
         Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
         Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
         Cmd::Check { .. } | Cmd::Reports { .. } => unreachable!(),
         Cmd::Preflight => {
             let board = if store.config.hagency.is_some() {
-                Bridge::new(store.clone())?.check()?
+                let mut bridge = Bridge::new(store.clone())?;
+                let mut board = bridge.check()?;
+                if store.config.agents().is_some() {
+                    board["agents"] = bridge.roster()?;
+                }
+                board
             } else {
                 json!(null)
             };

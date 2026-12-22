@@ -18,6 +18,7 @@ pub enum Stage {
     Deploying,
     Reporting,
     Complete,
+    UiReviewed,
     Manual,
     Failed,
     RollbackReady,
@@ -29,7 +30,7 @@ impl Stage {
     pub fn board(self) -> &'static str {
         match self {
             Self::AwaitingSpec | Self::Queued => "todo",
-            Self::ReviewReady | Self::Reviewing => "in_review",
+            Self::ReviewReady | Self::Reviewing | Self::UiReviewed => "in_review",
             Self::Manual | Self::Failed | Self::NeedsRevision => "blocked",
             Self::Complete | Self::RolledBack => "done",
             _ => "in_progress",
@@ -50,6 +51,7 @@ impl Stage {
             Self::Deploying => "部署探活",
             Self::Reporting => "待回写",
             Self::Complete => "已交付",
+            Self::UiReviewed => "UI 提案已审查，待人工合入与验证",
             Self::Manual => "人工介入",
             Self::Failed => "已失败",
             Self::RollbackReady => "待回退",
@@ -141,6 +143,8 @@ pub struct Spec {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Build {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Box<ModelCall>>,
     pub sha: String,
     pub report_digest: String,
     pub tests_passed: bool,
@@ -158,9 +162,11 @@ pub enum Decision {
     Reject,
     Blocked,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ModelCall {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<Box<crate::orders::RoomReceipt>>,
     pub role: String,
     pub model: String,
     pub requested_model: String,
@@ -168,6 +174,20 @@ pub struct ModelCall {
     pub response_digest: String,
 }
 impl ModelCall {
+    pub(crate) fn check_actor(&self, run: &Run, role: &str) -> Result<()> {
+        self.validate(role)?;
+        if let Some(receipt) = &self.room {
+            ensure!(
+                self.model == "hagency/managed" && self.requested_model == self.model,
+                "room attribution cannot claim a model"
+            );
+            receipt.validate(run, role)?;
+        } else {
+            ensure!(run.order.is_none(), "a room agent receipt is required");
+        }
+        Ok(())
+    }
+
     /// Validate the role, model identifiers and request and reply digests.
     ///
     /// # Errors
@@ -225,6 +245,8 @@ pub struct Deployment {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<crate::orders::Order>,
     pub mode: Mode,
     pub input: Intake,
     pub project: Project,
@@ -392,9 +414,28 @@ impl Run {
         validate_text(&input.root, 255)?;
         let project = config.project(&input.project)?.clone();
         let id = Self::id_for(&input)?;
-        let spec = make_spec(&id, &project, 1, draft(&project, &input), now)?;
+        let ui = crate::orders::is_ui(&input.request);
+        ensure!(
+            !config.ui_only() || ui,
+            "UI-only profiles cannot start a service build"
+        );
+        let order = config
+            .agents()
+            .cloned()
+            .map(|agents| crate::orders::Order { agents, ui });
+        ensure!(
+            !ui || order.is_some(),
+            "UI work requires a bound Hagency team"
+        );
+        let body = if let Some(order) = &order {
+            order.draft(&project, &input, &input.request)?
+        } else {
+            draft(&project, &input)
+        };
+        let spec = make_spec(&id, &project, 1, body, now)?;
         Ok(Self {
             id,
+            order,
             mode: config.mode,
             input,
             project,
@@ -439,7 +480,7 @@ impl Run {
                 .agent
                 .as_ref()
                 .context("missing reviewer attribution")?
-                .validate("reviewer")?;
+                .check_actor(self, "reviewer")?;
         }
         ensure!(
             !matches!(build.checks.as_str(), "pending" | "failure")
@@ -448,6 +489,24 @@ impl Run {
         );
         Ok(())
     }
+    fn plan_modules(&self) -> Vec<String> {
+        if self.ui_order() {
+            vec![
+                "GitFab UI 提案".into(),
+                "范围与语法检查".into(),
+                "独立审查".into(),
+                "待人工验证".into(),
+            ]
+        } else {
+            vec![
+                format!("{} • 实现", self.project.title),
+                "冻结测试".into(),
+                "独立审查".into(),
+                "发布与部署".into(),
+            ]
+        }
+    }
+
     fn on_human(&mut self, command: &Human, actor: &str, source: &str, now: i64) -> Result<Change> {
         use Change as C;
         use Stage as S;
@@ -474,12 +533,7 @@ impl Run {
                 if *approve {
                     self.spec.approved_by = Some(actor.into());
                     self.spec.approval_event = Some(source.to_owned());
-                    self.modules = vec![
-                        format!("{} • 实现", self.project.title),
-                        "冻结测试".into(),
-                        "独立审查".into(),
-                        "发布与部署".into(),
-                    ];
+                    self.modules = self.plan_modules();
                     self.stage = S::Queued;
                     C::new("plan", "succeeded", "spec_approved", 1)
                 } else {
@@ -492,11 +546,16 @@ impl Run {
                     matches!(self.stage, S::AwaitingSpec | S::NeedsRevision),
                     "execution already authorized"
                 );
+                let revised = if let Some(order) = &self.order {
+                    order.draft(&self.project, &self.input, body)?
+                } else {
+                    body.trim().to_owned()
+                };
                 self.spec = make_spec(
                     &self.id,
                     &self.project,
                     self.spec.revision + 1,
-                    body.trim().to_owned(),
+                    revised,
                     now,
                 )?;
                 self.stage = S::AwaitingSpec;
@@ -572,6 +631,14 @@ impl Run {
             ),
             "unknown platform status"
         );
+        if self.order.is_some() {
+            b.agent
+                .as_ref()
+                .context("missing room implementation")?
+                .check_actor(self, "implementer")?;
+        } else {
+            ensure!(b.agent.is_none(), "unexpected room implementation");
+        }
         self.build = Some(b.clone());
         self.review = None;
         self.stage = S::ReviewReady;
@@ -604,7 +671,18 @@ impl Run {
                 self.mode == Mode::Live,
                 "rehearsal mode cannot claim a model"
             );
-            agent.validate("reviewer")?;
+            agent.check_actor(self, "reviewer")?;
+        } else if self.order.is_some() {
+            let failed = !build.tests_passed
+                || review.checks.as_deref() == Some("failure")
+                || review.platform_review.as_deref() == Some("changes_requested");
+            ensure!(
+                (failed && review.verdict == Decision::Reject)
+                    || (!failed
+                        && review.checks.as_deref() == Some("pending")
+                        && review.verdict == Decision::Blocked),
+                "independent room reviewer required"
+            );
         }
         match (&review.checks, &review.platform_review) {
             (Some(checks), Some(platform)) if self.mode == Mode::Live => {
@@ -627,7 +705,11 @@ impl Run {
         let status = match review.verdict {
             Decision::Approve => {
                 self.confirm_build()?;
-                self.stage = S::ReleaseReady;
+                self.stage = if self.ui_order() {
+                    S::UiReviewed
+                } else {
+                    S::ReleaseReady
+                };
                 "succeeded"
             }
             Decision::Reject if self.round < 2 => {
@@ -739,6 +821,10 @@ impl Run {
         let c = match action {
             Action::Human(command) => next.on_human(command, actor, source, now)?,
             Action::Start(job) => {
+                ensure!(
+                    !self.ui_order() || matches!(job, Job::Execute | Job::Review),
+                    "UI proposals must not publish or deploy"
+                );
                 ensure!(
                     self.stage.job() == Some(*job)
                         && self.spec.approved_by.as_deref() == Some(&self.input.sender),

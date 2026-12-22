@@ -1578,3 +1578,139 @@ label select {
     font-size: 10px;
   }
 }
+
+/* Hagency roster and the five preflight briefs */
+.roster,
+.order-list,
+.order-brief {
+  padding: 22px 26px;
+  min-width: 0;
+}
+.roster h2, .order-brief h2 { margin: 0; }
+.roster h2 { font-size: 19px; }
+.roster p, .order-brief p, .order-brief li {
+  line-height: 1.75;
+  color: var(--dim);
+  margin: 7px 0 0;
+  overflow-wrap: anywhere;
+}
+.order-grid {
+  display: grid;
+  grid-template-columns: minmax(235px, 26%) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+  margin-top: 18px;
+}
+.order-list { padding: 18px 12px 12px; }
+.order-list > div { padding: 0 10px 10px; }
+.order-list > button {
+  display: grid;
+  width: 100%;
+  border-radius: 10px;
+  gap: 4px;
+  text-align: left;
+  padding: 12px 15px;
+  color: var(--ink);
+}
+.order-list > button:hover { background: var(--tint); }
+.order-list > button[aria-pressed="true"] {
+  background: var(--active);
+  color: var(--brand);
+  box-shadow: inset 3px 0 0 var(--brand);
+}
+.order-list code { font-size: 12px; color: var(--dim); }
+.order-list > button[aria-pressed="true"] code { color: inherit; }
+.order-roles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0,1fr));
+  margin: 17px 0 0;
+  padding: 15px 0 0;
+  border-top: 1px solid var(--edge);
+}
+.order-roles div { padding: 0 18px; border-left: 1px solid var(--edge); }
+.order-roles div:first-child { padding-left: 0; border-left: 0; }
+.order-roles strong, .order-roles code, .summary details code {
+  display: block;
+  overflow-wrap: anywhere;
+  margin: 5px 0;
+}
+.order-roles strong {
+  font-size: 15px;
+  line-height: 1.45;
+}
+.order-roles code, .roster .metadata, .room-result {
+  font-size: 12px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.roster .metadata {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 30px;
+  padding-top: 14px;
+}
+.room-result { padding: 10px 14px; margin-top: 12px; background: var(--tint); border-radius: 8px; }
+.order-brief h2 { margin-top: 12px; font-size: 22px; }
+.order-brief h3 { margin: 19px 0 7px; font-size: 15px; }
+.order-brief ol { padding-left: 22px; margin: 0; }
+.order-brief li { color: var(--ink); }
+.order-brief li::marker { color: var(--brand); font-weight: 600; }
+.dispatch-body {
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  margin-top: 22px;
+  padding: 16px;
+  background: var(--tint);
+}
+.dispatch-body p { margin: 12px 0; color: var(--ink); }
+.dispatch-body small { line-height: 1.6; }
+.stages.proposal-steps { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.agent small { overflow-wrap: anywhere; }
+@media (max-width: 970px) {
+  .bar nav { gap: 14px; overflow-x: auto; }
+  .bar nav button { white-space: nowrap; flex-shrink: 0; }
+  .order-grid { grid-template-columns: minmax(0, 1fr); }
+  .order-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .order-list > div { grid-column: 1/-1; }
+}
+@media (max-width: 650px) {
+  .roster, .order-brief { padding: 16px; }
+  .order-list { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px 8px; }
+  .order-list > button { padding: 9px 10px; font-size: 13px; }
+  .order-roles { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .order-roles div, .order-roles div:first-child {
+    display: grid;
+    grid-template-columns: 55px minmax(0,1fr);
+    align-items: baseline;
+    border: none;
+    padding: 0;
+  }
+  .order-roles code {grid-column:2;}
+  .roster .between, .order-brief .between {flex-wrap: wrap; gap: 10px;}
+  .order-brief h2 {font-size: 19px;}
+  .bar nav {gap: 12px;}
+}
+
+.milestone-checks summary {
+  color: var(--brand);
+  cursor: pointer;
+}
+.milestone-checks ul {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+}
+.milestone-checks li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 6px 0;
+  line-height: 1.65;
+  font-size: 13px;
+}
+.milestone-checks li + li {
+  border-top: 1px solid var(--edge);
+}
+.milestone-checks .badge {
+  flex-shrink: 0;
+}

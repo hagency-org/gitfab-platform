@@ -48,6 +48,7 @@ const labels = {
   deploying: "部署探活",
   reporting: "待回写",
   complete: "已交付",
+  ui_reviewed: "UI 待人工验证",
   manual: "人工介入",
   failed: "已失败",
   rollback_ready: "待回退",
@@ -100,6 +101,7 @@ const step = (stage) =>
     deploying: 5,
     reporting: 6,
     complete: 7,
+    ui_reviewed: 4,
     rollback_ready: 5,
     rolling_back: 5,
     rolled_back: 7,
@@ -118,7 +120,7 @@ let current = url.searchParams.get("run") || "";
 let follow = !current,
   searchParams = {},
   findings = null;
-let view = ["monitor", "audit", "acceptance"].includes(url.searchParams.get("view"))
+let view = ["agents", "monitor", "audit", "acceptance"].includes(url.searchParams.get("view"))
   ? url.searchParams.get("view")
   : "studio";
 let projectFilter = view === "studio" ? url.searchParams.get("project") || "" : "";
@@ -132,7 +134,8 @@ function toast(s) {
 function nav() {
   url.search = "";
   if (view === "studio" && projectFilter) url.searchParams.set("project", projectFilter);
-  if (current && !follow) url.searchParams.set("run", current);
+  if (view === "agents" && briefId) url.searchParams.set("order", briefId);
+  if (current && !follow && view !== "agents") url.searchParams.set("run", current);
   if (view !== "studio") url.searchParams.set("view", view);
   history.replaceState(null, "", url);
 }
@@ -183,7 +186,8 @@ function stagesUI(r) {
         }[r.retry]
       : r.stage,
   );
-  return `<div class="stages">${stages.map((s, i) => `<div class="step ${i < now ? "done" : i === now ? "focus" : ""}"><div><span>${i < now ? icon("check") : i + 1}</span></div>${s}</div>`).join("")}</div>`;
+  const steps = r.order?.ui ? ["需求","Spec","提交提案","审查","待人工验证"] : stages;
+  return `<div class="stages${r.order?.ui ? " proposal-steps" : ""}">${steps.map((s, i) => `<div class="step ${i < now ? "done" : i === now ? "focus" : ""}"><div><span>${i < now ? icon("check") : i + 1}</span></div>${s}</div>`).join("")}</div>`;
 }
 function roleLabel() {
   $("role").textContent = key() ? "操作员 · 退出" : "只读 · 登录";
@@ -201,40 +205,44 @@ function headline() {
   const lab = model.mode === "rehearsal";
   const title = {
     studio: "任务工作台",
+    agents: "Agent 与派工",
     monitor: "交付监控",
     audit: "证据与账本",
     acceptance: "验收清单",
   }[view];
   let controls =
-    view === "acceptance"
+    view === "agents" ? btn("back-studio","返回工作台")
+    : view === "acceptance"
       ? btn("export-sheet", "导出工作表", "primary", "down")
       : view === "studio"
-        ? btn("create", lab ? "发起演练" : "发起需求", "primary", "plus")
+        ? btn("create", lab ? "发起演练" : model.ui_only ? "准备 UI 需求" : "发起需求", "primary", "plus")
         : view === "monitor"
           ? btn("follow", follow ? "跟随最新 · 开" : "跟随最新 · 关", follow ? "toggled" : "") +
             btn("full", "全屏", "", "full")
           : btn("verify", "重新核验", "primary", "seal");
   const sub =
-    view === "acceptance"
+    view === "agents"
+      ? "核对项目房间的执行队伍，按顺序准备五个项目的界面需求。"
+    : view === "acceptance"
       ? lab
         ? "隔离演练 · 示例验收清单自动关联运行证据，核验结论由操作员填写。"
         : "示例验收清单自动关联运行证据，正式核验结论由操作员填写。"
       : lab
         ? "使用本地 Git、参考实现和规则审查。真实平台与模型验收另计。"
-        : "仅处理已授权房间与已配置的目标仓库。";
+        : model.ui_only
+          ? "仅接收房间里的 UI 需求。提案通过独立审查后，仍需人工合入并验证。"
+          : "仅处理已授权房间与已配置的目标仓库。";
   $("headline").innerHTML =
     `<div class="title"><div><div class="kicker">GITFAB　/　${view.toUpperCase()}</div><h1>${title}</h1><p>${sub}</p></div><div class="tools">${status()}${controls}</div></div>`;
 }
 function summary() {
   const rows = model.runs;
   const done = rows.filter((r) => r.stage === "complete" && !r.pending);
-  const wait = rows.filter((r) =>
-    ["awaiting_spec", "needs_revision", "manual"].includes(r.stage),
-  ).length;
+  const wait = rows.filter(waitingForHuman).length;
   const projects = new Set(done.map((r) => r.project));
   return `<div class="metrics">${
     metric("任务总数", rows.length, model.projects.length + " 个已配置项目", "list", "blue") +
-    metric("等待处理", wait, "确认、修改或人工介入", "time", "orange") +
+    metric("等待处理", wait, "确认、修改、验证或人工介入", "time", "orange") +
     metric("当前已交付", done.length, projects.size + " 个项目有完成记录", "cube", "green") +
     metric(
       "Open Token",
@@ -260,7 +268,7 @@ function projectPicker() {
 function studioRows(data) {
   return data.runs.filter((r) => {
     if (projectFilter && r.project !== projectFilter) return false;
-    if (filter === "waiting") return ["manual", "awaiting_spec", "needs_revision"].includes(r.stage);
+    if (filter === "waiting") return waitingForHuman(r);
     return filter === "all" || filter === r.stage;
   });
 }
@@ -283,7 +291,7 @@ function runlist(list) {
   ]
     .map(([s, t]) => `<option value="${s}" ${s === filter ? "selected" : ""}>${t}</option>`)
     .join("")}</select></div>
- <div id="items">${list.map((r) => `<button data-run="${r.id}" class="ticket ${r.id === current ? "active" : ""}"><div class="between"><code>${esc(r.project)}</code>${r.pending ? tag("待同步", "orange") : chip(r.stage)}</div><b>${esc(r.title)}</b><p>${esc(r.input)}</p><div class="between muted"><code>${r.id.slice(-8)}</code><time>${when(r.updated)}</time></div></button>`).join("") || '<p class="blank">暂无匹配任务</p>'}</div></aside>`;
+ <div id="items">${list.map((r) => `<button data-run="${r.id}" class="ticket ${r.id === current ? "active" : ""}"><div class="between"><code>${esc(r.project)}</code>${r.pending ? tag("待同步", "orange") : chip(r.stage)}</div><b>${esc(orderTitle(r))}</b><p>${esc(r.input)}</p><div class="between muted"><code>${r.id.slice(-8)}</code><time>${when(r.updated)}</time></div></button>`).join("") || '<p class="blank">暂无匹配任务</p>'}</div></aside>`;
 }
 function studio() {
   const rows = studioRows(model);
@@ -300,7 +308,7 @@ function studio() {
 function runHeader(s) {
   const r = s.run;
   return `<div class="between"><div class="row"><code class="small">${esc(r.project.id)}</code>${chip(r.stage)}${s.pending ? tag("待同步 " + s.pending, "orange") : ""}${revision ? tag("历史回放 · v" + revision, "blue") : ""}</div><div class="row">${revision ? btn("now", "回到最新") : btn("copy", "复制链接", "flat", "copy") + runtimeButton(r)}</div></div>
- <h2>${esc(r.project.title)}</h2><div class="meta">${icon("branch")}<code>${r.id}</code> · ${esc(r.input.matrix ? "Hagency 房间" : "本机演练")} · ${when(r.updated_ms)} · 返工 ${r.round}/2</div>
+ <h2>${esc(orderTitle(r))}</h2><div class="meta">${icon("branch")}<code>${r.id}</code> · ${esc(r.input.matrix ? "Hagency 房间" : "本机演练")} · ${when(r.updated_ms)} · 返工 ${r.round}/2</div>
  ${stagesUI(r)}
  ${s.last_error ? `<div class="alert">回写待重试　${esc(s.last_error)}</div>` : ""}
  ${r.reason ? `<div class="alert">处理说明　${esc(r.reason)}</div>` : ""}`;
@@ -342,12 +350,14 @@ function overview(s) {
   return `<div class="summary"><h3>原始需求</h3><p class="request">${esc(r.input.request)}</p>
  ${kv("提交人", esc(r.input.sender))}${kv("看板任务", esc(s.board_id || (r.input.matrix ? "待同步" : "仅本机")))}
  ${kv("Spec 版本", `v${r.spec.revision}　${r.spec.approved_by ? "已确认 " + esc(r.spec.approved_by) : "待确认"}`)}
+ ${teamSummary(r)}
+ ${checksSummary(r)}
  ${kv("任务拆解", r.modules.length ? r.modules.map((x) => tag(lab && x === "独立审查" ? "规则审查" : x)).join(" ") : "确认 Spec 后生成")}
- ${kv("仓库", esc(r.project.repo) + "　" + tag(lab ? "本地 Git" : r.project.backend, "blue"))}
- ${b ? kv("代码与测试", freshLink(b.commit_url, b.sha.slice(0, 10)) + "　" + freshLink(b.pr, lab ? "分支差异" : "PR") + "　" + freshLink(b.report, b.tests_passed ? "测试通过" : "测试失败")) : ""}
- ${b && !lab ? kv("平台检查", esc({ none: "未配置", success: "通过", pending: "等待中", failure: "失败" }[b.checks] || b.checks) + " · 审查 " + esc(b.platform_review)) : ""}
- ${r.review?.agent ? kv("审查模型", esc(r.review.agent.model)) : ""}
- ${r.review ? kv(lab ? "规则审查" : "独立审查", tag(r.review.verdict, r.review.verdict === "approve" ? "green" : "orange") + " " + esc(r.review.reason)) : ""}
+ ${r.order?.ui ? orderSummary(r) : kv("仓库", esc(r.project.repo) + "　" + tag(lab ? "本地 Git" : r.project.backend, "blue"))}
+ ${b && !r.order?.ui ? kv("代码与测试", freshLink(b.commit_url, b.sha.slice(0, 10)) + "　" + freshLink(b.pr, lab ? "分支差异" : "PR") + "　" + freshLink(b.report, b.tests_passed ? "测试通过" : "测试失败")) : ""}
+ ${b && !lab && !r.order?.ui ? kv("平台检查", esc({ none: "未配置", success: "通过", pending: "等待中", failure: "失败" }[b.checks] || b.checks) + " · 审查 " + esc(b.platform_review)) : ""}
+ ${r.review?.agent && !r.order ? kv("审查模型", esc(r.review.agent.model)) : ""}
+ ${r.review ? kv(lab ? "规则审查" : r.order && !r.review.agent ? "自动拦截" : "独立审查", tag(reviewStatus(r), r.review.verdict === "approve" ? "green" : "orange") + " " + esc(r.review.reason)) : ""}
  ${r.release ? kv(r.rollback ? "回退前版本" : "Release", freshLink(r.release.url, r.release.tag)) : ""}
  ${
    d
@@ -394,19 +404,19 @@ function monitor(s) {
   const r = s.run,
     d = r.rollback || r.deployment;
   const agents = [
-    ["Coordinator", "房间接入", model.matrix === "ready" ? "已连接" : "未接入"],
-    ["Supervisor", "任务编排", r.stage === "manual" ? "暂停" : "运行中"],
+    ["Coordinator", model.coordinator || "房间接入", model.matrix === "ready" ? "已连接" : "未接入"],
+    ["Supervisor", "任务编排", r.stage === "manual" ? "暂停" : ["ui_reviewed","complete","rolled_back"].includes(r.stage) ? "已结束" : "运行中"],
     [
       r.mode === "rehearsal" ? "Fixture" : "Implementer",
-      "实现与测试",
+      r.order?.agents.implementer || "实现与测试",
       r.stage === "executing" ? "执行中" : r.build ? "已执行" : "等待",
     ],
     [
       r.mode === "rehearsal" ? "Rules" : "Reviewer",
-      r.mode === "rehearsal" ? "规则审查" : "独立审查",
-      r.stage === "reviewing" ? "审查中" : r.review?.verdict || "等待",
+      r.order?.agents.reviewer || (r.mode === "rehearsal" ? "规则审查" : "独立审查"),
+      r.stage === "reviewing" ? "审查中" : reviewStatus(r),
     ],
-    ["Linux Runner", "容器部署", d ? "已记录回执" : r.stage === "deploying" ? "部署中" : "等待"],
+    r.order?.ui ? ["agent-spec", "界面提案 · 2.0", milestoneStatus()] : ["Linux Runner", "容器部署", d ? "已记录回执" : r.stage === "deploying" ? "部署中" : "等待"],
   ];
   let sum = 0;
   const totals = s.events.map((e) => (sum += e.delta));
@@ -416,11 +426,11 @@ function monitor(s) {
     96 - (x * 80) / max,
   ]);
   return `<div class="panel detail focusbox"><div class="between"><div class="row">${selectTask()}${chip(r.stage)}${revision ? btn("now", "回到最新") : ""}</div><small>${revision ? "回放 v" + revision : "更新于 " + time(model.now)}</small></div>
- <h2>${esc(r.project.title)}</h2>${stagesUI(r)}</div>
- <div class="monitor"><div class="panel slab"><h3>执行队伍</h3>${agents.map(([name, role, state]) => `<div class="agent"><span>${name[0]}</span><div><b>${name}</b><small>${role}</small></div>${tag(state, state === "等待" ? "" : "green")}</div>`).join("")}</div>
+ <h2>${esc(orderTitle(r))}</h2>${stagesUI(r)}</div>
+ <div class="monitor"><div class="panel slab"><h3>执行队伍</h3>${agents.map(([name, role, state]) => `<div class="agent"><span>${name[0]}</span><div><b>${esc(name)}</b><small>${esc(role)}</small></div>${tag(state, ["已连接","已结束","已执行","通过","自动检查通过","已记录回执"].includes(state) ? "green" : ["暂停","退回","检查未通过","证据待核对"].includes(state) ? "orange" : "")}</div>`).join("")}</div>
  <div class="panel slab"><div class="between"><h3>签名事件</h3>${tag(s.events.filter((e) => e.key_event).length + " 个关键事件", "blue")}</div>${timeline(s, 7)}</div>
  <div class="panel slab"><div class="between"><h3>Open Token</h3><strong>${r.tokens}</strong></div><svg class="chart" viewBox="0 0 420 110" role="img" aria-label="演示计量累计曲线"><path d="M10 16H410M10 56H410M10 96H410" stroke="#364356" stroke-dasharray="4 6"/><polyline points="${points.map((p) => p.join(",")).join(" ")}" stroke="#ff8658" stroke-width="3.5" fill="none"/>${points.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="4" fill="#ff8658"/>`).join("")}</svg>
- <div class="between"><h3>部署回执</h3>${runtimeButton(r)}</div>${d ? kv("版本", esc(d.tag)) + kv("提交", short(d.sha, 13)) + kv("部署时探活", d.healthy ? tag("已通过", "green") : tag("失败", "red")) : `<p class="blank">等待部署</p>`}</div></div>
+ <div class="between"><h3>${r.order?.ui ? "界面提案" : "部署回执"}</h3>${runtimeButton(r)}</div>${d ? kv("版本", esc(d.tag)) + kv("提交", short(d.sha, 13)) + kv("部署时探活", d.healthy ? tag("已通过", "green") : tag("失败", "red")) : r.order?.ui ? orderSummary(r) : `<p class="blank">等待部署</p>`}</div></div>
  <div class="projects">${model.projects
    .map((p) => {
      const task = model.runs.find((t) => t.project === p.id);
@@ -505,7 +515,8 @@ function render() {
   const s = model.selected;
   headline();
   $("content").innerHTML =
-    view === "acceptance"
+    view === "agents" ? agentsView()
+    : view === "acceptance"
       ? worksheet()
       : view === "monitor"
         ? monitor(s)
@@ -622,6 +633,13 @@ function login(after) {
 }
 function create() {
   const project = model.projects.find((p) => p.id === projectFilter) || model.projects[0];
+  if (model.ui_only) {
+    briefId = project.id;
+    view = "agents";
+    nav();
+    render();
+    return;
+  }
   if (model.mode === "live") {
     dialog(
       "从 Hagency 发起",
@@ -661,7 +679,9 @@ function change(op) {
   }[op];
   const body =
     op === "edit"
-      ? `<label>Spec v${r.spec.revision + 1}<textarea rows="13" required name="body" maxlength="2000">${esc(r.spec.body)}</textarea></label>`
+      ? r.order
+        ? `<label>修订目标 · Spec v${r.spec.revision + 1}<textarea rows="6" required name="body" maxlength="900">${esc(r.spec.body.split("## 目标\n")[1]?.split("\n")[0] || r.input.request)}</textarea></label><p>保留执行队伍与验收范围，保存后需在房间重新确认。</p>`
+        : `<label>Spec v${r.spec.revision + 1}<textarea rows="13" required name="body" maxlength="2000">${esc(r.spec.body)}</textarea></label>`
       : ["recover", "fail"].includes(op)
         ? `<p>${esc(r.reason)}</p><label>核对结果与原因<textarea rows="4" required name="note" maxlength="190"></textarea></label>`
         : op === "rollback"
@@ -684,11 +704,36 @@ document.addEventListener("click", async (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   const d = b.dataset;
-  if (b.id === "role") {
+  if (d.brief) {
+    briefId = d.brief;
+    nav();
+    render();
+    document.querySelector(`[data-brief="${briefId}"]`)?.focus({preventScroll:true});
+  } else if (d.action === "brief-copy") {
+    try {
+      await navigator.clipboard.writeText(orderText(activeBrief()));
+      toast("已复制，未发送消息");
+    } catch {
+      window.getSelection()?.selectAllChildren($("brief-text"));
+      toast("已选中正文，请手动复制");
+    }
+  } else if (d.action === "roster") {
+    await checkRoom();
+  } else if (d.action === "back-studio" || d.orderRun) {
+    view = "studio";
+    if (d.orderRun) {
+      projectFilter = activeBrief().id;
+      filter = "all";
+      selectRun(d.orderRun);
+    }
+    nav();
+    await refresh();
+  } else if (b.id === "role") {
     if (key()) {
       sessionStorage.removeItem("gitfab-operator");
+      roomObservation = null;
       toast("已退出操作端");
-      roleLabel();
+      render();
     } else login();
   } else if (d.section) {
     groupInfo = d.section === "info";
@@ -707,6 +752,7 @@ document.addEventListener("click", async (e) => {
       toast("导出失败，请刷新后重试");
     }
   } else if (d.view || d.action === "audit") {
+    if (d.view === "agents" && projectFilter) briefId = projectFilter;
     view = d.view || "audit";
     revision = null;
     nav();

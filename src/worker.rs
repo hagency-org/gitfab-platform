@@ -77,8 +77,10 @@ fn parse_result(store: &Store, run: &Run, job: Job, bytes: &[u8]) -> Result<Acti
                 "unbound report"
             );
             if run.mode == Mode::Live {
-                serde_json::from_value::<crate::domain::ModelCall>(tests["agent"].clone())?
-                    .validate("implementer")?;
+                let call =
+                    serde_json::from_value::<crate::domain::ModelCall>(tests["agent"].clone())?;
+                call.check_actor(run, "implementer")?;
+                run.check_report(&b, &tests)?;
             }
             Action::Built(b)
         }
@@ -149,6 +151,29 @@ fn run_adapter(store: &Store, run: &Run, job: Job) -> Result<Action> {
         &serde_json::to_vec(run)?,
         Duration::from_secs(store.config.timeout_secs),
     )?;
+    if !exit.success()
+        && run.order.is_some()
+        && let Ok(failure) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(code) = failure["order_error"].as_str()
+    {
+        let message = match code {
+            "agent_spec_missing" => "执行端缺少 agent-spec 2.0.0，检查 AGENT_SPEC_BIN",
+            "agent_spec_failed" => "Spec 验证器不可用或证据不完整",
+            "room_timeout" => "等待 Agent 回复超时，请检查 Hagency 执行端、额度和授权",
+            "room_size" => "派工资料超过单条 Matrix 消息上限，未发送",
+            "room_private" => "请使用仅邀请加入、历史非公开的未加密项目房间",
+            "room_member" => "房间缺少可用的 Agent，检查绑定和协调账号可见性",
+            "room_paused" => "Hagency 房间、项目或 Agent 已暂停",
+            "room_readback" => "独立成员无法核对原派工消息",
+            "room_approval" => "无法回读原需求、确认卡或审批回复，已停止派工",
+            "room_reply" => "Agent 回复格式、版本或身份不匹配，请核对派工讨论串",
+            "ui_scope" => "提案超出 UI 任务允许的文件范围或缺少测试",
+            "ui_drift" => "UI 提案或测试报告已经变更",
+            "ui_tools" => "执行端缺少 UI 语法检查工具 Node 或 rustfmt",
+            _ => "Hagency 派工失败，检查协调账号、房间状态与权限",
+        };
+        bail!("{message}");
+    }
     ensure!(
         exit.success(),
         "{} 执行失败，检查本机 logs/{}-{}.log",
@@ -261,10 +286,23 @@ pub fn work_one(store: &Store) -> Result<Option<Value>> {
         )?;
         store.sync_git(&r.id)?;
         let result = run_adapter(store, &active, job).and_then(|a| {
+            let attribution = match &a {
+                Action::Built(b) => b.agent.as_deref(),
+                Action::Reviewed(v) => v.agent.as_ref(),
+                _ => None,
+            };
+            let agent = attribution
+                .and_then(|a| a.room.as_ref())
+                .map(|receipt| format!("agent/{}", receipt.mxid));
+            let who = if active.order.is_some() && job == Job::Review && agent.is_none() {
+                "supervisor"
+            } else {
+                agent.as_deref().unwrap_or_else(|| actor(job, r.mode))
+            };
             store.apply(
                 &r.id,
                 active.version,
-                actor(job, r.mode),
+                who,
                 &format!("{}-result-{}", r.id, active.version),
                 a,
             )

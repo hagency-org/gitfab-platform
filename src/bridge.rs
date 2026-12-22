@@ -1,5 +1,6 @@
 //! The only inbound source is authenticated Matrix sync for one configured room.
 //! Outbound writes use stable transaction keys and another Space member verifies each comment.
+mod agents;
 mod anchors;
 
 use crate::{
@@ -221,7 +222,7 @@ impl Bridge {
         let board_id = if let Some(id) = &item.board_id {
             id.clone()
         } else {
-            let fields = json!({"title":format!("{} · {} · {}",r.project.id,r.project.title,r.id),
+            let fields = json!({"title":format!("{} · {} · {}",r.project.id,r.work_title(),r.id),
                 "description":format!("{}\n{}\nThread {}\nHuman {}\n请求 {}\n{}",r.id,r.input.room,r.input.root,r.input.sender,crate::digest(&r.input)?,r.input.request),
                 "labels":["GitFab",r.project.id]});
             let cmd =
@@ -273,7 +274,9 @@ impl Bridge {
                 rows.iter().any(|row| {
                     row["id"] == comment_id
                         && row["author"] == self.h.coordinator
-                        && row["body"] == body
+                        // Hagency normalizes board comments. Matrix and the signed
+                        // milestone must retain every original byte, including LF.
+                        && row["body"] == body.trim()
                 })
             }) {
                 break;
@@ -466,7 +469,7 @@ fn message(run: &Run, board_id: &str, action: &str, url: &str) -> String {
     let mut out = format!(
         "[{mode}] {} · {} · {state}\n看板 {board_id} · {} · v{} · 返工 {}/2\n{} · Spec v{} · {}\nHuman {} · Token {}\n{}/?run={}",
         run.project.id,
-        run.project.title,
+        run.work_title(),
         run.id,
         run.version,
         run.round,
@@ -482,7 +485,9 @@ fn message(run: &Run, board_id: &str, action: &str, url: &str) -> String {
         let _ = write!(out, "\n\n{}", run.spec.body);
     }
     if let Some(b) = &run.build {
-        let label = if run.mode == Mode::Rehearsal {
+        let label = if run.ui_order() {
+            "UI 源文件提案（尚未合入）"
+        } else if run.mode == Mode::Rehearsal {
             "本地分支差异（未创建 PR）"
         } else {
             "PR"
@@ -499,6 +504,16 @@ fn message(run: &Run, board_id: &str, action: &str, url: &str) -> String {
             b.checks,
             b.platform_review
         );
+    }
+    if let Some(order) = &run.order {
+        let _ = write!(
+            out,
+            "\n实现者 {} · 审查者 {}",
+            order.agents.implementer, order.agents.reviewer
+        );
+        if run.ui_order() {
+            out.push_str("\n仅检查 UI 提案，浏览器验收待人工执行。");
+        }
     }
     if let Some(v) = &run.review {
         let _ = write!(out, "\nReviewer {:?} · {}", v.verdict, v.reason);
@@ -537,7 +552,7 @@ pub fn card(run: &Run, board_id: &str, body: &str) -> Result<Value> {
         let expires = chrono::DateTime::from_timestamp_millis(run.spec.expires_ms)
             .context("approval expiry")?;
         c["org.octos.approval_request"] = json!({"request_id":run.request_id(),"tool_name":"gitfab.confirm_spec",
-            "title":format!("确认 {} Spec v{}",run.project.id,run.spec.revision),"summary":run.spec.body,
+            "title":format!("确认 {}{} Spec v{}",run.project.id,if run.ui_order(){" UI"}else{""},run.spec.revision),"summary":run.spec.body,
             "tool_args_digest":run.spec.digest,"authorized_approvers":[run.input.sender],"risk_level":"normal",
             "on_timeout":"notify","expires_at":expires.to_rfc3339()});
         c["org.octos.actions"] = json!([{"id":"approve","label":"确认并派工","style":"primary"},{"id":"deny","label":"退回修改","style":"danger"}]);
@@ -608,13 +623,15 @@ pub fn process(store: &Store, room: &str, event: &Value) -> Result<bool> {
         .context("missing room config")?;
     let content = &event["content"];
     if cfg.room != room
+        || event.get("room_id").is_some_and(|r| r != room)
         || event["sender"] != store.config.owner
         || event["type"] != "m.room.message"
         || content["msgtype"] != "m.text"
-        || event["state_key"].is_string()
-        || event["unsigned"]["redacted_because"].is_object()
+        || event.get("state_key").is_some()
+        || event["unsigned"].get("redacted_because").is_some()
+        || event["unsigned"]["m.relations"].get("m.replace").is_some()
         || content["m.relates_to"]["rel_type"] == "m.replace"
-        || content["m.new_content"].is_object()
+        || content.get("m.new_content").is_some()
     {
         return Ok(false);
     }
@@ -669,7 +686,10 @@ pub fn process(store: &Store, room: &str, event: &Value) -> Result<bool> {
         .and_then(|(_, rest)| rest.trim_start().strip_prefix(demo))
         .unwrap_or("")
         .trim();
-    if crate::domain::validate_text(body, 3000).is_err() {
+    if crate::domain::validate_text(body, 3000).is_err()
+        || (crate::orders::is_ui(body) && cfg.agents.is_none())
+        || (cfg.ui_only && !crate::orders::is_ui(body))
+    {
         return Ok(false);
     }
     store.submit(Intake {

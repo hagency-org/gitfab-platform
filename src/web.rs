@@ -1,7 +1,7 @@
 //! Loopback Topcoat application. Read-only dashboard and authenticated control plane.
 use crate::{
     bridge::Bridge,
-    domain::{Action, Human, Intake},
+    domain::{Action, Human, Intake, Run},
     store::Store,
     worker,
 };
@@ -183,6 +183,7 @@ async fn dashboard(cx: &Cx) -> Result<impl View> {
     let selected = query(cx, "run");
     let mode = match app.store.config.mode {
         crate::Mode::Rehearsal => "隔离演练",
+        crate::Mode::Live if app.store.config.ui_only() => "仅 UI 提案",
         crate::Mode::Live => "真实接入",
     };
     Ok(view! {
@@ -203,6 +204,7 @@ async fn dashboard(cx: &Cx) -> Result<impl View> {
                 <span class="mode">(mode)</span>
                 <nav id="nav">
                   <button data-view="studio" class="active">"软件工坊"</button>
+                  <button data-view="agents">"Agent 与派工"</button>
                   <button data-view="monitor">"监控大屏"</button>
                   <button data-view="audit">"证据与账本"</button>
                   <button data-view="acceptance">"验收清单"</button>
@@ -249,11 +251,115 @@ async fn dashboard(cx: &Cx) -> Result<impl View> {
           <div id="toast" role="status"></div>
           <script>(Unescaped::new_unchecked(include_str!("../ui/checklist.js")))</script>
           <script>(Unescaped::new_unchecked(include_str!("../ui/runtime.js")))</script>
+          <script>(Unescaped::new_unchecked(include_str!("../ui/agents.js")))</script>
           <script>(Unescaped::new_unchecked(include_str!("../ui/app.js")))</script>
         </body>
       </html>
     })
 }
+#[derive(Default)]
+struct DeliveryChecks {
+    summary: Value,
+    files: std::collections::BTreeMap<String, Vec<u8>>,
+}
+
+// Expose only the checks belonging to the selected revision. During a rework the last
+// build can still belong to the previous round. Never pick the newest file by name.
+fn delivery_checks(home: &Path, run: &Run) -> anyhow::Result<DeliveryChecks> {
+    use anyhow::Context;
+    use gitfab_events::canonical::sha256;
+    let Some(build) = run.build.as_ref().filter(|_| run.order.is_some()) else {
+        return Ok(DeliveryChecks::default());
+    };
+    let round = build
+        .agent
+        .as_ref()
+        .and_then(|call| call.room.as_ref())
+        .context("missing implementer receipt")?
+        .round;
+    let dir = home.join("artifacts").join(&run.id);
+    let read = |name: &str, digest: &str| -> anyhow::Result<Vec<u8>> {
+        let path = dir.join(name);
+        let meta = path.symlink_metadata()?;
+        ensure!(
+            meta.is_file() && meta.len() <= 8_000_000,
+            "invalid evidence"
+        );
+        let bytes = fs::read(path)?;
+        ensure!(sha256(&bytes) == digest, "changed evidence");
+        Ok(bytes)
+    };
+    let mut result = DeliveryChecks::default();
+    let name = format!("tests-{round}.json");
+    let bytes = read(&name, &build.report_digest)?;
+    let report: Value = serde_json::from_slice(&bytes)?;
+    result.files.insert(name, bytes);
+    let gate = &report["agent_spec"];
+    ensure!(
+        gate["spec_digest"] == run.spec.digest
+            && gate["sha"] == build.sha
+            && gate["body_digest"] == sha256(run.spec.body.as_bytes())
+            && gate["report"]["items"].is_array(),
+        "different milestone"
+    );
+    if run.ui_order() {
+        let name = format!("delivery-v{}.md", run.spec.revision);
+        let body = read(
+            &name,
+            gate["body_digest"]
+                .as_str()
+                .context("missing Spec digest")?,
+        )?;
+        result.files.insert(name, body);
+        for (name, field) in [
+            (format!("proposal-{round}.json"), "proposal_digest"),
+            (format!("changes-{round}.diff"), "diff_digest"),
+        ] {
+            let data = read(
+                &name,
+                report[field].as_str().context("missing proposal digest")?,
+            )?;
+            result.files.insert(name, data);
+        }
+    }
+    result.summary = json!({"round":round,"version":gate["version"],"items":gate["report"]["items"],
+              "manual_pending":gate["manual_pending"],"automatic_passed":gate["automatic_passed"]});
+    Ok(result)
+}
+
+// A link from the timeline can refer to an earlier proposal. Never serve a loose
+// replacement file for a proposal that was validated at a different revision.
+fn proposal_file(store: &Store, current: &Run, file: &str) -> anyhow::Result<Vec<u8>> {
+    let mut snapshot = current.clone();
+    loop {
+        if let Some(round) = snapshot
+            .build
+            .as_ref()
+            .and_then(|b| b.agent.as_ref())
+            .and_then(|a| a.room.as_ref())
+            .map(|room| room.round)
+            && [
+                format!("tests-{round}.json"),
+                format!("changes-{round}.diff"),
+                format!("proposal-{round}.json"),
+                format!("delivery-v{}.md", snapshot.spec.revision),
+            ]
+            .iter()
+            .any(|name| name == file)
+        {
+            return delivery_checks(&store.home, &snapshot)?
+                .files
+                .remove(file)
+                .ok_or_else(|| anyhow::anyhow!("unverified proposal"));
+        }
+        ensure!(
+            snapshot.version > 1 && snapshot.build.is_some(),
+            "unknown proposal"
+        );
+        snapshot = store.view_at(&current.id, snapshot.version - 1)?;
+    }
+}
+
 #[route(GET "./api/state")]
 async fn state(cx: &Cx) -> Result<Json<Value>> {
     let store = app(cx)?.store;
@@ -265,7 +371,7 @@ async fn state(cx: &Cx) -> Result<Json<Value>> {
         for r in &all{
             list.push(json!({"id":r.id,"project":r.project.id,"title":r.project.title,"stage":r.stage,"version":r.version,
                 "status":r.stage.title(),"input":r.input.request.chars().take(100).collect::<String>(),"updated":r.updated_ms,
-                "tokens":r.tokens,"pending":store.pending(&r.id)?,"mode":r.mode,"round":r.round}));
+                "tokens":r.tokens,"pending":store.pending(&r.id)?,"mode":r.mode,"round":r.round,"ui":r.ui_order()}));
         }
         let id=selected.as_deref().or_else(||all.first().map(|r|r.id.as_str()));
         let detail=if let Some(id)=id{
@@ -276,10 +382,26 @@ async fn state(cx: &Cx) -> Result<Json<Value>> {
             }
             Some(s)
         }else{None};
+        let checks=detail.as_ref().map(|s|delivery_checks(&store.home,&s.run)
+            .map_or_else(|_|json!({"unavailable":true}),|c|c.summary));
         let h=store.config.hagency.as_ref();
         Ok(json!({"projects":store.config.projects,"mode":store.config.mode,"owner":store.config.owner,"worker":store.setting("worker")?,
             "matrix":if h.is_some(){store.setting("matrix")?}else{None},"coordinator":h.map(|c|&c.coordinator),
+            "agents":store.config.agents(),"ui_only":store.config.ui_only(),"orders":crate::orders::briefs()?,
+            "delivery_checks":checks,
             "room":h.map(|c|&c.room),"runs":list,"selected":detail,"now":crate::now_ms()}))
+    }).await
+}
+#[route(POST "./api/agents/check")]
+async fn check_agents(cx: &Cx) -> Result<Json<Value>> {
+    let store = authed(cx)?.store;
+    perform(move || {
+        let mut bridge = Bridge::new(store)?;
+        let result=bridge.check().and_then(|_| bridge.roster());
+        Ok(match result {
+            Ok(agents)=>json!({"ok":true,"agents":agents,"checked_ms":crate::now_ms()}),
+            Err(err)=>json!({"ok":false,"reason":err.to_string().chars().take(180).collect::<String>(),"checked_ms":crate::now_ms()}),
+        })
     }).await
 }
 #[route(GET "./api/acceptance")]
@@ -528,6 +650,13 @@ async fn artifact(cx: &Cx) -> Result<Response> {
     let file = name.clone();
     let data = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
         let r = store.run(&id)?;
+        if r.ui_order()
+            && ["changes-", "proposal-", "delivery-v", "tests-"]
+                .iter()
+                .any(|p| file.starts_with(p))
+        {
+            return proposal_file(&store, &r, &file);
+        }
         let path = match file.as_str() {
             "handoff.json" | "matrix-anchors.json" => {
                 let item = crate::handoff::readback(&store, &id, r.version)?

@@ -4,13 +4,14 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import subprocess
 import tempfile
+from pathlib import Path
 from urllib.parse import urlparse
-from setup import REPO, PROJECTS, initialize_keys, fixture_digest, sha
+
+from setup import PROJECTS, REPO, fixture_digest, git, initialize_keys, sha
 
 
 def require(value, error):
@@ -32,13 +33,38 @@ def credential(path):
     return str(f)
 
 
+def ui_projects(source):
+    """UI proposals are for this checkout. No service repository or registry is used."""
+    commit = source or git(REPO, "rev-parse", "--verify", "HEAD")
+    require(re.fullmatch("[0-9a-f]{40}", commit), "expected a GitFab commit")
+    rows = []
+    for index, (title, _) in enumerate(PROJECTS, 1):
+        ident = f"DEMO-{index:02d}"
+        fixtures = REPO / "acceptance/fixtures" / ident
+        rows.append(
+            {
+                "id": ident,
+                "title": title,
+                "repo": "hagency-org/gitfab-platform",
+                "backend": "github",
+                "branch": "main",
+                "baseline": commit,
+                "prd_digest": sha((fixtures / f"PRD-{ident}-v1.md").read_bytes()),
+                "tests_digest": fixture_digest(fixtures),
+                "port": 18100 + index,
+            }
+        )
+    return rows
+
+
 def render(args):
     options = json.loads(args.config.read_bytes())
     fields = {"owner", "hagency", "registry", "public_url", "bind_port", "timeout_secs"}
     require(set(options) == fields, "use the keys in config/live.example.json")
     h = options["hagency"]
     require(
-        set(h) == {"base", "project", "room", "coordinator", "token_file", "reader_token_file"},
+        set(h) - {"agents", "ui_only"}
+        == {"base", "project", "room", "coordinator", "token_file", "reader_token_file"},
         "unexpected Hagency key",
     )
     for name in ("token_file", "reader_token_file"):
@@ -61,20 +87,53 @@ def render(args):
             "invalid origin",
         )
     config = {**options, "mode": "live", "platform": "linux/amd64"}
+    ui_only = h.get("ui_only", False)
+    require(isinstance(ui_only, bool), "ui_only must be a boolean")
+    if ui_only:
+        require(
+            "agents" in h and options["registry"] is None and not args.baseline,
+            "UI-only profiles require two room agents, null registry and no service baseline",
+        )
+    else:
+        require(
+            args.baseline and not getattr(args, "source_commit", None), "service baseline required"
+        )
     models = []
-    for role in ("implementer", "reviewer"):
-        adapter = REPO / "adapters" / role
-        out = subprocess.run([adapter, "--check"], capture_output=True, timeout=10)
-        require(out.returncode == 0, f"check {role} configuration and private key file")
-        models.append(json.loads(out.stdout))
-        config[role] = str(adapter)
+    roles = ("implementer", "reviewer")
+    if "agents" in h:
+        team = h["agents"]
+        require(
+            isinstance(team, dict) and set(team) == set(roles), "both Hagency roles are required"
+        )
+        people = [options["owner"], h["coordinator"], *(team[role] for role in roles)]
+        require(
+            all(isinstance(v, str) and re.fullmatch(r"@[^\s:]+:[^\s]+", v) for v in people)
+            and len(set(people)) == 4,
+            "use four distinct Matrix user IDs",
+        )
+        for role in roles:
+            config[role] = None
+            models.append({"role": role, "mxid": team[role], "managed_by": "hagency"})
+    else:
+        for role in roles:
+            adapter = REPO / "adapters" / role
+            out = subprocess.run([adapter, "--check"], capture_output=True, timeout=10, check=False)
+            require(out.returncode == 0, f"check {role} configuration and private key file")
+            models.append(json.loads(out.stdout))
+            config[role] = str(adapter)
+    if ui_only:
+        config["projects"] = ui_projects(getattr(args, "source_commit", None))
+        return config, models
     baseline = json.loads(args.baseline.read_bytes())
-    require(baseline["verified"] and not baseline["unverified"], "resolve all baseline errors first")
+    require(
+        baseline["verified"] and not baseline["unverified"], "resolve all baseline errors first"
+    )
     ids = set()
     for target in baseline["verified"]:
         ident = target["id"]
         require(
-            re.fullmatch("DEMO-0[1-5]", ident) and ident not in ids, "duplicate or unsupported project"
+            re.fullmatch("DEMO-0[1-5]", ident) and ident not in ids,
+            "duplicate or unsupported project",
         )
         ids.add(ident)
         fixtures = REPO / "acceptance/fixtures" / ident
@@ -98,11 +157,19 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--home", type=Path, required=True)
     p.add_argument("--config", type=Path, required=True)
-    p.add_argument("--baseline", type=Path, required=True)
+    p.add_argument(
+        "--list-agents",
+        action="store_true",
+        help="list visible room members using a disposable profile and exit",
+    )
+    p.add_argument("--baseline", type=Path, help="verified service baseline (not used for UI-only)")
+    p.add_argument("--source-commit", help="GitFab HEAD for an exported UI-only source tree")
     p.add_argument("--bin-dir", type=Path, default=REPO / "target/debug")
     args = p.parse_args()
     home = args.home.resolve()
-    require(not home.exists(), "live mode requires a new directory. Existing profiles remain unchanged.")
+    require(
+        not home.exists(), "live mode requires a new directory. Existing profiles remain unchanged."
+    )
     config, models = render(args)
     bins = args.bin_dir.resolve()
     home.parent.mkdir(parents=True, exist_ok=True)
@@ -110,6 +177,13 @@ def main():
         folder = Path(name)
         initialize_keys(folder, bins)
         (folder / "config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+        if args.list_agents:
+            subprocess.run(
+                [bins / "gitfab-platform", "--home", folder, "roster", "--all"],
+                check=True,
+                timeout=150,
+            )
+            return
         # Validate with the production config parser without starting Matrix sync or the worker.
         subprocess.run(
             [bins / "gitfab-platform", "--home", folder, "status"],

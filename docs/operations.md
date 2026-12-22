@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | 离线复核 | 解压包、Python 3.9+、对应的 Mac ARM64 或 Linux x86_64 | 本地验签与一致性检查，不启动服务 |
 | 隔离演练 | 上述环境、Git、Rust stable、Docker、Buildx、可执行的 Hagency Server 和匹配的 Pasion 资源 | 使用测试身份，创建私有数据库、Matrix 房间、项目、Git 示例仓库和本地镜像仓库 |
+| [房间 UI 提案](hagency-agents.md) | 项目房间、协调与读回授权、两个已绑定 Agent、agent-spec 2.0.0、Git、Node、Rust | 确认后在房间内派工，输出代码提案。没有外部 Git、镜像、发布或部署操作 |
 | 真实联调 | 获批的专用房间与账号、Linux Runner、模型、两个 Git 后端、Registry | 授权后才启动常驻服务。来自指定用户的有效审批可触发推送、PR、Release 和部署 |
 
 交付包默认不携带其他系统的可执行文件、Hagency 管理员账号、私钥或个人会话。单独复核证据无需 Docker、Git 账号或模型服务。首次构建或起新环境需能下载固定基础镜像和 Cargo.lock 对应的依赖，或提前准备缓存。
@@ -108,6 +109,8 @@ PostgreSQL 在容器内使用独立 UID 读取初始化文件。新建隔离实�
 验收清单在每个项目内分别保留最近的房间交付、房间回退、本机交付和本机回退。网页发起的本机演练没有房间回写，单独列出。签名索引、黑盒数与回退匹配只统计已核对房间签名索引的记录。当前服务可能已经更新，可在「测试项目」对照。
 
 ## 4. 正式联调前的只读准备
+
+下文的模型文件和 `adapters/* --check` 适用于独立模型适配器。复用 Hagency 已绑定的 Agent 时，按[房间 Agent 接入指南](hagency-agents.md)替换模型配置与检查。完整服务仍需 Git、Linux Runner 和 Registry。仅 UI 提案走单独的预检，不执行服务交付脚本。
 
 在受控的 Linux CPU 节点使用隔离工作账号。配置 GitCode 和 GitHub 的指定测试仓库。仅对所需组织及项目授予分支、PR、状态和 Release 权限。镜像仓库使用独立凭据。代理场景确保本机请求绕过 HTTP 代理。GitHub 可复用该执行用户已经登录的 gh，显式设置 `GITFAB_GITHUB_AUTH=gh` 即可。
 

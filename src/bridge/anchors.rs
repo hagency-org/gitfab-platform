@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 impl Bridge {
-    fn observed(&self, event: &str, sender: &str) -> Result<(Value, Value)> {
+    pub(super) fn observed(&self, event: &str, sender: &str) -> Result<(Value, Value)> {
         let endpoint = format!(
             "{}{MATRIX}/rooms/{}/event/{}",
             self.h.base,
@@ -25,6 +25,11 @@ impl Bridge {
                 && v["sender"] == sender
                 && v["room_id"] == self.h.room
                 && v["type"] == "m.room.message"
+                && v.get("state_key").is_none()
+                && v["unsigned"].get("redacted_because").is_none()
+                && v["unsigned"]["m.relations"].get("m.replace").is_none()
+                && v["content"].get("m.new_content").is_none()
+                && v["content"]["m.relates_to"]["rel_type"] != "m.replace"
                 && v["origin_server_ts"].as_i64().is_some_and(|ms| ms > 0),
             "unreadable or unexpected Matrix anchor"
         );
@@ -106,6 +111,30 @@ impl Bridge {
         Ok((root, approval, source.to_owned()))
     }
 
+    /// Check the approval with a second member before disclosing any input to a role.
+    pub(super) fn check_assignment_approval(&self, run: &Run) -> Result<()> {
+        let (_, _, source) = self.observed_decision(run)?;
+        let submitted = self
+            .store
+            .request_for(&source)?
+            .context("unknown approval card")?;
+        let (_, content) = self.observed(&source, &self.h.coordinator)?;
+        let expected = card(&submitted, "", "")?;
+        ensure!(
+            submitted.id == run.id
+                && submitted.stage == Stage::AwaitingSpec
+                && submitted.spec.digest == run.spec.digest
+                && submitted.spec.body == run.spec.body
+                && submitted.order == run.order
+                && content["io.gitfab.task.v1"]["task_id"] == run.id
+                && content["m.relates_to"]["rel_type"] == "m.thread"
+                && content["m.relates_to"]["event_id"] == run.input.root
+                && content["org.octos.approval_request"] == expected["org.octos.approval_request"],
+            "approval card does not match this Spec"
+        );
+        Ok(())
+    }
+
     /// Read the task, room events and attachment through a second member. Sign only references and times.
     ///
     /// # Errors
@@ -163,7 +192,7 @@ impl Bridge {
             let expected = card(&saved, &board, &body)?;
             ensure!(
                 linked["author"] == self.h.coordinator
-                    && linked["body"] == body
+                    && linked["body"] == body.trim()
                     && content["body"] == body
                     && content["io.gitfab.task.v1"] == expected["io.gitfab.task.v1"]
                     && content["m.relates_to"]["rel_type"] == "m.thread"

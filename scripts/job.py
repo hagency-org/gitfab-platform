@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 
 from forge_state import observe_pull
 from inventory import graph
+from order_checks import OrderError, toolchain, verify as verify_order
 from scaffold import inspect_tree, pending_prd, test_fixture_layer
 from setup import REPO, fixture_digest, sha
 
@@ -170,6 +171,16 @@ def forge(op, *args, allow_failure=False):
 
 
 def adapter(role, context, cwd):
+    if RUN.get("order") is not None:
+        from room_jobs import service_adapter
+
+        # The service adapter reads only the frozen scaffold and the current candidate.
+        origin = Path.cwd()
+        try:
+            os.chdir(cwd)
+            return service_adapter(HOME, BIN, RUN, CFG, role, context)
+        finally:
+            os.chdir(origin)
     # An operator installs each adapter once, outside all worktrees. Never run model-generated commands.
     program = Path(CFG[role]).resolve(strict=True)
     require(
@@ -515,6 +526,9 @@ def execute():
                 for line in diagnostics.splitlines()
                 if "https://" not in line and "http://" not in line
             )
+    if RUN.get("order") is not None:
+        tests["agent_spec"] = verify_order(RUN, tests, commit, OUT)
+        tests["passed"] = tests["passed"] and tests["agent_spec"]["automatic_passed"]
     digest = write(OUT / name, tests)
     checks = "none"
     review = "none"
@@ -553,6 +567,7 @@ def execute():
     write(OUT / f"comparison-{ROUND}.json", pr)
     return dict(
         sha=commit,
+        **({"agent": tests["agent"]} if RUN.get("order") is not None else {}),
         report_digest=digest,
         tests_passed=tests["passed"],
         branch=BRANCH,
@@ -865,6 +880,25 @@ def main():
     require(fixture_digest(FIX) == PROJECT["tests_digest"], "frozen cases changed")
     if LIVE:
         require(os.environ.get("GITFAB_LIVE_WRITE") == "authorized", "external publication disabled")
+    team = (CFG.get("hagency") or {}).get("agents")
+    order = RUN.get("order")
+    if (CFG.get("hagency") or {}).get("ui_only"):
+        require(order and order["ui"] and not CFG["registry"], "UI-only profile")
+    require(team == (order or {}).get("agents"), "configured team changed")
+    if order is not None:
+        require(
+            LIVE and team and RUN["input"]["matrix"]
+            and not CFG.get("implementer") and not CFG.get("reviewer"),
+            "invalid room profile",
+        )
+        if RUN["stage"] == "executing":
+            toolchain()
+        if order["ui"]:
+            from room_jobs import ui_job
+
+            result = ui_job(HOME, BIN, RUN, CFG, OUT, write, link)
+            print(json.dumps(result, ensure_ascii=False))
+            return
     result = {
         "executing": execute,
         "reviewing": review,
@@ -878,6 +912,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except OrderError as error:
+        print(json.dumps({"order_error": str(error)}))
+        sys.exit(2)
     except (
         ValueError,
         KeyError,

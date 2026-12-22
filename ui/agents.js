@@ -1,0 +1,203 @@
+"use strict";
+
+let briefId = new URL(location.href).searchParams.get("order") || "";
+let roomObservation = null;
+let checkingAgents = false;
+
+function waitingForHuman(run) {
+  return ["manual", "awaiting_spec", "needs_revision", "ui_reviewed"].includes(run.stage);
+}
+
+function activeBrief() {
+  const available = model.orders.filter((brief) =>
+    model.projects.some((project) => project.id === brief.id),
+  );
+  return available.find((brief) => brief.id === briefId) || available[0];
+}
+
+function orderText(brief) {
+  const body = `${brief.id} UI ${brief.goal}`;
+  return model.agents ? `${model.coordinator} ${body}` : body;
+}
+
+function orderTitle(r) {
+  const ui = r.ui || r.order?.ui;
+  const id = r.project?.id || r.project;
+  return ui
+    ? `UI · ${model.orders.find((b) => b.id === id)?.label || id}`
+    : r.project?.title || r.title;
+}
+
+function orderSummary(r) {
+  const b = model.delivery_checks?.unavailable ? null : r.build;
+  return `${kv("工单范围", "独立 GitFab 界面提案 · 不自动合入或部署")}
+    ${r.build && !b ? kv("提案文件", tag("证据待核对", "red")) : ""}
+    ${b ? kv("提案文件", freshLink(b.commit_url, "下载差异") + "　" + freshLink(b.pr, "源文件 JSON")) : ""}
+    ${b ? kv("自动检查", freshLink(b.report, b.tests_passed ? "范围与语法通过" : "检查未通过")) : ""}
+    ${kv("浏览器验收", tag("待人工验证", "orange"))}`;
+}
+
+function teamSummary(r) {
+  if (!r.order) return "";
+  const role = (label, name, call) => {
+    const receipt = call?.room;
+    return kv(
+      label,
+      `<code>${esc(name)}</code>${
+        receipt
+          ? `<details><summary>查看回复记录</summary><small>派工事件</small><code>${esc(receipt.request_event)}</code><small>回复事件</small><code>${esc(receipt.reply_event)}</code></details>`
+          : ""
+      }`,
+    );
+  };
+  return `${kv("执行来源", tag("Hagency 房间", "blue") + "　agent-spec 2.0")}
+    ${role("实现者", r.order.agents.implementer, r.build?.agent)}
+    ${role("审查者", r.order.agents.reviewer, r.review?.agent)}`;
+}
+
+function teamPanel() {
+  const lab = model.mode === "rehearsal";
+  const selection = model.agents;
+  const obs = roomObservation;
+  const title = selection ? "Hagency 房间 Agent" : lab ? "本地演练队伍" : "独立模型适配器";
+  const summary = selection
+    ? "只在指定房间点名协调者。确认 Spec 后，工坊依次派给实现者和审查者。"
+    : lab
+      ? "本实例使用参考实现和规则审查。你可以预览五份需求，演练不会派给真实 Agent。"
+      : "本实例的实现与审查由工坊适配器执行。使用房间 Agent 时，请启动已配置两位成员的新实例。";
+  const roles = [
+    ["协调者", model.coordinator || "未接入房间", "coordinator"],
+    ["实现者", selection?.implementer || (lab ? "参考实现" : "工坊模型"), "implementer"],
+    ["审查者", selection?.reviewer || (lab ? "规则审查" : "工坊模型"), "reviewer"],
+  ];
+  const state = !selection
+    ? tag("未绑定房间队伍", "orange")
+    : !obs
+      ? tag("已配置 · 待核对", "blue")
+      : obs.ok
+        ? tag("绑定已核对", "green")
+        : tag("绑定不可用", "red");
+  return `<section class="panel roster">
+    <div class="between"><div class="row"><h2>${title}</h2>${state}</div>
+      ${model.room ? btn("roster", checkingAgents ? "核对中…" : "核对房间绑定") : ""}</div>
+    <p>${summary}</p>
+    <div class="order-roles">${roles
+      .map(([label, id, key]) => {
+        const member = obs?.agents?.[key];
+        return `<div><small>${label}</small><strong>${esc(member?.displayName || id)}</strong>${member ? `<code>${esc(id)}</code>` : ""}</div>`;
+      })
+      .join("")}</div>
+    ${model.room ? `<div class="metadata"><span>项目房间　<code>${esc(model.room)}</code></span><span>确认人　<code>${esc(model.owner)}</code></span></div>` : ""}
+    ${
+      obs
+        ? `<div class="room-result" role="status">${time(obs.checked_ms)}　${
+            obs.ok
+              ? selection
+                ? "已确认两位成员均在房间且绑定有效。执行设备能否接单，以实际回复为准。"
+                : `协调账号在项目房间可见 ${obs.agents.available?.length ?? 0} 位 Agent。此操作不更改绑定。`
+              : esc(
+                  obs.reason === "Hagency HTTP 401 domain_object_not_authorized"
+                    ? "项目房间未登记或身份无权访问，请在 Hagency 核对。"
+                    : obs.reason,
+                )
+          }</div>`
+        : ""
+    }
+  </section>`;
+}
+
+function agentsView() {
+  const brief = activeBrief();
+  if (!brief)
+    return teamPanel() + '<section class="panel empty">当前项目没有匹配的界面需求模板。</section>';
+  const rows = model.orders.filter((b) => model.projects.some((p) => p.id === b.id));
+  const task = model.runs.find((r) => r.ui && r.project === brief.id);
+  return `${teamPanel()}
+    <div class="order-grid">
+      <section class="panel order-list"><div class="between"><h3>UI 需求</h3>${tag(`${rows.length} 个项目`)}</div>
+        ${rows
+          .map(
+            (
+              b,
+            ) => `<button type="button" data-brief="${esc(b.id)}" aria-pressed="${b.id === brief.id}">
+          <code>${esc(b.id)}</code><b>${esc(b.label)}</b></button>`,
+          )
+          .join("")}
+      </section>
+      <article class="panel order-brief">
+        <div class="between"><span class="row"><code>${esc(brief.id)}</code>${tag("agent-spec 2.0", "blue")}</span>
+          ${task ? `<button type="button" class="btn" data-order-run="${task.id}">查看工单</button>` : tag("需求模板")}</div>
+        <h2>${esc(brief.label)}</h2>
+        <p>${esc(brief.goal)}</p>
+        <h3>接口与操作范围</h3><p>${esc(brief.api)}</p>
+        <h3>待演示的操作</h3><ol>${brief.tests.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
+        <div class="dispatch-body">
+          <div class="between"><b>${model.agents ? "在 Hagency 发起" : "需求正文预览"}</b>
+            ${btn("brief-copy", model.agents ? "复制派工消息" : "复制需求正文", "primary", "copy")}</div>
+          <p id="brief-text">${esc(orderText(brief))}</p>
+          <small>${model.agents ? "在项目房间发送这一条消息，等审批卡出现后再确认。无需再点名其他 Agent。" : "当前只可准备需求。绑定房间队伍后，消息将自动带上协调账号。"} 复制不会发送。</small>
+        </div>
+      </article>
+    </div>`;
+}
+
+async function checkRoom() {
+  if (!key()) return login(checkRoom);
+  if (checkingAgents) return;
+  checkingAgents = true;
+  render();
+  try {
+    roomObservation = await api("/api/agents/check", {});
+  } catch (error) {
+    roomObservation = null;
+    toast(error.message);
+  } finally {
+    checkingAgents = false;
+    render();
+  }
+}
+
+function reviewStatus(r) {
+  return { approve: "通过", reject: "退回", blocked: "暂停" }[r.review?.verdict] || "等待";
+}
+
+function milestoneStatus() {
+  const checks = model.delivery_checks;
+  if (!checks) return "待核对";
+  if (checks.unavailable) return "证据待核对";
+  return checks.automatic_passed ? "自动检查通过" : "检查未通过";
+}
+
+function checksSummary(r) {
+  if (!r.order || !r.build) return "";
+  const checks = model.delivery_checks;
+  if (!checks || checks.unavailable) {
+    return kv(
+      "agent-spec",
+      tag("证据待核对", "red") + "　文件缺失或与本轮记录不一致，请检查原始报告。",
+    );
+  }
+  const titles = {
+    binding: "身份与版本",
+    scope: "文件范围",
+    syntax: "语法检查",
+    locked_tests: "冻结测试",
+    blackbox: "黑盒用例",
+  };
+  const labels = {
+    pass: ["通过", "green"],
+    fail: ["未通过", "red"],
+    pending: ["待演示", "orange"],
+  };
+  const passed = checks.items.filter((i) => i.verdict === "pass").length;
+  const counted = checks.items.length - checks.manual_pending;
+  const pending = checks.manual_pending ? `　${checks.manual_pending} 项待演示` : "";
+  const when = checks.round === r.round ? "" : "上轮 · ";
+  return kv(
+    "agent-spec",
+    `<details class="milestone-checks">
+    <summary>${when}${esc(checks.version)}　自动通过 ${passed}/${counted}${pending}</summary>
+    <ul>${checks.items.map((item) => `<li>${tag(...(labels[item.verdict] || ["待核对", "orange"]))}<span>${item.key ? `<b>${esc(titles[item.key] || item.key)}</b>　` : ""}${esc(item.text)}</span></li>`).join("")}</ul>
+  </details>`,
+  );
+}

@@ -322,7 +322,7 @@ def ask(role, context):
     return result, record
 
 
-def implement(data):
+def implement(data, *, responder=None):
     demo = data["project"]["id"]
     require(re.fullmatch(r"DEMO-0[1-5]", demo), "unknown project")
     prd = Path("PRD.md")
@@ -346,7 +346,7 @@ def implement(data):
             "unexpected scaffold conflict",
         )
     source = main.read_text() if main.exists() else ""
-    result, agent = ask(
+    result, agent = (responder or ask)(
         "implementer",
         {
             **data,
@@ -378,8 +378,8 @@ def implement(data):
     return {"status": "implemented", "agent": agent}
 
 
-def review(data):
-    result, agent = ask("reviewer", data)
+def review(data, *, responder=None):
+    result, agent = (responder or ask)("reviewer", data)
     require(
         set(result) == {"binding", "verdict", "reason"} and result["binding"] == data["binding"],
         "wrong reviewed version",

@@ -38,6 +38,8 @@ fn config() -> Config {
             coordinator: BOT.into(),
             token_file: "coordinator.token".into(),
             reader_token_file: "owner.token".into(),
+            agents: None,
+            ui_only: false,
         }),
         bind_port: 17866,
         public_url: "http://127.0.0.1:17866".into(),
@@ -105,6 +107,7 @@ fn apply(store: &Store, run: &Run, act: Action) -> Run {
 }
 fn build(round: u8) -> Build {
     Build {
+        agent: None,
         sha: (round + 2).to_string().repeat(40),
         report_digest: hash("c"),
         tests_passed: true,
@@ -369,6 +372,12 @@ fn only_designated_original_room_mention_is_a_request() {
     let (_tmp, store) = lab();
     assert!(!bridge::process(&store, "!other:localhost", &request()).unwrap());
     let mut invalid = vec![];
+    let mut other_room = request();
+    other_room["room_id"] = json!("!other:localhost");
+    invalid.push(other_room);
+    let mut replaced = request();
+    replaced["unsigned"] = json!({"m.relations":{"m.replace":{"event_id":"$edit"}}});
+    invalid.push(replaced);
     for sender in [BOT, "@visitor:localhost"] {
         let mut e = request();
         e["sender"] = json!(sender);

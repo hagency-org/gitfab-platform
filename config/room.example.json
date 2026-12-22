@@ -1,0 +1,20 @@
+{
+  "owner": "@human:team.example",
+  "hagency": {
+    "base": "https://team.example",
+    "room": "!test:team.example",
+    "project": "prj_replace",
+    "coordinator": "@gitfab_coordinator:team.example",
+    "token_file": "~/.config/gitfab/coordinator.token",
+    "reader_token_file": "~/.config/gitfab/reader.token",
+    "ui_only": true,
+    "agents": {
+      "implementer": "@_hagency_impl:team.example",
+      "reviewer": "@_hagency_review:team.example"
+    }
+  },
+  "registry": null,
+  "public_url": "http://127.0.0.1:17870",
+  "bind_port": 17870,
+  "timeout_secs": 1400
+}

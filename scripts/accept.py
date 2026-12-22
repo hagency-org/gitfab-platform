@@ -363,6 +363,8 @@ class Acceptance:
         return result
 
     def preflight(self, selected):
+        require(not (self.cfg.get("hagency") or {}).get("ui_only"),
+                "UI proposals cannot be used as service acceptance evidence")
         self.phase = "tools"
         env = self.report["environment"]
         require(
@@ -437,12 +439,18 @@ class Acceptance:
         if self.mode == "live":
             self.phase = "agent_configuration"
             self.report["agent_configuration"] = []
+            agents = self.cfg["hagency"].get("agents")
             for role in ("implementer", "reviewer"):
-                require(
-                    Path(self.cfg[role]).resolve() == (REPO / "adapters" / role).resolve(),
-                    "unexpected adapter",
-                )
-                invoke(REPO / "adapters" / role, "--check")
+                if agents:
+                    member = result["hagency"]["agents"][role]
+                    require(member["bindingState"] == "active" and member["puppetMxid"] == agents[role]
+                            and self.cfg.get(role) is None, "room agent not available")
+                else:
+                    require(
+                        Path(self.cfg[role]).resolve() == (REPO / "adapters" / role).resolve(),
+                        "unexpected adapter",
+                    )
+                    invoke(REPO / "adapters" / role, "--check")
                 self.report["agent_configuration"].append(role)
         self.report["output_scope"] = "read_only"
 

@@ -257,6 +257,13 @@ impl Store {
                 "project baseline/configuration changed"
             );
         }
+        if matches!(
+            action,
+            Action::Start(_) | Action::Human(_) | Action::Built(_) | Action::Reviewed(_)
+        ) {
+            run.check_order(self.config.agents())?;
+            ensure!(!self.config.ui_only() || run.ui_order(), "UI-only profile");
+        }
         if matches!(action, Action::Human(_)) {
             ensure!(actor == self.config.owner, "wrong approver");
         }

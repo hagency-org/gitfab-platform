@@ -156,6 +156,7 @@ fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
             now.id == run.id
                 && now.version == n
                 && now.mode == run.mode
+                && now.order == run.order
                 && now.input == run.input
                 && now.project == run.project,
             "context changed at revision {n}"
@@ -164,6 +165,7 @@ fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
             now.spec.digest == digest(&(&now.id, &now.project, now.spec.revision, &now.spec.body))?,
             "Spec digest mismatch"
         );
+        now.check_order(run.order.as_ref().map(|o| &o.agents))?;
         let output = digest(&state)?;
         let t = iter.next().context("missing task event")?;
         let m = iter.next().context("missing memory event")?;
@@ -488,6 +490,7 @@ fn verify_files(files: &Files, keys: &Path) -> Result<Value> {
         "test report or deployed image differs"
     );
     check_source(get(files, "release.tar.gz")?, &run, &tests)?;
+    run.check_report(b, &tests)?;
     let passed = count_cases(&tests)?;
     let pr = read(files, &format!("comparison-{}.json", run.round))?;
     match run.mode {

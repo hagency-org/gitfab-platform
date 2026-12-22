@@ -34,7 +34,9 @@ class Profiles(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     dict(
-                        role=role, model="local-" + role, endpoint="http://127.0.0.1:1/chat/completions"
+                        role=role,
+                        model="local-" + role,
+                        endpoint="http://127.0.0.1:1/chat/completions",
                     )
                 )
             )
@@ -83,6 +85,47 @@ class Profiles(unittest.TestCase):
             self.assertNotEqual(run.returncode, 0)
             self.assertIn("operations disabled", run.stderr)
         self.assertNotEqual(self.profile().returncode, 0)
+
+    def test_room_profiles_do_not_need_provider_credentials(self):
+        for role in ("implementer", "reviewer"):
+            (self.root / (role + ".json")).unlink()
+        self.cfg["hagency"]["agents"] = {
+            "implementer": "@_hagency_impl:example.invalid",
+            "reviewer": "@_hagency_review:example.invalid",
+        }
+        p = self.profile()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        output = json.loads((self.home / "config.json").read_text())
+        self.assertIsNone(output["implementer"])
+        self.assertIsNone(output["reviewer"])
+        self.assertEqual(output["hagency"]["agents"], self.cfg["hagency"]["agents"])
+
+    def test_ui_only_no_registry_or_service_baseline(self):
+        self.cfg["hagency"].update(ui_only=True, agents={"implementer": "@a:x", "reviewer": "@b:x"})
+        path = self.root / "ui.json"
+        args = (
+            sys.executable,
+            ROOT / "scripts/live_setup.py",
+            "--home",
+            self.home,
+            "--config",
+            path,
+            "--bin-dir",
+            BIN.parent,
+            "--source-commit",
+            "e" * 40,
+        )
+        path.write_text(json.dumps(self.cfg))
+        self.assertNotEqual(self.invoke(*args).returncode, 0)
+        self.cfg["registry"] = None
+        path.write_text(json.dumps(self.cfg))
+        p = self.invoke(*args)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        result = json.loads((self.home / "config.json").read_bytes())
+        self.assertTrue(result["hagency"]["ui_only"])
+        self.assertFalse(result["registry"])
+        self.assertEqual(len(result["projects"]), 5)
+        self.assertEqual({r["baseline"] for r in result["projects"]}, {"e" * 40})
 
     def test_baseline_or_identity_mismatch(self):
         self.target["tests_digest"] = "sha256:" + "0" * 64

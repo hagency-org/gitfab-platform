@@ -41,3 +41,11 @@ CREATE TRIGGER IF NOT EXISTS checklist_immutable BEFORE UPDATE ON checklist_log
 BEGIN SELECT RAISE(ABORT,'append only'); END;
 CREATE TRIGGER IF NOT EXISTS checklist_no_delete BEFORE DELETE ON checklist_log
 BEGIN SELECT RAISE(ABORT,'append only'); END;
+
+-- One Matrix transaction per job attempt. No message bodies or credentials.
+CREATE TABLE IF NOT EXISTS assignments(
+ id TEXT PRIMARY KEY, run TEXT NOT NULL REFERENCES runs(id),
+ version INTEGER NOT NULL, prompt_digest TEXT NOT NULL,
+ request_event TEXT UNIQUE, reply_event TEXT UNIQUE, response_digest TEXT,
+ UNIQUE(run,version)
+);

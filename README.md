@@ -46,6 +46,12 @@ sample=acceptance/fixtures/DEMO-05
 
 第一条命令应返回 `"ok": true` 和 `"signed": 4`。第二条命令应返回 `"unique_events": 4` 和 `"token_total": 13`。将验签输入换成 `tampered.jsonl` 可以观察篡改检测。测试公钥只用于这组样例，实际交付请从独立可信渠道取得公钥。详见[事件格式和签名规则](crates/gitfab-events/README.md)。
 
+## 用 Hagency 已绑定的 Agent 派工
+
+打开工作台的 **Agent 与派工**，可以核对房间身份、查看五个项目的 UI 需求和验收步骤。离线演练只预览需求，接入房间后才会生成带协调账号的消息。复制不会发送。
+
+按[房间 Agent 接入指南](docs/hagency-agents.md)在独立实例中配置实现者和审查者。模型与设备由 Hagency 管理。GitFab 只接收指定 Human 的任务，回读确认卡后分角色派工。两位 Agent 和 agent-spec 2.0.0 使用同一份 Spec，授权失效时停止派工。仅 UI 提案模式无需 Git 平台、模型或镜像仓库凭据，不会发布或部署。
+
 ## 一项需求如何交付
 
 1. **立项**　协调账号接收房间里的请求，为同一条消息关联流程、讨论线程和看板卡片。
