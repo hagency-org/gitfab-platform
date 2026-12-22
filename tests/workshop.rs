@@ -848,3 +848,27 @@ fn supervisor_and_dashboard_share_one_wal_connection() {
     let (_, events, context) = store.verify(&r.id).unwrap();
     assert!(store.git_matches(&r.id, &events, &context).unwrap());
 }
+
+// @spec: monitoring/replay
+#[test]
+fn replay_uses_only_the_verified_selected_version() {
+    let (_tmp, store) = lab();
+    let first = store.submit(input()).unwrap();
+    let second = apply(&store, &first, approval(&first, true));
+    let third = apply(&store, &second, Action::Start(Job::Execute));
+    let mut selected = store.snapshot(&third.id).unwrap();
+    let latest = store.monitoring(&selected).unwrap();
+    assert_eq!(latest["tokens"], third.tokens);
+    assert_eq!(latest["verified"], true);
+    assert!(latest["timing"]["releaseMs"].is_null());
+    selected.run = store.view_at(&third.id, first.version).unwrap();
+    assert!(store.monitoring(&selected).is_err());
+    selected.events.truncate(first.version as usize);
+    let replay = store.monitoring(&selected).unwrap();
+    assert_eq!(replay["tokens"], first.tokens);
+    assert_ne!(replay["ledger"], latest["ledger"]);
+    assert!(replay["timing"]["confirmedMs"].is_null());
+    assert_eq!(replay["timing"]["elapsedMs"], 0);
+    selected.events[0]["delta"] = serde_json::json!(55);
+    assert!(store.monitoring(&selected).is_err());
+}

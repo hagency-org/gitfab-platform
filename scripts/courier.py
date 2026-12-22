@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 import increment_gate
+import node_status
 from order_checks import OrderError
 from runner_link import (
     MAX_PACKET,
@@ -305,6 +306,9 @@ def submit(home, config, run):
 def coordinator(home, binary, request):
     """The only dispatch endpoint. Expose it over local stdin/stdout, never through the web UI."""
     require(request.get("schema") == VERSION, "bad request")
+    if request.get("op") in ("challenge", "report"):
+        profile = strict(private(home / "config.json").read_bytes())
+        return node_status.office(home, request, sha(encode(node_scope(home, profile))))
     if request.get("op") == "status":
         require(set(request) == {"schema", "op"}, "invalid status request")
         profile = strict(private(home / "config.json").read_bytes())
@@ -444,7 +448,7 @@ def work(home, binary):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("endpoint", "export", "probe", "once", "serve")
+        "action", choices=("endpoint", "export", "probe", "measure", "once", "serve")
     )
     parser.add_argument("--home", required=True, type=Path)
     parser.add_argument("--bin-dir", required=True, type=Path)
@@ -466,8 +470,16 @@ def main():
         require(len(response) <= MAX_PACKET, "response exceeds transport limit")
         sys.stdout.buffer.write(response)
         return
+    if args.action == "measure":
+        config = strict(private(home / "worker.json").read_bytes())
+        result = node_status.measure(config, accepted_scope(home, config), VERSION)
+        print(encode(result).decode())
+        return
     with (home / "delivery.lock").open("a") as lease:
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.action == "serve":
+            config = strict(private(home / "worker.json").read_bytes())
+            node_status.start(config, accepted_scope(home, config), VERSION)
         while True:
             try:
                 busy = work(home, binary)

@@ -1,4 +1,6 @@
 //! SQLite is the transaction boundary. The signed Git journal and Hagency are projections.
+mod monitor;
+pub(crate) mod signals;
 use crate::{
     Config, digest,
     domain::{Action, Change, Intake, Run, Stage},
@@ -22,6 +24,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
+
+type HistoryBatch = (u32, String, String, String);
 
 #[derive(Clone)]
 pub struct Store {
@@ -503,23 +507,40 @@ impl Store {
     /// # Errors
     /// Rejects signature, identity, digest, revision and ledger mismatches.
     pub fn verify(&self, id: &str) -> Result<(Value, String, String)> {
-        let (run, batches) = {
-            let mut c = self.conn()?;
-            let tx = c.transaction()?;
-            let run = read_run(&tx, id)?;
-            let mut stmt=tx.prepare("SELECT revision,payload,batch,snapshot FROM history WHERE run=?1 ORDER BY revision")?;
-            let batches = stmt
-                .query_map([id], |row| {
-                    Ok((
-                        row.get::<_, u32>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            (run, batches)
+        self.verify_history(id, None)
+    }
+
+    fn history_batches(&self, id: &str, chosen: Option<&Run>) -> Result<(Run, Vec<HistoryBatch>)> {
+        let mut c = self.conn()?;
+        let tx = c.transaction()?;
+        let current = read_run(&tx, id)?;
+        let run = if let Some(earlier) = chosen {
+            ensure!(
+                earlier.version > 0
+                    && earlier.version <= current.version
+                    && earlier.id == current.id,
+                "unsupported replay"
+            );
+            earlier.clone()
+        } else {
+            current
         };
+        let mut stmt=tx.prepare("SELECT revision,payload,batch,snapshot FROM history WHERE run=?1 AND (?2 IS NULL OR revision<=?2) ORDER BY revision")?;
+        let batches = stmt
+            .query_map(params![id, chosen.map(|r| r.version)], |row| {
+                Ok((
+                    row.get::<_, u32>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((run, batches))
+    }
+
+    fn verify_history(&self, id: &str, chosen: Option<&Run>) -> Result<(Value, String, String)> {
+        let (run, batches) = self.history_batches(id, chosen)?;
         let mut ring = Keyring::default();
         ring.insert("workshop", &self.public_key)?;
         let mut all = vec![];

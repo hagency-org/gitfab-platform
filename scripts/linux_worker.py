@@ -200,6 +200,10 @@ def handle(message, home, binary, config):
         and platform.machine() == "x86_64",
         "a Linux x86_64 runner is required",
     )
+    if message.get("op") == "probe":
+        import node_status
+
+        return node_status.reply(message, config)
     if message.get("op") == "baseline":
         return baseline_check(message, home, config)
     project = check_request(message, config)

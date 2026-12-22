@@ -49,3 +49,15 @@ CREATE TABLE IF NOT EXISTS assignments(
  request_event TEXT UNIQUE, reply_event TEXT UNIQUE, response_digest TEXT,
  UNIQUE(run,version)
 );
+
+-- Sanitized observations made with the independent Matrix reader. Never decisions.
+CREATE TABLE IF NOT EXISTS assignment_observations(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  assignment TEXT NOT NULL REFERENCES assignments(id), event TEXT NOT NULL UNIQUE,
+  signed TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS assignment_trace ON assignment_observations(assignment,seq);
+CREATE TRIGGER IF NOT EXISTS assignment_observations_frozen BEFORE UPDATE ON assignment_observations
+BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TRIGGER IF NOT EXISTS assignment_observations_keep BEFORE DELETE ON assignment_observations
+BEGIN SELECT RAISE(ABORT,'append only'); END;

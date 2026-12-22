@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -189,6 +190,64 @@ class RoomOrders(unittest.TestCase):
 
     @unittest.skipUnless(
         SPEC and shutil.which("node"), "set AGENT_SPEC_BIN to agent-spec 2.0.0 and install Node"
+    )
+    def test_structured_rejection_is_read_back_and_never_retried_automatically(self):
+        self.cmd("sync")
+        self.room.answer(self.submit("DEMO-01"))
+        self.cmd("sync")
+
+        def events(request):
+            root = request["event_id"]
+
+            def notify(actor, key, kind):
+                self.room.event(
+                    actor,
+                    {
+                        "msgtype": "m.notice",
+                        "body": "secret body",
+                        "m.relates_to": {"rel_type": "m.thread", "event_id": root},
+                        "org.hagency.request_event_id": key,
+                        "org.hagency.request_notice": {
+                            "version": 1,
+                            "kind": kind,
+                            "requestEventId": key,
+                            "deviceState": "unassigned",
+                            "deviceName": "private laptop",
+                            "observedAtMs": 31,
+                        },
+                    },
+                )
+
+            notify(REVIEW, root, "failed")
+            notify(IMPL, "$other", "expired")
+            notify(IMPL, root, "waiting")
+            notify(IMPL, root, "rejected")
+
+        self.room.respond = events
+        stopped = self.cmd("step")
+        self.assertEqual(stopped["stage"], "manual")
+        self.cmd("sync")
+        self.assertIsNone(self.cmd("step"))
+        with sqlite3.connect(self.home / "workshop.sqlite") as conn:
+            rows = [
+                s[0]
+                for s in conn.execute(
+                    "SELECT signed FROM assignment_observations ORDER BY seq"
+                )
+            ]
+            self.assertEqual(
+                conn.execute("SELECT count(*) FROM assignments").fetchone()[0], 1
+            )
+        self.assertEqual(
+            [json.loads(s)["observation"]["state"] for s in rows],
+            ["dispatched", "waiting", "rejected"],
+        )
+        self.assertNotIn("private laptop", str(rows))
+        self.assertNotIn("secret body", str(rows))
+
+    @unittest.skipUnless(
+        SPEC and shutil.which("node"),
+        "set AGENT_SPEC_BIN to agent-spec 2.0.0 and install Node",
     )
     def test_wrong_spec_stops_before_review(self):
         self.cmd("sync")

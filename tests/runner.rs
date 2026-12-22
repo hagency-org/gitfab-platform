@@ -107,3 +107,18 @@ fn incremental_http_operations_preserve_provenance_and_state() {
 fn cli_reports_are_bound_to_tag_ancestry_and_original_signed_rows() {
     promotion_suite("Tools");
 }
+
+// @spec: monitoring/display
+#[test]
+fn status_widgets_distinguish_awaiting_work_from_observed_processing() {
+    let test = Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .arg("tests/monitoring.cjs")
+        .output()
+        .unwrap();
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stderr)
+    );
+}

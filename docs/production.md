@@ -59,6 +59,22 @@ python3 -B scripts/courier.py export --home "$COORD" --bin-dir "$BIN" > "$WORK/w
 - 先在工作站执行 `python3 -B scripts/courier.py probe --home "$WORKER" --bin-dir "$BIN"`，比对主机、项目和签名指纹。探测成功不代表角色有授权。
 - 确认身份、凭据、默认分支、模型与费用授权后，协调进程使用 `GITFAB_DISPATCH=private` 和 `GITFAB_LIVE_WRITE=authorized` 运行 `gitfab-platform --home "$COORD" serve`。代码工作站使用同样的显式写权限运行 `python3 -B scripts/courier.py serve --home "$WORKER" --bin-dir "$BIN"`。工作站不设置 `GITFAB_DISPATCH=private`。监控两端错误和访问范围。首次同步建立游标，收到就绪信号后再发新消息。
 
+### 验证节点与回放
+
+在工作站将复核后的导出文件保存为 `$WORKER/worker.json`，两个公钥保存为 `$WORKER/keys/workshop.pub` 和 `$WORKER/keys/runner.pub`。Linux 上的 `runner.json` 可以从同一个已核实文件生成。下列命令在私有目录中新建文件，此时只准备公开配置，不复制密钥、令牌或 SSH 配置。
+
+```sh
+umask 077
+jq -e '.mode == "live" and .platform == "linux/amd64" and (.registry | length > 0) and (.projects | length == 5) and (.nodes.image | test("^sha256:[0-9a-f]{64}$"))' "$WORKER/worker.json" &&
+  (set -C; jq '{mode, platform, registry, projects, public_url, image: .nodes.image}' "$WORKER/worker.json" > "$WORKER/runner.json")
+```
+
+独立核对五个仓库、分支、提交、执行端口、发布仓库和镜像 ID，再用经过认证的连接传送至执行机的私有主目录。不要覆盖执行中的任务配置。同步原有固定测试和部署状态，在 Linux 的固定入口运行 `python3 -B scripts/linux_worker.py "$RUNNER_HOME" "$BIN"`。协调主机、工作站和执行机各自使用本机的程序目录。
+
+工作站可调用 `python3 -B scripts/courier.py measure --home "$WORKER" --bin-dir "$BIN"` 单次测量完整路径。常驻 `serve` 在工作时也会探测，每轮结束后等 15 秒。协调主机用本机时钟计时，一次性随机数只供当次上报。超过 45 秒、项目或公钥变更、计时异常都会取消在线标识。Linux 仅核对固定镜像是否存在。若测量进程自身位于 tmux，只记录对应会话和窗格编号，无法据此判断其他 Agent 的运行状态。
+
+打开协调服务 `/?view=monitor`，查看已核验的签名事件、任务耗时、工坊计量及部署回执。Hagency 的结构化等待、处理、投递、异常通知需要与原派工、线程、角色和第二身份读回一致。它们不能替代实现结果、审查或 Human 的决定。执行失败或结果不确定时先核对原任务，禁止依据单次离线提示重新派工。选择历史事件可以核对截至该版本的证据。此时隐藏实时节点、后续事件、当前投递错误与其他任务，点击“回到最新”恢复监控。交付页面和公开汇总页不提供审批入口。
+
 ## 4. 在 Hagency 逐项执行
 
 确认人在工作空间的已授权项目频道中发送新消息，使用客户端实际的账号提及。以 `@协调账号 DEMO-01 核对当前运行版本和上一次签名发布的差异` 为例。查看原线程与项目卡片，确认实现者、审查者、需求版本、行为边界、用例、基线和摘要。在原审批卡确认当前 Spec。修改需求后重新确认新版本。不要把下载的预览文件、普通文本或旧审批用作授权。
@@ -118,6 +134,6 @@ mini 只重载独立的 `gitfab-delivery`，用 `--home "$PORTAL" --worker "$PRI
 
 ## 6. 验证与移交
 
-- 运行 `cargo test --workspace --locked`、`python3 -B -m unittest discover -s tests`、`agent-spec verify promotion`。自动测试覆盖 [六项发布规则](../milestones/promotion.md)。
+- 准备 Rust、Python 3、Node.js 和 agent-spec 2.0。运行 `agent-spec verify monitoring`、`cargo test --workspace --locked`、`python3 -B -m unittest discover -s tests`、`agent-spec verify promotion`。自动测试覆盖 [六项发布规则](../milestones/promotion.md)。
 - 安装 Chrome 和 Playwright Core 后，`node tests/promotion.cjs` 在离线环境验证新版视图。`node tests/readiness.cjs http://127.0.0.1:17912/ --prepared` 针对仍使用历史版本且已生成草稿的准备环境，会在 Linux 建立两个隔离的短期清单。两种测试均无法代替业务签收。
 - 保留真实任务链接、签名、PR、合入结果、部署和回退观察。签收记录按项目分开归档，记录复核人、时间和未决差异。完整证据包仅通过授权渠道交付。公开大屏只使用允许发布的汇总数据。

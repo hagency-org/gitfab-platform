@@ -149,6 +149,7 @@ function nav() {
 async function api(path, data, token = key()) {
   const reply = await fetch(path, {
     cache: "no-store",
+    ...(path.startsWith("/api/state?monitor=1") ? { signal: AbortSignal.timeout(7000) } : {}),
     ...(data
       ? {
           method: "POST",
@@ -209,6 +210,8 @@ function roleLabel() {
   $("role").textContent = key() ? "操作员 · 退出" : "只读 · 登录";
 }
 function status() {
+  if(view==="monitor" && revision) return '<span class="live off">历史回放</span>';
+  if(view==="monitor" && model.monitorOffline) return '<span class="live off">连接中断</span>';
   if (model.showcase)
     return '<div class="row chips"><span class="live">演练回执 · 只读</span><span class="live off">未连接派工</span></div>';
   const m = model.matrix;
@@ -429,45 +432,6 @@ function detail(s) {
 function selectTask() {
   return `<select id="switch" aria-label="选择任务">${model.runs.map((r) => `<option value="${r.id}" ${current === r.id ? "selected" : ""}>${esc(r.project)} · ${r.id.slice(-8)} · ${esc(r.status)}</option>`).join("")}</select>`;
 }
-function monitor(s) {
-  if (!s) return detail(null);
-  const r = s.run,
-    d = r.restored || r.rollback || r.deployment;
-  const agents = [
-    ["Coordinator", model.coordinator || "房间接入", model.matrix === "ready" ? "已连接" : "未接入"],
-    ["Supervisor", "任务编排", r.stage === "manual" ? "暂停" : ["ui_reviewed","complete","rolled_back"].includes(r.stage) ? "已结束" : "运行中"],
-    [
-      r.mode === "rehearsal" ? "Fixture" : "Implementer",
-      r.order?.agents.implementer || "实现与测试",
-      r.stage === "executing" ? "执行中" : r.build ? "已执行" : "等待",
-    ],
-    [
-      r.mode === "rehearsal" ? "Rules" : "Reviewer",
-      r.order?.agents.reviewer || (r.mode === "rehearsal" ? "规则审查" : "独立审查"),
-      r.stage === "reviewing" ? "审查中" : reviewStatus(r),
-    ],
-    r.order?.ui ? ["agent-spec", "界面提案 · 2.0", milestoneStatus()] : model.native_demo ? ["macOS", "mini 原生应用", "可探活"] : ["Linux Runner", "容器部署", d ? "已记录回执" : r.stage === "deploying" ? "部署中" : "等待"],
-  ];
-  let sum = 0;
-  const totals = s.events.map((e) => (sum += e.delta));
-  const max = Math.max(...totals, 1);
-  const points = totals.map((x, i) => [
-    10 + (i * 400) / Math.max(1, totals.length - 1),
-    96 - (x * 80) / max,
-  ]);
-  return `<div class="panel detail focusbox"><div class="between"><div class="row">${selectTask()}${chip(r.stage)}${revision ? btn("now", "回到最新") : ""}</div><small>${revision ? "回放 v" + revision : "更新于 " + time(model.now)}</small></div>
- <h2>${esc(orderTitle(r))}</h2>${stagesUI(r)}</div>
- <div class="monitor"><div class="panel slab"><h3>执行队伍</h3>${agents.map(([name, role, state]) => `<div class="agent"><span>${name[0]}</span><div><b>${esc(name)}</b><small>${esc(role)}</small></div>${tag(state, ["已连接","已结束","已执行","通过","自动检查通过","已记录回执"].includes(state) ? "green" : ["暂停","退回","检查未通过","证据待核对"].includes(state) ? "orange" : "")}</div>`).join("")}</div>
- <div class="panel slab"><div class="between"><h3>签名事件</h3>${tag(s.events.filter((e) => e.key_event).length + " 个关键事件", "blue")}</div>${timeline(s, 7)}</div>
- <div class="panel slab"><div class="between"><h3>Open Token</h3><strong>${r.tokens}</strong></div><svg class="chart" viewBox="0 0 420 110" role="img" aria-label="演示计量累计曲线"><path d="M10 16H410M10 56H410M10 96H410" stroke="#364356" stroke-dasharray="4 6"/><polyline points="${points.map((p) => p.join(",")).join(" ")}" stroke="#ff8658" stroke-width="3.5" fill="none"/>${points.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="4" fill="#ff8658"/>`).join("")}</svg>
- <div class="between"><h3>${r.order?.ui ? "界面提案" : model.native_demo ? "历史部署回执" : "部署回执"}</h3>${runtimeButton(r)}</div>${d ? kv("版本", esc(d.tag)) + kv("提交", short(d.sha, 13)) + kv("部署时探活", d.healthy ? tag("已通过", "green") : tag("失败", "red")) : r.order?.ui ? orderSummary(r) : `<p class="blank">等待部署</p>`}</div></div>
- <div class="projects">${model.projects
-   .map((p) => {
-     const task = model.runs.find((t) => t.project === p.id);
-     return `<button class="panel" ${task ? 'data-run="' + task.id + '"' : "disabled"}><small>${p.id}</small><b>${esc(p.title)}</b>${task ? chip(task.stage) : tag("未运行")}</button>`;
-   })
-   .join("")}</div>`;
-}
 function artifact(name, download = false) {
   return (
     "/api/artifact?" +
@@ -554,9 +518,12 @@ function render() {
           ? audit(s)
           : studio();
 }
+let monitorFetch = 0;
 async function refresh() {
   const tick = ++seq;
+  if (view === "monitor") monitorFetch = tick;
   const q = new URLSearchParams();
+  if (view==="monitor") q.set("monitor","1");
   if (current && (!follow || revision)) q.set("run", current);
   if (revision) q.set("revision", revision);
   try {
@@ -596,10 +563,17 @@ async function refresh() {
     }
     if (tick === seq) {
       const { scrollLeft = 0, scrollTop = 0 } = $("items") || {};
+      const timeList = document.querySelector(".monitor .timeline");
+      const keepOffset = timeList?.dataset.version === [current, revision].join("/") ? timeList.scrollTop : 0;
       const focusedProject = document.activeElement?.dataset.project;
       const opened = [...document.querySelectorAll(".audit details")].map((e) => e.open);
       render();
       $("items")?.scrollTo(scrollLeft, scrollTop);
+      const history = document.querySelector(".monitor .timeline");
+      if (history) {
+        history.dataset.version = [current, revision].join("/");
+        if (keepOffset) history.scrollTop = keepOffset;
+      }
       if (focusedProject !== undefined) {
         for (const button of document.querySelectorAll(".project-picker button")) {
           if (button.dataset.project === focusedProject) button.focus({ preventScroll: true });
@@ -611,13 +585,20 @@ async function refresh() {
         });
     }
   } catch (error) {
-    if (!model && current) {
+    if (tick !== seq) return;
+    if (!model && current && view !== "monitor") {
       current = "";
       revision = null;
       nav();
       return refresh();
     }
+    if(tick===seq && view==="monitor" && model){
+      model.monitorOffline=true;
+      render();
+    }
     toast("无法获取任务状态，正在重试。");
+  } finally {
+    if (monitorFetch === tick) monitorFetch = 0;
   }
 }
 function dialog(title, content, submit, task, after) {
@@ -910,7 +891,9 @@ function connect() {
     online = true;
     refresh();
   };
-  socket.onmessage = () => refresh();
+  socket.onmessage = () => {
+    if (view !== "monitor" || (!revision && !monitorFetch)) refresh();
+  };
   socket.onclose = () => {
     online = false;
     if (model) headline();
@@ -920,5 +903,9 @@ function connect() {
 refresh();
 connect();
 setInterval(() => {
-  if (!online) refresh();
+  if (!online && view !== "monitor") refresh();
 }, 5000);
+// Observations from a separate Matrix reader use their own database connection.
+setInterval(() => {
+  if (!document.hidden && view === "monitor" && !monitorFetch && (!revision || model?.monitorOffline)) refresh();
+}, 3000);
