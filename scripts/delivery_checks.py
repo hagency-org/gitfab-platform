@@ -71,8 +71,9 @@ def validate(receipt, project, commit, tree, spec, image):
     return "success"
 
 
-def token():
-    if os.environ.get("GITFAB_GITHUB_AUTH") == "gh":
+def token(backend="github"):
+    require(backend in ("github", "gitcode"), "invalid provider")
+    if backend == "github" and os.environ.get("GITFAB_GITHUB_AUTH") == "gh":
         raw = subprocess.run(
             ["gh", "auth", "token", "--hostname", "github.com"],
             capture_output=True,
@@ -81,7 +82,7 @@ def token():
         ).stdout.decode()
     else:
         path = Path(
-            os.environ.get("GITFAB_GITHUB_TOKEN_FILE", Path.home() / ".config/gitfab/github-token")
+            os.environ.get(f"GITFAB_{backend.upper()}_TOKEN_FILE", Path.home() / f".config/gitfab/{backend}-token")
         )
         require(
             path.is_file()
@@ -89,11 +90,11 @@ def token():
             and path.stat().st_uid == os.getuid()
             and path.stat().st_mode & 0o077 == 0
             and path.stat().st_size < 4096,
-            "unsafe GitHub credential",
+            "unsafe forge credential",
         )
         raw = path.read_text()
     value = raw.strip()
-    require(value and not re.search(r"\s", value), "invalid GitHub credential")
+    require(value and not re.search(r"\s", value), "invalid forge credential")
     return value
 
 
@@ -120,37 +121,100 @@ def github(repo, tail, data=None):
         raise ValueError(f"GitHub status request returned {exc.code}") from None
 
 
-def publish(code, project, number, commit, spec, image, receipt, *, call=github):
+def _pull(project, number, commit, call):
     require(project["backend"] == "github" and type(number) is int and number > 0, "invalid GitHub PR")
     require(SHA.fullmatch(commit), "invalid commit")
-    tree = git(code, "rev-parse", commit + "^{tree}").decode().strip()
-    state = validate(receipt, project, commit, tree, spec, image)
     repo = project["repo"]
     pull = call(repo, f"/pulls/{number}")
     require(
-        pull["number"] == number
-        and pull["state"] == "open"
+        type(pull["number"]) is int
+        and pull["number"] == number
         and pull["head"]["sha"] == commit
         and pull["head"]["repo"]["full_name"].lower() == repo.lower()
         and pull["base"]["ref"] == project["branch"]
         and pull["base"]["repo"]["full_name"].lower() == repo.lower(),
         "unexpected pull request target or commit",
     )
-    digest = sha(json.dumps(receipt, separators=(",", ":"), sort_keys=True).encode())
-    status = {
+    return pull
+
+
+def _status(receipt, state):
+    # The public status has used sorted, ASCII-escaped JSON from its first version.
+    digest = sha(json.dumps(receipt, separators=(",", ":"), sort_keys=True, allow_nan=False).encode())
+    return digest, {
         "context": CONTEXT,
         "state": state,
         "description": f"Linux x86_64 / Cargo + agent-spec 2.0.0 / receipt {digest}",
     }
 
-    def latest():
-        entries = call(repo, f"/commits/{commit}/statuses?per_page=100")
-        return next((entry for entry in entries if entry["context"] == CONTEXT), {})
 
-    def matches(entry):
-        return all(entry.get(k) == v for k, v in status.items())
+def latest_status(repo, commit, call):
+    entries = call(repo, f"/commits/{commit}/statuses?per_page=100")
+    require(isinstance(entries, list) and len(entries) <= 100, "invalid commit statuses")
+    # GitHub returns newest first. Never search past a newer conflicting result.
+    for entry in entries:
+        require(isinstance(entry, dict) and isinstance(entry.get("context"), str), "invalid check context")
+        if entry["context"].casefold() == CONTEXT:
+            return entry
+    return {}
 
-    if not matches(latest()):
-        require(matches(call(repo, f"/statuses/{commit}", status)), "status write not acknowledged")
-        require(matches(latest()), "GitHub status has not propagated")
+
+def _matches(entry, status):
+    return all(entry.get(k) == v for k, v in status.items())
+
+
+def publish(code, project, number, commit, spec, image, receipt, *, call=github):
+    require(SHA.fullmatch(commit), "invalid commit")
+    tree = git(code, "rev-parse", commit + "^{tree}").decode().strip()
+    state = validate(receipt, project, commit, tree, spec, image)
+    repo = project["repo"]
+    pull = _pull(project, number, commit, call)
+    require(pull["state"] == "open" and not pull.get("merged"), "closed pull request")
+    _, status = _status(receipt, state)
+    if not _matches(latest_status(repo, commit, call), status):
+        require(_matches(call(repo, f"/statuses/{commit}", status), status), "status write not acknowledged")
+        require(_matches(latest_status(repo, commit, call), status), "GitHub status has not propagated")
     return status
+
+
+def confirm(project, number, branch, commit, receipt, *, merged, call=github):
+    """Read back an already validated receipt. Never write or replace a status."""
+    repo = project["repo"]
+    require(
+        type(merged) is bool
+        and isinstance(branch, str) and branch
+        and receipt.get("repo") == repo
+        and receipt.get("sha") == commit
+        and receipt.get("project") == project["id"]
+        and receipt.get("verified") is True
+        and type(receipt.get("exit_code")) is int and receipt["exit_code"] == 0,
+        "not a successful receipt for this project",
+    )
+    pull = _pull(project, number, commit, call)
+    require(
+        pull["state"] == ("closed" if merged else "open")
+        and pull.get("merged") is merged
+        and pull["head"]["ref"] == branch,
+        "unexpected GitHub branch or merge state",
+    )
+    current = latest_status(repo, commit, call)
+    return proof(repo, number, commit, receipt, current)
+
+
+def proof(repo, number, commit, receipt, current):
+    """Project one observed check into the private record, discarding actor details."""
+    digest, status = _status(receipt, "success")
+    require(
+        _matches(current, status) and type(current.get("id")) is int and current["id"] > 0,
+        "latest GitHub check does not match this Linux receipt",
+    )
+    return {
+        "schema": "gitfab.github-check.v1",
+        "repo": repo,
+        "number": number,
+        "sha": commit,
+        "state": "success",
+        "context": CONTEXT,
+        "status_id": current["id"],
+        "receipt_digest": digest,
+    }

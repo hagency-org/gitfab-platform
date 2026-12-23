@@ -687,6 +687,10 @@ def review():
     elif checks == "pending" or (PRODUCTION and not production_ready(checks, platform_review)):
         decision = dict(verdict="blocked", reason="等待平台检查完成。")
     elif LIVE:
+        if PRODUCTION and BACKEND == "github":
+            delivery_checks.confirm(
+                PROJECT, pull["number"], BRANCH, b["sha"], tests["project_ci"], merged=False
+            )
         with tempfile.TemporaryDirectory(dir=HOME) as temp:
             decision = adapter(
                 "reviewer",
@@ -782,6 +786,10 @@ def release():
         )
 
         def publish():
+            if PRODUCTION and BACKEND == "github":
+                merge["github_check"] = delivery_checks.confirm(
+                    PROJECT, pull["number"], BRANCH, commit, tests["project_ci"], merged=True
+                )
             # Only the validated public projection crosses the forge boundary.
             with tempfile.TemporaryDirectory(dir=OUT) as stage:
                 notes = Path(stage) / "notes.md"

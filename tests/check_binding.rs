@@ -1,0 +1,33 @@
+//! The worker and its forge transport run offline in this suite.
+use std::process::Command;
+
+fn run_class(name: &str) {
+    let output = Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["-B", "tests/test_check_binding.py", name])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && !stderr.contains("Ran 0 tests"),
+        "{stderr}"
+    );
+}
+
+// @spec: check-binding/github
+#[test]
+fn confirms_the_latest_matching_context_from_the_exact_pull() {
+    run_class("Receipt");
+}
+
+// @spec: check-binding/lifecycle
+#[test]
+fn rechecks_before_a_review_and_before_publishing() {
+    run_class("Lifecycle");
+}
+
+// @spec: check-binding/observe
+#[test]
+fn reads_only_matching_pr_and_complete_workflow_records() {
+    run_class("Observation");
+}

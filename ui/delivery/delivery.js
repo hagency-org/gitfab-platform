@@ -26,6 +26,12 @@ const native = {
   unbound: "CI 提交未匹配",
   unknown: "原生 CI 未确定",
 };
+const externalCheck = {
+  success: "GitHub 已匹配本次 Linux 回执",
+  failure: "GitHub 外部检查失败",
+  pending: "GitHub 外部检查进行中",
+  unbound: "外部检查尚未匹配这份回执",
+};
 const fmt = new Intl.DateTimeFormat("zh-CN", {
   month: "2-digit",
   day: "2-digit",
@@ -254,6 +260,7 @@ function createTable() {
         "",
         elt("span", "check", "Linux " + c.tests.length + "/" + c.tests.length),
         elt("small", c.native === "failed" ? "bad" : "", native[c.native]),
+        ...(c.external ? [elt("small", ["failure", "unbound"].includes(c.external) ? "bad" : "", externalCheck[c.external])] : []),
       ),
       elt(
         "div",
@@ -482,7 +489,8 @@ function proofView(p) {
       ["候选提交", code(c.sha)],
       ["平台快照", time(c.read)],
       ["平台 CI", native[c.native]],
-      ["外部检查", c.external === "success" ? "gitfab/linux-project 通过" : c.external || "未回报"],
+      ...(p.backend === "github" ? [["外部检查", externalCheck[c.external] || "未回报"]] : []),
+      ...(c.checkReceipt ? [["回执摘要", code(c.checkReceipt)]] : []),
       ["环境", "Linux x86_64 · agent-spec " + c.agentSpec],
       ["源码摘要", code(c.source)],
       ["原始 PRD", code(c.prd)],

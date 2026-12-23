@@ -395,3 +395,39 @@ fn signed_space_facts_are_scoped_and_contain_no_directory_or_aliases() {
         assert!(b.load().is_err());
     }
 }
+
+// @spec: check-binding/display
+#[test]
+fn matching_a_check_requires_the_local_receipt_and_the_pinned_candidate() {
+    let b = Bundle::make();
+    let read = || b.load().unwrap().view["projects"][0]["candidate"]["external"].clone();
+    b.update("index.json", |d| {
+        d["projects"][0]["observation"]["external"] = json!([["gitfab/linux-project", "success"]]);
+    });
+    assert_eq!(read(), "unbound");
+    let ci: Value =
+        serde_json::from_slice(&fs::read(b.folder().join("DEMO-01/ci.json")).unwrap()).unwrap();
+    let proof = json!({"schema":"gitfab.github-check.v1","number":7,"repo":ci["repo"],
+        "sha":ci["sha"],"context":"gitfab/linux-project","status_id":43,
+        "receipt_digest":crate::production::checks::receipt_digest(&ci).unwrap(), "state":"success"});
+    b.update("index.json", |d| {
+        d["projects"][0]["observation"]["github_check"] = proof.clone();
+    });
+    assert_eq!(read(), "success");
+    b.update("index.json", |d| {
+        d["projects"][0]["observation"]["external"] = json!([["gitfab/linux-project", "failure"]]);
+    });
+    assert_eq!(read(), "failure");
+    b.update("index.json", |d| {
+        d["projects"][0]["observation"]["external"] = json!([["gitfab/linux-project", "success"]]);
+        d["projects"][0]["observation"]["github_check"]["repo"] = json!("another/project");
+    });
+    assert_eq!(read(), "unbound");
+    b.update("index.json", |d| {
+        d["projects"][0]["observation"]["github_check"] = proof;
+    });
+    b.update("DEMO-01/ci.json", |data| {
+        data["log_digest"] = json!(sha256(b"another run"));
+    });
+    assert_eq!(read(), "unbound");
+}

@@ -42,6 +42,20 @@ python3 -B scripts/preflight.py "$WORK/targets.json" --inspect-tree \
 
 任何新的基线、用例、受保护文件或工具镜像都需要重新核对。不要编辑证据使预检通过。
 
+### 复核基线 PR 的外部检查
+
+每个候选项目分别准备基线配置、Git 工作目录、受信任的 Linux 测试镜像摘要和原始项目回执。工作站使用 `GITFAB_GITHUB_TOKEN_FILE` 或 `GITFAB_GITCODE_TOKEN_FILE` 指向本用户可读的私有令牌文件。凭据留在工作站。在对应项目的 PR 号和来源分支上运行以下只读命令。
+
+```sh
+python3 -B scripts/check_observation.py "$CODE" --project "$PIN" \
+  --receipt "$CI" --image "$IMAGE_DIGEST" --pr "$PR_NUMBER" --head "$HEAD_BRANCH"
+```
+
+命令复算源码指纹、核对测试结果，在读取检查前后确认同一个 PR 和候选提交。成功返回的 JSON 对应私有交付索引中该项目的 `observation`。审阅后将原始回执作为同一项目的 `ci.json`，更新整份索引的观测时间，签署并复验完整清单。读取不完整或项目变化时应重新取数。命令成功只表示取得了观测记录，仍要核对实际检查状态。
+
+- GitHub 的原生流水线和 `gitfab/linux-project` 分栏显示。外部检查取该提交最新的同名状态，核对 PR、仓库、结果与完整回执摘要。重跑时即使源码相同，日志耗时也可能改变摘要。收到“尚未匹配”时先查清对应批次，复核不会修改平台状态。正式任务在请求独立审查之前和发布之前各复查一次。合入记录的 `github_check` 保留状态号和回执摘要供离线复算。
+- GitCode 在同一 PR 下核对[流水线记录](https://docs.gitcode.com/docs/apis/get-api-v-8-repos-owner-repo-actions-runs/)和当前提交的 PR 流水线状态。交付页仅在同一提交有已完成的运行且 PR 状态明确成功时展示原生通过。没有记录时核对默认分支中的工作流、平台开通情况、触发条件和读取权限。本地 Linux 结果独立保留。
+
 ## 3. 连接项目和角色
 
 以 [Space 配置示例](../config/space.example.json) 为起点。正式服务使用 `ui_only=false`，实际空间、项目、两名授权 Agent、隔离的工作目录和与 Linux 一致的仓库配置。凭据文件仅授予服务用户读写权限。令牌、内网地址、SSH 私钥及个人路径均不进入业务仓库。复制经过验证的基线摘要和 Runner 公钥到协调主机。选择新的 `COORD`，不要复用历史演练数据库。

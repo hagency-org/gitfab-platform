@@ -1,4 +1,5 @@
 //! Extra invariants for projects delivered from an existing, approved application tree.
+pub(crate) mod checks;
 pub(crate) mod increments;
 pub(crate) mod modules;
 pub(crate) mod preview;
@@ -309,6 +310,15 @@ impl Run {
                 && matches!(link["review"].as_str(), Some("approved" | "none")),
             "release is not bound to the reviewed merge"
         );
+        match self.project.backend.as_str() {
+            "github" => checks::check(
+                &link["github_check"],
+                pr["number"].as_u64().context("invalid PR")?,
+                &tests["project_ci"],
+            )?,
+            "gitcode" => ensure!(link.get("github_check").is_none(), "wrong forge check"),
+            _ => anyhow::bail!("unsupported production forge"),
+        }
         Ok(())
     }
 }

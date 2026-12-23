@@ -312,7 +312,10 @@ fn production_needs_a_matching_merge_after_review() {
         "targetSha":"4".repeat(40),"tree":tests["project_ci"]["tree"],
         "source_digest":tests["project_ci"]["source_digest"],"project":r.project.id,
         "baseline":r.project.baseline,"spec_digest":r.spec.digest,"report_digest":build.report_digest,
-        "checks":"success","review":"none"
+        "checks":"success","review":"none",
+        "github_check": {"schema":"gitfab.github-check.v1","number":1,"state":"success",
+            "repo":"team/demo","sha":build.sha,"context":"gitfab/linux-project","status_id":42,
+            "receipt_digest":checks::receipt_digest(&tests["project_ci"]).unwrap()}
     });
     r.check_integration(&pr, &link, &tests).unwrap();
     for key in [
@@ -331,6 +334,7 @@ fn production_needs_a_matching_merge_after_review() {
         "spec_digest",
         "report_digest",
         "checks",
+        "github_check",
         "review",
     ] {
         let mut bad = link.clone();

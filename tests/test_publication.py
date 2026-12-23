@@ -166,6 +166,7 @@ def worker(
         stub(patch.object(job, "docker_test", return_value=reports))
         stub(patch.object(job, "materialize"))
         stub(patch.object(job.delivery_checks, "publish"))
+        stub(patch.object(job.delivery_checks, "confirm", return_value={"status_id": 76}, create=True))
         stub(patch.object(job.delivery_checks, "validate", return_value="success"))
         stub(patch.object(job, "checked_merge", return_value={"verified": True}))
         for n in range(round_no):
