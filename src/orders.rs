@@ -200,6 +200,11 @@ impl Run {
         if self.order.is_none() {
             return Ok(());
         }
+        let integration = self.review.as_ref().and_then(|v| v.integration.as_ref());
+        ensure!(
+            tests["integration"] == json!(integration),
+            "integration evidence mismatch"
+        );
         self.check_project_ci(build, tests)?;
         let agent = build.agent.as_ref().context("missing room implementer")?;
         agent.check_actor(self, "implementer")?;

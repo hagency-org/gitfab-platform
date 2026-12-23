@@ -219,7 +219,68 @@ impl ModelCall {
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Integration {
+    pub common: String,
+    pub head: String,
+    pub target: String,
+    pub spec_digest: String,
+    pub incoming: Vec<String>,
+    pub conflicts: Vec<String>,
+}
+
+impl Integration {
+    fn check(&self, run: &Run, review: &Review, build: &Build) -> Result<()> {
+        ensure!(
+            run.mode == Mode::Live
+                && run.project.production.is_some()
+                && run.order.is_some()
+                && review.verdict == Decision::Reject
+                && review.agent.is_none()
+                && build.tests_passed
+                && self.head == build.sha
+                && self.spec_digest == run.spec.digest
+                && is_sha(&self.common)
+                && is_sha(&self.target)
+                && self.target != run.project.baseline
+                && self.head != self.target
+                && self.common != self.target
+                && self.common != self.head,
+            "wrong integration review"
+        );
+        let mut revised = build.clone();
+        revised.checks = review.checks.clone().context("missing checks")?;
+        revised.platform_review = review
+            .platform_review
+            .clone()
+            .context("missing review status")?;
+        run.check_production_review(&revised, review)?;
+        for paths in [&self.incoming, &self.conflicts] {
+            ensure!(
+                paths.windows(2).all(|pair| pair[0] < pair[1])
+                    && paths.iter().all(|name| matches!(
+                        name.as_str(),
+                        "src/main.rs"
+                            | "src/increment.rs"
+                            | "src/app.css"
+                            | "src/index.html"
+                            | "src/app.js"
+                    )),
+                "invalid integration paths"
+            );
+        }
+        ensure!(
+            self.conflicts.iter().all(|v| !self.incoming.contains(v)),
+            "overlapping paths"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Review {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration: Option<Box<Integration>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gitcode_check: Option<Box<crate::production::GitCodeCheck>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -739,6 +800,16 @@ impl Run {
         } else {
             ensure!(b.agent.is_none(), "unexpected room implementation");
         }
+        if let Some(plan) = self.review.as_ref().and_then(|r| r.integration.as_ref()) {
+            let previous = self.build.as_ref().context("missing previous build")?;
+            ensure!(
+                previous.sha == plan.head
+                    && b.sha != plan.head
+                    && b.sha != plan.target
+                    && b.report_digest != previous.report_digest,
+                "conflict resolution requires a new tested commit"
+            );
+        }
         self.build = Some(b.clone());
         self.review = None;
         self.stage = S::ReviewReady;
@@ -766,7 +837,9 @@ impl Run {
             "review is for a different version"
         );
         validate_text(&review.reason, 1400)?;
-        if let Some(agent) = &review.agent {
+        if let Some(plan) = &review.integration {
+            plan.check(self, review, build)?;
+        } else if let Some(agent) = &review.agent {
             ensure!(
                 self.mode == Mode::Live,
                 "rehearsal mode cannot claim a model"

@@ -139,6 +139,20 @@ class Receipt(production_case.Checkout):
 
 
 class Lifecycle(unittest.TestCase):
+    def test_changed_target_returns_supervisor_feedback_before_review(self):
+        with worker(2, backend="github") as w:
+            build(w)
+            record = {"head": COMMIT, "target": "c" * 40, "conflicts": ["src/main.rs"]}
+            with (patch.object(checks, "confirm") as ci,
+                  patch.object(job, "target_plan", return_value=record) as plan,
+                  patch.object(job, "adapter", side_effect=AssertionError("premature reviewer"))):
+                item = job.review()
+            self.assertEqual(item["verdict"], "reject")
+            self.assertEqual(item["integration"], record)
+            self.assertNotIn("agent", item)
+            self.assertEqual(ci.call_count, 1)
+            plan.assert_called_once_with(COMMIT)
+
     def test_each_read_precedes_its_side_effect(self):
         with worker(2, backend="github") as w:
             change = build(w)

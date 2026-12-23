@@ -9,6 +9,8 @@ import re
 import stat
 import subprocess
 import tempfile
+
+import resolution
 from pathlib import Path
 
 from setup import sha
@@ -113,7 +115,7 @@ def git_env():
     }
 
 
-def checked_tree(folder, incoming, commit, project):
+def checked_tree(folder, incoming, commit, project, *, merge_target=None):
     """Reconstruct only submitted objects in a disposable bare Git database.
 
     Neither a supplied filename nor executable mode ever reaches the worktree.
@@ -155,9 +157,15 @@ def checked_tree(folder, incoming, commit, project):
     header = unpack(incoming["commit"], 32768)
     require(header.startswith(("tree " + tree + "\n").encode()), "wrong Git tree")
     if commit != project["baseline"]:
+        parents = [incoming["parent"]]
+        if merge_target is not None:
+            require(merge_target not in (project["baseline"], commit, parents[0]), "bad second parent")
+            parents.append(merge_target)
+        require(all(SHA.fullmatch(v) for v in parents), "invalid parent")
+        prefix = f"tree {tree}\n" + "".join(f"parent {v}\n" for v in parents)
         require(
-            header.startswith(("tree " + tree + "\nparent " + incoming["parent"] + "\n").encode())
-            and header.split(b"\n\n", 1)[0].count(b"\nparent ") == 1,
+            header.startswith(prefix.encode())
+            and header.split(b"\n\n", 1)[0].count(b"\nparent ") == len(parents),
             "commit does not match submitted tree or parent",
         )
     require(
@@ -175,8 +183,18 @@ def candidate(code, commit, run):
     files = snapshot(code, commit)
     verify(files, project)
     parent = run["build"]["sha"] if run["round"] else project["baseline"]
-    require(git(code, "rev-parse", commit + "^").decode().strip() == parent, "changed parent")
+    parents = [parent]
+    review = run.get("review") or {}
+    record = review.get("integration")
+    if record is not None:
+        require(run["round"] > 0 and review["verdict"] == "reject", "no authorized rework")
+        target = resolution.binding(record, parent, run["spec"]["digest"], project["baseline"])
+        require(resolution.plan(code, project, parent, target, run["spec"]["digest"]) == record,
+                "integration decision changed")
+        parents.append(target)
+    require(git(code, "show", "-s", "--format=%P", commit).decode().split() == parents, "changed parent")
     return {
+        **({"integration": record} if record is not None else {}),
         "files": {name: b64(data) for name, data in files.items()},
         "commit": b64(git(code, "cat-file", "commit", commit)),
         "parent": parent,
@@ -283,7 +301,8 @@ def test_project(code, commit, run, image):
         prior = fingerprint(snapshot(code, project["baseline"]), protected_only=False)
         require(result["project_ci"]["increment"]["before"]["source"] == prior, "baseline source drift")
     require(
-        result["sha"] == commit
+        result.get("integration") == req["candidate"].get("integration")
+        and result["sha"] == commit
         and result["spec_digest"] == req["spec"]
         and result["cases_digest"] == req["cases"]
         and result["platform"] == "linux/amd64"

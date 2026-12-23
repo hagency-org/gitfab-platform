@@ -101,6 +101,7 @@ fn candidate_for(backend: &str) -> (Run, Review) {
         report: "local-test".into(),
     };
     let review = Review {
+        integration: None,
         gitcode_check: None,
         agent: Some(call(&r, "reviewer")),
         checks: Some("success".into()),
@@ -1150,4 +1151,68 @@ fn gitcode_checks_are_bound_to_review_and_publication() {
             "released {pointer}"
         );
     }
+}
+
+// @spec: coordination/conflict
+#[test]
+fn divergent_history_requires_fresh_evidence_and_independent_review() {
+    python("Integration");
+    let (mut r, mut review) = candidate();
+    let stale = review.clone();
+    let mut record = json!(review);
+    record["integration"] = json!({
+        "common":r.project.baseline, "head":review.sha, "target":"3".repeat(40),
+        "spec_digest":r.spec.digest, "incoming":[], "conflicts":["src/main.rs"]
+    });
+    let rejected = |row: Value| {
+        let mut run = r.clone();
+        let value: Review = serde_json::from_value(row).unwrap();
+        assert!(
+            run.advance(&Action::Reviewed(value), "supervisor", "bad", 151)
+                .is_err()
+        );
+    };
+    rejected(record.clone());
+    record["agent"] = Value::Null;
+    record["verdict"] = json!("reject");
+    for (field, value) in [
+        ("target", json!(review.sha)),
+        ("spec_digest", json!(sha256(b"stale"))),
+        ("head", json!(r.project.baseline)),
+        ("conflicts", json!(["Cargo.toml"])),
+        ("incoming", json!(["src/main.rs"])),
+    ] {
+        let mut bad = record.clone();
+        bad["integration"][field] = value;
+        rejected(bad);
+    }
+    review = serde_json::from_value(record).unwrap();
+    r.advance(&Action::Reviewed(review), "supervisor", "conflict", 152)
+        .unwrap();
+    assert_eq!(r.stage, Stage::Queued);
+    assert_eq!(r.round, 1);
+    r.advance(&Action::Start(Job::Execute), "supervisor", "retry", 153)
+        .unwrap();
+    let mut build = r.build.clone().unwrap();
+    build.agent = Some(Box::new(call(&r, "implementer")));
+    assert!(
+        r.clone()
+            .advance(&Action::Built(build.clone()), "supervisor", "stale", 154)
+            .is_err()
+    );
+    build.sha = "4".repeat(40);
+    build.report_digest = sha256(b"retested");
+    r.advance(&Action::Built(build), "supervisor", "built", 154)
+        .unwrap();
+    r.advance(&Action::Start(Job::Review), "supervisor", "again", 155)
+        .unwrap();
+    assert!(
+        r.advance(
+            &Action::Reviewed(stale),
+            "agent/reviewer",
+            "old-review",
+            156
+        )
+        .is_err()
+    );
 }

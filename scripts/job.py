@@ -18,6 +18,7 @@ import delivery_checks
 import project_ci
 import publication
 import recovery
+import resolution
 import runner_link
 from check_observation import gitcode_confirm, verify_progress
 from forge_state import checked_merge, observe_pull, production_ready
@@ -482,11 +483,28 @@ def public_metadata(commit, report):
     return publication.Publication(DEMO, ID, ROUND, TAG, commit, RUN["spec"]["digest"], report)
 
 
+def target_plan(head):
+    name = PROJECT["branch"]
+    target = forge("branch", name)["sha"]
+    require(production.SHA.fullmatch(target), "invalid target")
+    if target == PROJECT["baseline"]:
+        return None
+    git("fetch", "--no-tags", "origin", "refs/heads/" + name)
+    require(git("rev-parse", "FETCH_HEAD").decode().strip() == target == forge("branch", name)["sha"],
+            "target changed during integration")
+    return resolution.plan(WORK, PROJECT, head, target, RUN["spec"]["digest"])
+
+
 def execute():
     checkout()
     previous = RUN["build"]
     old = git("rev-parse", "HEAD").decode().strip()
     base = previous["sha"] if previous else PROJECT["baseline"]
+    integration = (RUN.get("review") or {}).get("integration")
+    if integration is not None:
+        require(PRODUCTION and ROUND > 0 and previous and RUN["review"]["verdict"] == "reject"
+                and integration == target_plan(base), "stale integration request")
+    title = f"Implement {DEMO} for {ID} round {ROUND}"
     model_file = OUT / f"implementer-{ROUND}.json"
     if old == base:
         if LIVE:
@@ -536,13 +554,17 @@ def execute():
             )
         validate_tree()
         git("add", "--all")
-        require(git("diff", "--cached", "--name-only"), "agent made no changes")
-        git("commit", "-m", f"Implement {DEMO} for {ID} round {ROUND}")
+        if integration is not None:
+            resolution.commit(git, integration, title)
+        else:
+            require(git("diff", "--cached", "--name-only"), "agent made no changes")
+            git("commit", "-m", title)
     else:
         require(
             git("log", "-1", "--format=%s").decode().strip()
-            == f"Implement {DEMO} for {ID} round {ROUND}"
-            and git("rev-parse", "HEAD^").decode().strip() == base,
+            == title
+            and git("show", "-s", "--format=%P", "HEAD").decode().split()
+            == ([base, integration["target"]] if integration is not None else [base]),
             "unexpected candidate after restart",
         )
     commit = git("rev-parse", "HEAD").decode().strip()
@@ -550,6 +572,8 @@ def execute():
         # Nothing from the candidate is compiled before the original test inputs,
         # build rules and allowed files have been revalidated.
         production.verify(production.snapshot(WORK, commit), PROJECT)
+        if integration is not None:
+            resolution.check_result(WORK, PROJECT, integration, commit, RUN["spec"]["digest"])
     patch = git("diff", "--no-ext-diff", PROJECT["baseline"], commit)
     require(len(patch) <= 4_000_000, "diff exceeds review limit")
     write(OUT / f"changes-{ROUND}.diff", patch)
@@ -582,6 +606,9 @@ def execute():
         write(LOG.with_suffix(".project.log"), diagnostics)
         tests["project_ci"] = receipt
         tests["passed"] = tests["passed"] and receipt["verified"]
+    if integration is not None:
+        require(not remote or tests.get("integration") == integration, "unverified integration")
+        tests["integration"] = integration
     digest = write(OUT / name, tests)
     checks = "none"
     review = "none"
@@ -705,20 +732,27 @@ def review():
             delivery_checks.confirm(
                 PROJECT, pull["number"], BRANCH, b["sha"], tests["project_ci"], merged=False
             )
-        with tempfile.TemporaryDirectory(dir=HOME) as temp:
-            decision = adapter(
-                "reviewer",
-                {
-                    "spec": RUN["spec"],
-                    "diff": diff.decode(errors="replace"),
-                    "prd": approved_prd().decode(),
-                    "tests": tests,
-                    "binding": binding,
-                },
-                temp,
-            )
-            require(all(decision.get(k) == v for k, v in binding.items()), "reviewer binding mismatch")
-            decision = {k: decision[k] for k in ["verdict", "reason", "agent"]}
+        integration = target_plan(b["sha"]) if PRODUCTION else None
+        if integration is not None:
+            decision = {
+                "verdict": "reject", "integration": integration,
+                "reason": "目标分支已有更新。请保留双方改动，解决列出的冲突后重新测试并独立审查。",
+            }
+        else:
+            with tempfile.TemporaryDirectory(dir=HOME) as temp:
+                decision = adapter(
+                    "reviewer",
+                    {
+                        "spec": RUN["spec"],
+                        "diff": diff.decode(errors="replace"),
+                        "prd": approved_prd().decode(),
+                        "tests": tests,
+                        "binding": binding,
+                    },
+                    temp,
+                )
+                require(all(decision.get(k) == v for k, v in binding.items()), "reviewer binding mismatch")
+                decision = {k: decision[k] for k in ["verdict", "reason", "agent"]}
     else:
         require(diff and tests["exit_code"] == 0 and tests["blackbox"]["ok"], "fixture check incomplete")
         decision = {

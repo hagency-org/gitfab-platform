@@ -144,6 +144,120 @@ class Checkout(unittest.TestCase):
         )[0]
 
 
+class Integration(Checkout):
+    def target(self, name="src/main.rs", text='fn main() { println!("team"); }\n'):
+        self.git("switch", "main")
+        (self.root / name).write_text(text)
+        tip = self.commit()
+        self.git("switch", "gitfab/test")
+        return tip
+
+    def test_conflicting_lines_need_a_new_two_parent_candidate(self):
+        import resolution
+        import runner_link
+
+        self.assertIsNone(resolution.plan(self.root, self.project, self.sha, self.baseline, SPEC))
+        target = self.target()
+        item = resolution.plan(self.root, self.project, self.sha, target, SPEC)
+        self.assertEqual(item["common"], self.baseline)
+        self.assertEqual(item["conflicts"], ["src/main.rs"])
+        view = resolution.preview(self.root, self.project, item, SPEC)
+        self.assertIn("<<<<<<<", view["src/main.rs"])
+        self.assertIn("team", view["src/main.rs"])
+        self.assertIn("next", view["src/main.rs"])
+        self.assertEqual(self.git("status", "--porcelain"), b"")
+        with self.assertRaises(ValueError):
+            resolution.preview(self.root, self.project, item, sha(b"stale"))
+        with self.assertRaises(ValueError):
+            resolution.preview(self.root, self.project, dict(item, conflicts=[]), SPEC)
+        with self.assertRaises(ValueError):
+            resolution.validate(view, view, item)
+        fixed = {"src/main.rs": 'fn main() { println!("team next"); }\n'}
+        resolution.validate(view, fixed, item)
+        (self.root / "src/main.rs").write_text(fixed["src/main.rs"])
+        self.git("add", "--all")
+        resolution.commit(self.git, item, "resolved")
+        commit = self.git("rev-parse", "HEAD").decode().strip()
+        self.assertEqual(self.git("show", "-s", "--format=%P").decode().split(), [self.sha, target])
+        self.assertEqual(self.git("rev-parse", "main").decode().strip(), target)
+        self.assertIsNone(resolution.plan(self.root, self.project, commit, target, SPEC))
+        run = {"project": self.project, "round": 1, "build": {"sha": self.sha},
+               "review": {"integration": item, "verdict": "reject"}, "spec": {"digest": SPEC}}
+        packet = runner_link.candidate(self.root, commit, run)
+        self.assertEqual(packet["integration"], item)
+        with tempfile.TemporaryDirectory() as db:
+            checked = runner_link.checked_tree(db, packet, commit, self.project, merge_target=target)
+            self.assertEqual(checked["src/main.rs"], fixed["src/main.rs"].encode())
+        for fake in (None, self.baseline, "5" * 40):
+            with tempfile.TemporaryDirectory() as db, self.assertRaises(ValueError):
+                runner_link.checked_tree(db, packet, commit, self.project, merge_target=fake)
+        with self.assertRaises(ValueError):
+            runner_link.candidate(self.root, commit, dict(run, review=None))
+
+    def test_implementation_sees_both_sides_and_retains_frozen_tests(self):
+        import increment
+        import increment_gate
+        import resolution
+
+        self.git("switch", "main")
+        path = self.root / "src/main.rs"
+        tail = "#[cfg(test)]\nmod tests { #[test] fn original() {} }\n"
+        path.write_text("mod increment;\nfn main() {}\n" + tail)
+        (self.root / "src/increment.rs").write_text("#[test] fn check() {}\n")
+        self.project["baseline"] = self.commit()
+        self.git("switch", "-c", "gitfab/actual")
+        path.write_text('mod increment;\nfn main() { println!("one"); }\n' + tail)
+        head = self.commit()
+        self.git("switch", "main")
+        path.write_text('mod increment;\nfn main() { println!("two"); }\n' + tail)
+        target = self.commit()
+        self.git("switch", "gitfab/actual")
+        item = resolution.plan(self.root, self.project, head, target, SPEC)
+        spec = {"body": self.project["production"]["proposal_digest"] + " " + increment_gate.digest("DEMO-01"),
+                "digest": SPEC, "approved_by": "@human:team", "approval_event": "$decision"}
+        args = {"project": self.project, "spec": spec, "round": 1,
+                "feedback": {"reason": "integration required", "integration": item}}
+
+        def resolve(role, context):
+            before = context["current"]["src/main.rs"]
+            self.assertEqual(context["integration"], item)
+            self.assertNotIn("fn original()", before)
+            self.assertTrue("one" in before and "two" in before)
+            return {"edits": [{"path": "src/main.rs", "before": before,
+                               "after": 'mod increment;\nfn main() { println!("one two"); }\n'}]}, {}
+
+        with self.assertRaises(ValueError):
+            increment.implement(args, lambda *_: ({"edits": []}, {}), self.root)
+        self.assertEqual(self.git("status", "--porcelain"), b"")
+        increment.implement(args, resolve, self.root)
+        self.assertTrue(path.read_text().endswith(tail))
+        self.git("add", "--all")
+        resolution.commit(self.git, item, "fixed")
+        revision = self.git("rev-parse", "HEAD").decode().strip()
+        resolution.check_result(self.root, self.project, item, revision, SPEC)
+
+    def test_only_unrelated_changes_are_carried_forward(self):
+        import resolution
+
+        target = self.target("src/app.css", "body { color: navy; }")
+        item = resolution.plan(self.root, self.project, self.sha, target, SPEC)
+        self.assertEqual(item["conflicts"], [])
+        self.assertEqual(item["incoming"], ["src/app.css"])
+        view = resolution.preview(self.root, self.project, item, SPEC)
+        self.assertIn("next", view["src/main.rs"])
+        self.assertIn("navy", view["src/app.css"])
+        with self.assertRaises(ValueError):
+            resolution.validate(view, dict(view, **{"src/app.css": "body{}"}), item)
+        self.assertFalse((self.root / "src/app.css").exists())
+
+    def test_protected_changes_or_new_test_boundaries_stop_integration(self):
+        import resolution
+
+        for path, body in (("src/main.rs", "fn main() {}\n#[cfg(test)]\n"), ("ci/verify.sh", "evil")):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                resolution.plan(self.root, self.project, self.sha, self.target(path, body), SPEC)
+
+
 class Baseline(Checkout):
     def test_all_five_names_bind_prd_proposal_and_test(self):
         for i in range(1, 6):

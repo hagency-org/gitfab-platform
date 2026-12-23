@@ -9,6 +9,7 @@ from pathlib import Path
 
 import job
 import project_ci
+import resolution
 from runner_link import (
     MAX_PACKET,
     SCHEMA,
@@ -36,10 +37,14 @@ def load_state(home, request, project):
             require(state[field] == request[field], "changed request")
     if request["op"] == "test":
         parent = request["candidate"]["parent"]
+        record = request["candidate"].get("integration")
         if request["round"] == 0:
-            require(parent == project["baseline"], "wrong baseline")
+            require(parent == project["baseline"] and record is None, "wrong baseline")
+        if record is not None:
+            resolution.binding(record, parent, request["spec"], project["baseline"])
         if state and state["round"] == request["round"]:
-            require(state["sha"] == request["sha"] and state["parent"] == parent, "replaced candidate")
+            require(state["sha"] == request["sha"] and state["parent"] == parent
+                    and state.get("integration") == record, "replaced candidate")
         elif state:
             require(state["round"] + 1 == request["round"] and parent == state["sha"], "skipped round")
         else:
@@ -61,7 +66,9 @@ def run_test(home, message, project, config, folder):
         tmp = Path(temp)
         db = tmp / "objects.git"
         db.mkdir()
-        files = checked_tree(db, message["candidate"], commit, project)
+        record = message["candidate"].get("integration")
+        target = record["target"] if record is not None else None
+        files = checked_tree(db, message["candidate"], commit, project, merge_target=target)
         control = tmp / "baseline.git"
         control.mkdir()
         checked_tree(control, message["control"], project["baseline"], project)
@@ -73,6 +80,8 @@ def run_test(home, message, project, config, folder):
         )
         require(ci["log_digest"] == sha(log), "unbound runner diagnostics")
         job.write(job.LOG.with_suffix(".project.log"), log)
+        if record is not None:
+            tests["integration"] = record
         tests["project_ci"] = ci
         tests["passed"] = tests["passed"] is True and ci["verified"] is True
         if tests["passed"]:
@@ -108,6 +117,7 @@ def run_test(home, message, project, config, folder):
         }
         state.update(
             parent=message["candidate"]["parent"],
+            integration=record,
             passed=tests["passed"],
             source=ci["source_digest"],
             report=sha(raw),
