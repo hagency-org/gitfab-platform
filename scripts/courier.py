@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Exchange one approved job over a private operator-supplied SSH command.
 
-The native coordinator keeps its Matrix grants, SQLite and workshop key. Only
-a single active job is offered. The worker owns the five Git checkouts and
+The native coordinator keeps its Matrix grants, SQLite and workshop key. A worker
+can claim only the approved project selected at startup. The worker owns the five Git checkouts and
 credentials. It has no generic Matrix endpoint or way to submit a Human action.
 """
 
 import argparse
 import base64
 import contextlib
-import fcntl
 import json
 import os
 import re
@@ -30,6 +29,8 @@ from runner_link import (
     b64,
     encode,
     private,
+    project_id,
+    project_lease,
     strict,
     transport,
     unpack,
@@ -277,9 +278,14 @@ def accept(home, offer, answer):
     return result
 
 
-def submit(home, config, run):
-    """The coordinator already holds its single job.lock and has checked the database."""
+def offer_file(folder, project):
+    return folder / ("current.json" if project is None else "current-" + project_id(project) + ".json")
+
+
+def submit(home, config, run, *, project=None):
+    """The coordinator holds a step reservation and has checked the database."""
     validate(config, run)
+    require(project is None or project == run["project"]["id"], "wrong job scope")
     folder = home / "dispatch"
     folder.mkdir(mode=0o700, exist_ok=True)
     offer = {
@@ -289,7 +295,7 @@ def submit(home, config, run):
         "config": sha(encode(node_scope(home, config))),
         "expires": int(time.time()) + config["timeout_secs"] - 5,
     }
-    path = folder / "current.json"
+    path = offer_file(folder, project)
     answer = folder / (offer["nonce"] + ".answer")
     atomic(path, encode(offer))
     try:
@@ -313,7 +319,8 @@ def coordinator(home, binary, request):
         require(set(request) == {"schema", "op"}, "invalid status request")
         profile = strict(private(home / "config.json").read_bytes())
         return {"schema": VERSION, "scope": sha(encode(node_scope(home, profile)))}
-    path = home / "dispatch/current.json"
+    project = project_id(request["project"]) if "project" in request else None
+    path = offer_file(home / "dispatch", project)
     op = request["op"]
     if op == "fetch" and not path.exists():
         return {"idle": True}
@@ -321,6 +328,7 @@ def coordinator(home, binary, request):
     ref = ticket(offer)
     current(offer, ref if op == "fetch" else request.get("ticket"), int(time.time()))
     run = offer["run"]
+    require(project is None or project == run["project"]["id"], "cross-project ticket")
     config = strict(private(home / "config.json").read_bytes())
     require(
         active(home, run) and offer["config"] == sha(encode(node_scope(home, config))),
@@ -375,6 +383,8 @@ def coordinator(home, binary, request):
 
 
 def send(message):
+    if message["op"] in {"fetch", "validate", "agent", "finish"} and "GITFAB_DISPATCH_PROJECT" in os.environ:
+        message = {**message, "project": project_id(os.environ["GITFAB_DISPATCH_PROJECT"])}
     return transport(
         os.environ["GITFAB_OFFICE_TRANSPORT"],
         {"schema": VERSION, **message},
@@ -414,6 +424,8 @@ def work(home, binary):
     require(offer["config"] == fingerprint, "different worker scope")
     run = offer["run"]
     validate(config, run)
+    require(os.environ.get("GITFAB_DISPATCH_PROJECT", run["project"]["id"]) == run["project"]["id"],
+            "cross-project assignment")
     os.environ["GITFAB_DISPATCH_TICKET"] = encode(ref).decode()
     job.configure(home, binary, run, config)
     require(DIGEST.fullmatch(job.CI_IMAGE), "unconfigured image")
@@ -452,7 +464,12 @@ def main():
     )
     parser.add_argument("--home", required=True, type=Path)
     parser.add_argument("--bin-dir", required=True, type=Path)
+    parser.add_argument("--project", help="Only serve this project when the coordinator runs parallel workers")
     args = parser.parse_args()
+    os.environ.pop("GITFAB_DISPATCH_PROJECT", None)
+    if args.project is not None:
+        require(args.action in {"serve", "once"}, "not a worker command")
+        os.environ["GITFAB_DISPATCH_PROJECT"] = project_id(args.project)
     home, binary = args.home.resolve(strict=True), args.bin_dir.resolve(strict=True)
     if args.action == "export":
         config = strict(private(home / "config.json").read_bytes())
@@ -475,8 +492,7 @@ def main():
         result = node_status.measure(config, accepted_scope(home, config), VERSION)
         print(encode(result).decode())
         return
-    with (home / "delivery.lock").open("a") as lease:
-        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with project_lease(home, "delivery", args.project):
         if args.action == "serve":
             config = strict(private(home / "worker.json").read_bytes())
             node_status.start(config, accepted_scope(home, config), VERSION)

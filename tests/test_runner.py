@@ -389,6 +389,36 @@ class Queue(Worker):
             self.root, self.root, dict(schema=courier.VERSION, op=op, **data)
         )
 
+    def test_project_scoped_transport_and_exclusive_compatibility(self):
+        folder = self.root / "dispatch"
+        path = folder / "current-DEMO-01.json"
+        (folder / "current.json").rename(path)
+        self.assertEqual(self.endpoint("fetch"), {"idle": True})
+        self.assertEqual(self.endpoint("fetch", project="DEMO-02"), {"idle": True})
+        self.assertEqual(self.endpoint("fetch", project="DEMO-01")["offer"], self.offer)
+        self.assertEqual(self.endpoint("validate", project="DEMO-01", ticket=self.ref)["ticket"], self.ref)
+        for bad in ("../DEMO-01", "", "DEMO-06", 1, True):
+            with self.assertRaises(ValueError):
+                self.endpoint("fetch", project=bad)
+        courier.atomic(folder / "current-DEMO-02.json", link.encode(self.offer))
+        for op in ("validate", "finish", "agent"):
+            with self.assertRaises(ValueError):
+                self.endpoint(op, project="DEMO-02", ticket=self.ref)
+        self.assertEqual(list(folder.glob("*.answer")), [])
+        for service in ("job", "delivery", "linux"):
+            with link.project_lease(self.root, service, "DEMO-01"):
+                with link.project_lease(self.root, service, "DEMO-02"):
+                    with self.assertRaises(BlockingIOError):
+                        with link.project_lease(self.root, service, "DEMO-01"):
+                            self.fail("same project reentered")
+                    with self.assertRaises(BlockingIOError):
+                        with link.project_lease(self.root, service, None):
+                            self.fail("unscoped worker overlapped")
+            with link.project_lease(self.root, service, None):
+                with self.assertRaises(BlockingIOError):
+                    with link.project_lease(self.root, service, "DEMO-01"):
+                        self.fail("scoped worker overlapped a legacy operation")
+
     def test_authorized_stage_and_expiry(self):
         courier.validate(self.config, self.request)
         for k, v in (

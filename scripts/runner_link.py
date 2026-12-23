@@ -1,6 +1,8 @@
 """Narrow transport for one Linux operation. No Matrix or forge credentials on the runner."""
 
 import base64
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -18,6 +20,26 @@ MAX_PACKET = 20_000_000
 MAX_FILE = 2_000_000
 MAX_PROJECT = 12_000_000
 TASK = re.compile(r"gf-[0-9a-f]{20}")
+
+
+def project_id(value):
+    require(isinstance(value, str) and re.fullmatch(r"DEMO-0[1-5]", value), "invalid dispatch project")
+    return value
+
+
+@contextlib.contextmanager
+def project_lease(home, role, project):
+    """A legacy process owns the whole service. Scoped processes share that barrier."""
+    require(role in {"job", "linux", "delivery"}, "invalid service")
+    with (home / (role + ".lock")).open("a") as service:
+        if project is None:
+            fcntl.flock(service, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+            return
+        fcntl.flock(service, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        with (home / (role + "-" + project_id(project) + ".lock")).open("a") as slot:
+            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
 
 
 def encode(value):

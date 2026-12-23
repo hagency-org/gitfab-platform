@@ -246,3 +246,11 @@ agent-spec verify timing
 - 准备 Rust、Python 3、Node.js 和 agent-spec 2.0。运行 `agent-spec verify monitoring`、`cargo test --workspace --locked`、`python3 -B -m unittest discover -s tests`、`agent-spec verify promotion`。自动测试覆盖 [六项发布规则](../milestones/promotion.md)。
 - 安装 Chrome 和 Playwright Core 后，`node tests/promotion.cjs` 在离线环境验证新版视图。`node tests/readiness.cjs http://127.0.0.1:17912/ --prepared` 针对仍使用历史版本且已生成草稿的准备环境，会在 Linux 建立两个隔离的短期清单。两种测试均无法代替业务签收。
 - 保留真实任务链接、签名、PR、合入结果、部署和回退观察。签收记录按项目分开归档，记录复核人、时间和未决差异。完整证据包仅通过授权渠道交付。公开大屏只使用允许发布的汇总数据。
+
+## 同时处理多个项目
+
+默认单个工作线程。只有确认独立项目的代码仓库、端口和资源可并行使用时，才在协调服务启动环境设置 `GITFAB_PARALLELISM=4`。有效范围 1 至 5，实际线程数不超过项目数。不同任务若使用同一项目、同一后端和仓库或同一端口，调度器只选其中一个。每一步领取后再次核对当前版本和权限。共享 Git 记忆在独立文件锁内串行提交，各项目的测试与派工可以重叠。
+
+若通过私有工作站执行，先停止旧的单进程接单服务，确认当前没有未完成的派工，再按每个项目启动一个 `courier.py serve` 进程。在原命令后分别加 `--project DEMO-01` 到 `--project DEMO-05`。每个进程只读本项目的派工文件，返回的票据仍要与任务、版本和随机编号逐项匹配。在 Linux 受限入口同样设置 `GITFAB_PARALLELISM` 才会启用按项目加锁。旧版独占锁仍会阻止新进程重入。停机切换时先核对未结束的外部操作，不能把旧的派工文件复制给新进程。
+
+恢复单线程时先排空任务，再同时移除协调端、工作站和 Linux 入口的并发选项。并发度只限制活动步骤。真实 Agent 由 Hagency 授权，硬件类型、可用性和并发能力需要另行验证。

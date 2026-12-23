@@ -1,6 +1,5 @@
 """One durable worker operation. No interactive shell and no trust in task-supplied paths."""
 
-import fcntl
 import hashlib
 import json
 import os
@@ -1014,8 +1013,13 @@ def deploy(rollback, *, staged=None, restore=False):
 
 
 def main():
-    lease = (HOME / "job.lock").open("a")
-    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    concurrent = int(os.environ.get("GITFAB_PARALLELISM", "1")) > 1
+    project = DEMO if concurrent else None
+    with runner_link.project_lease(HOME, "job", project):
+        process_job(project)
+
+
+def process_job(project):
     # A server restart must not start an operation while its predecessor still holds the lease.
     # A closed WAL database may need a new -shm file before SQLite can read it.
     # Open existing storage only, then forbid SQL writes in this connection.
@@ -1043,7 +1047,7 @@ def main():
         )
     if PRODUCTION and os.environ.get("GITFAB_DISPATCH") == "private":
         import courier
-        result = courier.submit(HOME, CFG, RUN)
+        result = courier.submit(HOME, CFG, RUN, project=project)
         print(json.dumps(result, ensure_ascii=False))
         return
     if PRODUCTION:

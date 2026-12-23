@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """One-shot Linux endpoint for a private SSH transport. No shell or forge RPC."""
 
-import fcntl
 import os
 import platform
 import sys
@@ -18,6 +17,7 @@ from runner_link import (
     checked_tree,
     encode,
     private,
+    project_lease,
     strict,
 )
 from setup import fixture_digest, sha
@@ -217,8 +217,8 @@ def handle(message, home, binary, config):
     }
     job.configure(home, binary, task, config)
     require(fixture_digest(job.FIX) == project["tests_digest"], "different frozen tests")
-    with (home / "linux.lock").open("a") as lease:
-        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    lane = project["id"] if int(os.environ.get("GITFAB_PARALLELISM", "1")) > 1 else None
+    with project_lease(home, "linux", lane):
         folder, state = load_state(home, message, project)
         result = (
             run_test(home, message, project, config, folder)

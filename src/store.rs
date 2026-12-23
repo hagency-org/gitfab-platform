@@ -698,6 +698,15 @@ impl Store {
     /// # Errors
     /// Rejects a bad journal, divergent history or failed Git operations.
     pub fn sync_git(&self, id: &str) -> Result<Value> {
+        ensure!(!self.observer(), "read-only workshop");
+        // All projects share one index. Read history after taking the lock, so a
+        // waiting writer never attempts to project an older, shorter prefix.
+        let journal = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.home.join("memory.lock"))?;
+        journal.lock()?;
         let (summary, events, context) = self.verify(id)?;
         let repo = self.home.join("memory");
         let git = |args: &[&str]| -> Result<std::process::Output> {

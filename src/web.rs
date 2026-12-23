@@ -39,19 +39,29 @@ fn note(store: &Store, key: &str, text: &str) {
         store.notify();
     }
 }
-fn supervise(store: &Store) {
+fn supervise(store: &Store, index: usize) {
+    let status = if index == 0 {
+        "worker".to_owned()
+    } else {
+        format!("worker_{index}")
+    };
     loop {
-        let result = store.remember_new().and_then(|()| worker::work_one(store));
+        let result = (if index == 0 {
+            store.remember_new()
+        } else {
+            Ok(())
+        })
+        .and_then(|()| worker::work_one(store));
         match result {
             Ok(more) => {
-                note(store, "worker", "ready");
+                note(store, &status, "ready");
                 if more.is_none() {
                     thread::sleep(Duration::from_millis(450));
                 }
             }
             Err(e) => {
                 eprintln!("worker: {e}");
-                note(store, "worker", "error");
+                note(store, &status, "error");
                 thread::sleep(Duration::from_secs(4));
             }
         }
@@ -83,7 +93,7 @@ fn listen(store: &Store) {
         }
     }
 }
-/// Run the loopback Topcoat service and its serial supervisor.
+/// Run the loopback Topcoat service and its bounded supervisor.
 ///
 /// # Errors
 /// Fails on invalid operator credentials, failed recovery, or a listener error.
@@ -105,6 +115,11 @@ pub fn showcase(home: &Path, port: u16, token_file: &Path) -> anyhow::Result<()>
 
 fn serve_with(store: Store, operator: String) -> anyhow::Result<()> {
     ensure!(operator.len() >= 32, "operator key is too short");
+    let workers = if store.observer() {
+        0
+    } else {
+        worker::parallelism()?.min(store.config.projects.len())
+    };
     if !store.observer() {
         worker::reconcile(&store)?;
     }
@@ -121,8 +136,10 @@ fn serve_with(store: Store, operator: String) -> anyhow::Result<()> {
                 thread::spawn(move || listen(&copy));
             }
             note(&store, "worker", "ready");
-            let copy = store.clone();
-            thread::spawn(move || supervise(&copy));
+            for index in 0..workers {
+                let copy = store.clone();
+                thread::spawn(move || supervise(&copy, index));
+            }
         }
         println!(
             "GitFab • http://{} • {:?}",

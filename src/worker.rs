@@ -1,4 +1,5 @@
-//! Serial supervisor. Never start work from a rendered page or a WebSocket connection.
+//! Bounded supervisor. Never start work from a rendered page or a WebSocket connection.
+mod slots;
 use crate::{
     Mode,
     domain::{Action, Deployment, Job, Run, Stage},
@@ -271,14 +272,35 @@ fn actor(job: Job, mode: Mode) -> &'static str {
 
 /// A changed binding holds just its own order. Leave its revision untouched
 /// and check the next eligible project before reporting an idle queue error.
+#[cfg(test)]
 pub(crate) fn next_ready(store: &Store) -> Result<Option<Run>> {
+    Ok(claim(store)?.map(|(r, _)| r))
+}
+
+pub(crate) fn parallelism() -> Result<usize> {
+    let raw = std::env::var_os("GITFAB_PARALLELISM");
+    slots::limit(
+        raw.as_ref()
+            .map(|s| s.to_str().context("invalid GITFAB_PARALLELISM"))
+            .transpose()?,
+    )
+}
+
+fn claim(store: &Store) -> Result<Option<(Run, slots::Reservation)>> {
     let mut blocked = None;
     for r in store.runs()?.into_iter().rev() {
-        if store.pending(&r.id)? {
+        if r.stage != Stage::Reporting && r.stage.job().is_none() {
+            continue;
+        }
+        let Some(slot) = slots::reserve(&store.home, &r.project)? else {
+            continue;
+        };
+        // Re-read AFTER reserving. Idempotent action retries must not repeat side effects.
+        if store.run(&r.id)?.version != r.version || store.pending(&r.id)? {
             continue;
         }
         if r.stage == Stage::Reporting {
-            return Ok(Some(r));
+            return Ok(Some((r, slot)));
         }
         let Some(job) = r.stage.job() else {
             continue;
@@ -294,7 +316,7 @@ pub(crate) fn next_ready(store: &Store) -> Result<Option<Run>> {
                 continue;
             }
         }
-        return Ok(Some(r));
+        return Ok(Some((r, slot)));
     }
     if let Some(error) = blocked {
         return Err(error);
@@ -302,12 +324,12 @@ pub(crate) fn next_ready(store: &Store) -> Result<Option<Run>> {
     Ok(None)
 }
 
-/// Execute at most one authorized step of the serial workflow.
+/// Execute at most one authorized step, keeping its project, repository and port reserved.
 ///
 /// # Errors
 /// Returns an error when the next step cannot be selected, started or persisted.
 pub fn work_one(store: &Store) -> Result<Option<Value>> {
-    let Some(r) = next_ready(store)? else {
+    let Some((r, _reservation)) = claim(store)? else {
         return Ok(None);
     };
     if r.stage == Stage::Reporting {

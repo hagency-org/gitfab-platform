@@ -873,3 +873,50 @@ fn replay_uses_only_the_verified_selected_version() {
     selected.events[0]["delta"] = serde_json::json!(55);
     assert!(store.monitoring(&selected).is_err());
 }
+
+// @spec: coordination/journal
+#[test]
+fn independent_connections_can_project_distinct_runs_at_once() {
+    let (tmp, store) = lab();
+    let mut runs = Vec::new();
+    for i in 0..6 {
+        let mut request = input();
+        request.root = format!("request-{i}");
+        runs.push(store.submit(request).unwrap());
+    }
+    let gate = Arc::new(Barrier::new(runs.len()));
+    let writers: Vec<_> = runs
+        .iter()
+        .map(|r| {
+            let side = Store::open(tmp.path()).unwrap();
+            let gate = gate.clone();
+            let id = r.id.clone();
+            thread::spawn(move || {
+                gate.wait();
+                side.sync_git(&id).unwrap();
+                side.sync_git(&id).unwrap();
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    store.remember_new().unwrap();
+    for r in &runs {
+        let (_, events, context) = store.verify(&r.id).unwrap();
+        assert!(store.git_matches(&r.id, &events, &context).unwrap());
+    }
+    let count = std::process::Command::new("git")
+        .args(["rev-list", "--count", "HEAD"])
+        .current_dir(tmp.path().join("memory"))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(count.stdout).unwrap().trim(), "6");
+    let path = tmp
+        .path()
+        .join("memory")
+        .join(&runs[0].id)
+        .join("events.jsonl");
+    fs::write(&path, "").unwrap();
+    assert!(store.sync_git(&runs[0].id).is_err());
+}
