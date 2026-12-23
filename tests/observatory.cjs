@@ -19,6 +19,8 @@ const exe =
     ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     : "/usr/bin/google-chrome");
 const sizes = [
+  [1920, 1080],
+  [1366, 768],
   [1440, 950],
   [1130, 740],
   [890, 900],
@@ -62,8 +64,14 @@ async function frames(p) {
             .slice(1)
             .map((n, i) => n - sample[i])
             .sort((a, b) => a - b);
+          const durationMs = t - sample[0];
+          const fps = (1000 * values.length) / durationMs;
           resolve({
-            fps: Math.round(1500000 / (t - sample[0])) / 10,
+            durationMs,
+            fps,
+            atLeast60: fps >= 60,
+            slowestMs: values[values.length - 1],
+            elapsedMs: sample.map((n) => n - sample[0]),
             medianMs: +values[74].toFixed(2),
             p95Ms: +values[142].toFixed(2),
             over34ms: values.filter((d) => d > 34).length,
@@ -101,6 +109,13 @@ async function checkRead(p) {
     assert.equal(await slider.getAttribute("aria-valuenow"), "30");
   }
   await first.locator("button[data-key=contributors]").click();
+  const activePlot = first.getByRole("slider");
+  const bounds = await activePlot.boundingBox();
+  await p.touchscreen.tap(bounds.x + 2, bounds.y + bounds.height / 2);
+  assert.equal(await activePlot.getAttribute("aria-valuenow"), "1");
+  await activePlot.press("End");
+  assert.equal(await activePlot.getAttribute("aria-valuenow"), "30");
+  stats.simulatedTouch = true;
   for (const [width, height] of sizes) {
     await p.setViewportSize({ width, height });
     await fits(p);
@@ -143,11 +158,14 @@ async function checkWrite(p, context) {
   const live = await context.newPage();
   await live.goto(firstPage);
   await live.locator(".connection").filter({ hasText: "已同步" }).waitFor();
+  stats.liveFirstMs = await live.evaluate(() => Math.ceil(performance.now()));
+  assert(stats.liveFirstMs <= 3000);
   assert.equal(await live.locator(".source-panel").count(), 4);
   await fits(live);
   for (const [width, height] of [
     [1440, 900],
     [1920, 1080],
+    [1366, 768],
     [1280, 800],
     [1440, 950],
   ]) {
@@ -264,7 +282,11 @@ async function main() {
     args: ["--no-proxy-server"],
   });
   try {
-    const ctx = await browser.newContext({ viewport: { width: 1440, height: 950 }, locale: "zh-CN" });
+    const ctx = await browser.newContext({
+      viewport: { width: 1440, height: 950 },
+      locale: "zh-CN",
+      hasTouch: true,
+    });
     ctx.setDefaultTimeout(7500);
     ctx.on("page", (p) => {
       p.on("pageerror", (e) => errors.push(e.message));
@@ -290,7 +312,7 @@ async function main() {
     stats.version = browser.version();
     stats.time = new Date().toISOString();
     stats.lab = lab;
-    console.log(JSON.stringify(stats));
+    console.log(JSON.stringify(stats, (key, value) => key === "elapsedMs" ? undefined : value));
     if (saved) fs.writeFileSync(path.join(saved, "checks.json"), JSON.stringify(stats, null, 2));
   } finally {
     await browser.close();

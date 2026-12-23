@@ -75,11 +75,10 @@ def checked():
         "phase": "complete",
         "channels": 1,
         "sizes": [
-            [key, width, width, width]
-            for key in ["access", "insights"]
-            for width in b.WIDTHS
-        ]
-        + [[key, 320, 303, 303] for key in projects],
+            [key, width, width - 17, width - 17, height, height]
+            for key in ["access", "insights", *projects]
+            for width, height in b.VIEWPORTS.items()
+        ],
         "projects": projects,
         "sources": ["example"],
         "curves": ["example/stars", "example/forks"],
@@ -201,7 +200,17 @@ class Views(unittest.TestCase):
             result[key].pop()
             self.assertFalse(b.safe_report(context, result))
         result = checked()
+        self.assertEqual(len(result["sizes"]), 102)
+        for view in ["access", "insights", *result["projects"]]:
+            self.assertIn([view, 1920, 1903, 1903, 1080, 1080],result["sizes"])
+            self.assertIn([view, 1366, 1349, 1349, 768, 768],result["sizes"])
+        result["sizes"][0][3] += 10
+        self.assertFalse(b.safe_report(context, result))
+        result = checked()
         result["sizes"][0][-1] += 10
+        self.assertFalse(b.safe_report(context, result))
+        result = checked()
+        result["sizes"][1][4:] = [1080,1080]
         self.assertFalse(b.safe_report(context, result))
         result = checked()
         result["curves"][1] = result["curves"][0]

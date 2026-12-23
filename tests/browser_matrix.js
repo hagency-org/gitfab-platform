@@ -2,7 +2,8 @@
 // Dedicated loopback test harness, never loaded by the application.
 const target = document.querySelector("iframe");
 const label = document.querySelector("h1");
-const widths = [1366, 1024, 768, 390, 320];
+const widths = [1920, 1366, 1024, 768, 390, 320];
+const heights = { 1920: 1080, 1366: 768, 1024: 768, 768: 1024, 390: 844, 320: 640 };
 const result = {
   errors: 0,
   sizes: [],
@@ -36,11 +37,14 @@ async function page(path, ready) {
 }
 function size(d, name, expected) {
   const view = d.documentElement;
-  result.sizes.push([name, expected, view.clientWidth, view.scrollWidth]);
+  const height = heights[expected];
+  result.sizes.push([name, expected, view.clientWidth, view.scrollWidth, height, view.clientHeight]);
+  check(view.clientHeight <= height && height - view.clientHeight <= 24);
   check(Math.abs(expected - view.clientWidth) <= 24 && view.scrollWidth <= view.clientWidth + 2);
 }
 async function viewport(d, width) {
   target.setAttribute("width", String(width));
+  target.setAttribute("height", String(heights[width]));
   await wait(60);
   await d.fonts.ready;
 }
@@ -68,7 +72,10 @@ async function delivery() {
         button.getAttribute("aria-pressed") === "true" &&
           d.querySelector("#detail").childElementCount,
       );
-      size(d, id + "-" + pane, 320);
+      for (const w of widths) {
+        await viewport(d, w);
+        size(d, id + "-" + pane, w);
+      }
       result.projects.push(id + "-" + pane);
     }
   }

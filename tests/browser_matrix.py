@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-WIDTHS = [1366, 1024, 768, 390, 320]
+VIEWPORTS = {1920: 1080, 1366: 768, 1024: 768, 768: 1024, 390: 844, 320: 640}
 PROJECTS = ["DEMO-0" + str(n) for n in range(1, 6)]
 ASSETS = {
     "/": "delivery/index.html",
@@ -151,7 +151,7 @@ class Data:
             "unsupported source identifiers",
         )
         self.meta = {
-            "schema": "gitfab.browser-check.v1",
+            "schema": "gitfab.browser-check.v2",
             "captured": datetime.datetime.now(datetime.timezone.utc).isoformat(),  # noqa: UP017
             "fingerprints": fingerprints,
             "manifest": board["signature"],
@@ -186,8 +186,11 @@ class Data:
 def passed(data, report):
     expected = {p + "-" + v for p in PROJECTS for v in ("app", "proof", "spec")}
     curves = {s + "/" + f for s in data.sources for f in data.fields}
-    dimensions = {(view, w) for view in ("access", "insights") for w in WIDTHS}
-    dimensions.update((name, 320) for name in expected)
+    dimensions = {
+        (view, width, height)
+        for view in expected | {"access", "insights"}
+        for width, height in VIEWPORTS.items()
+    }
     rows = report["sizes"]
     return (
         report["phase"] == "complete"
@@ -200,10 +203,11 @@ def passed(data, report):
         and set(report["curves"]) == curves
         and len(report["curves"]) == len(curves)
         and len(dimensions) == len(rows)
-        and dimensions == {(r[0], r[1]) for r in rows}
+        and dimensions == {(r[0], r[1], r[4]) for r in rows}
         and all(
             0 < client <= width and width - client <= 24 and 0 < scroll <= client + 2
-            for _, width, client, scroll in rows
+            and 0 < actual <= height and height - actual <= 24
+            for _, width, client, scroll, height, actual in rows
         )
     )
 
@@ -238,12 +242,14 @@ def safe_report(data, body):
             "invalid results",
         )
     demand(
-        isinstance(body["sizes"], list) and len(body["sizes"]) <= 25, "invalid sizes"
+        isinstance(body["sizes"], list)
+        and len(body["sizes"]) <= (len(allowed) + 2) * len(VIEWPORTS),
+        "invalid sizes",
     )
     for row in body["sizes"]:
         demand(
             isinstance(row, list)
-            and len(row) == 4
+            and len(row) == 6
             and row[0] in allowed | {"access", "insights"}
             and all(integer(n) for n in row[1:]),
             "invalid width",
