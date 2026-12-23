@@ -287,6 +287,21 @@ def history(root, source, meta, prior, now):
     return {**info, "branch": branch, "cursor": head, "mode": "incremental" if forward else "rebuilt"}
 
 
+def limited(error):
+    if error.code != 403:
+        return error.code == 429
+    headers = error.headers or {}
+    if headers.get("Retry-After") or headers.get("X-RateLimit-Remaining") == "0":
+        return True
+    try:
+        # A few providers return plain text instead of a Retry-After header.
+        # Never save provider error bodies or send them to the browser.
+        message = error.read(2048).lower()
+    except OSError:
+        return False
+    return b"rate limit exceeded" in message
+
+
 def sample(source, cache, root, now, *, client=Remote, load=history):
     try:
         meta = client(source).measure()
@@ -320,7 +335,7 @@ def sample(source, cache, root, now, *, client=Remote, load=history):
     except urllib.error.HTTPError as e:
         issue = (
             "rate"
-            if e.code == 429
+            if limited(e)
             else "access"
             if e.code in (401, 403)
             else "missing"

@@ -286,3 +286,55 @@ fn selected_sources_and_threshold_must_match_the_parsed_spec() {
     assert!(post(home, &tab, json!({"op":"publish","digest":draft["digest"]})).is_err());
     assert!(published(home, "latest").is_err());
 }
+
+// @spec: observatory/collectors
+#[test]
+fn each_collector_updates_only_its_own_signed_rows() {
+    let a = Lab::setup();
+    let b = Lab::setup();
+    let home = a.place.path();
+    let sources = &a.config["sources"];
+    let groups = json!([
+        {"id":"core","sources":[sources[0]["id"],sources[2]["id"]]},
+        {"id":"mirror","sources":[sources[1]["id"],sources[3]["id"]]}]);
+    let config = home.join("config/collectors.json");
+    fs::write(&config, groups.to_string()).unwrap();
+    let second = home.join("config/metrics-mirror.pub");
+    fs::write(home.join("config/metrics-core.pub"), a.key.public_base64()).unwrap();
+    fs::write(&second, b.key.public_base64()).unwrap();
+    let part = |ts, offset| {
+        let mut v = a.sample(ts);
+        v["items"] = json!([v["items"][offset], v["items"][offset + 2]]);
+        v
+    };
+    let t = a.measured;
+    let first = part(t, 0usize);
+    let other = part(t - 20, 1usize);
+    assert!(a.apply(&a.sample(t)).is_err());
+    assert!(a.apply(&other).is_err());
+    assert!(import(home, &b.issue(&first)).is_err());
+    let ack = a.apply(&first).unwrap();
+    assert!(current(home).is_err());
+    import(home, &b.issue(&other)).unwrap();
+    let board = current(home).unwrap();
+    assert_eq!(board["captured"], t - 20);
+    for x in 0..4 {
+        assert_eq!(board["items"][x]["source"], sources[x]);
+    }
+    assert_ne!(board["digest"], ack["digest"]);
+    assert_eq!(a.apply(&first).unwrap(), ack);
+    let changed = part(t + 1, 0usize);
+    a.apply(&changed).unwrap();
+    assert!(a.apply(&first).is_err());
+    assert_ne!(board["digest"], current(home).unwrap()["digest"]);
+    let state = metrics::load(home, t + MAX_AGE).unwrap();
+    assert_eq!(risk(&state.items[0], t + MAX_AGE, 7).0, "stalled");
+    assert_eq!(risk(&state.items[1], t + MAX_AGE, 7).0, "stale");
+    let mut bad = groups.clone();
+    bad[1]["sources"][0] = sources[0]["id"].clone();
+    fs::write(&config, bad.to_string()).unwrap();
+    assert!(current(home).is_err());
+    fs::write(&config, groups.to_string()).unwrap();
+    fs::write(&second, a.key.public_base64()).unwrap();
+    assert!(current(home).is_err());
+}

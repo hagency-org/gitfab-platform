@@ -42,6 +42,30 @@ python3 -B scripts/observatory.py collect --home "$COLLECTOR" --bin-dir "$BIN"
 
 采集端密钥仅用于运营数据，展示端还会拒绝与交付、执行、演练共用的公钥。两个服务都使用权限为 0700 的目录。跨机时通过可信渠道部署配置和公钥，私钥留在采集端。采用 `serve` 运行采集进程并提供 `--transport /绝对路径/传输程序`。传输程序必须由操作员控制，仅接受标准输入的包，在目标机运行 `gitfab-metrics --home <展示目录>` 并原样返回 JSON 回执。请锁定主机公钥，关闭代理转发，避免将访问令牌交给展示端。主机休眠或进程退出会中断同步，可用同一目录恢复。展示端也可带 `--worker` 共用五项目交付看板，二者的密钥、数据和验收结论相互独立。
 
+### 让多台采集机各自负责指定来源
+
+不同平台的访问权限可以分开管理。每台采集机只保管自己的密钥和所需的只读凭据。平台返回明确的限流信息时，页面显示“达到采集限额”。此时保留上次读数，等待配额恢复或申请合适的授权。不应把别的平台令牌发给受限平台。
+
+默认的单机配置仍使用 `config/metrics.pub` 和 `observatory/current.json`。多机部署先在一个新的私有展示目录验证全部数据。展示端保留完整的 `config/observatory.json`，新增 `config/collectors.json`，按来源标识分工，例如下表的两组。
+
+```json
+[
+  {"id":"core","sources":["jiuwen-gh","jiuwen-atom","isulad-atom"]},
+  {"id":"community","sources":["isulad-gitee"]}
+]
+```
+
+| 采集端 | 展示端预置的公钥 | 独立保存的签名包 |
+|---|---|---|
+| `core` | `config/metrics-core.pub` | `observatory/current-core.json` |
+| `community` | `config/metrics-community.pub` | `observatory/current-community.json` |
+
+每台采集机的 `sources.json` 须按该组顺序填写完整的来源对象，字段和总清单一致。按上节方法分别生成密钥并将每份 `workshop.pub` 通过可信渠道放到对应的公钥位置。分组之间不共用密钥。各机独立执行采集与传输，展示端对每个输入包使用同一条 `gitfab-metrics --home "$PORTAL"` 命令，返回的是该包的摘要与采集时间。
+
+展示端从已批准的分工和公钥选择来源。每个仓库恰好归属一组，跨组签名、来源重叠、遗漏和单组旧包回放都会失败。各组首次导入完成后再启动浏览器入口。随后每次读取都分别验签，并按总清单顺序展示。总览显示最早一组的采集时间，摘要由各组文件名与原包正文摘要共同计算。每行保留自己的最后成功时间和失败原因，其他组刷新不会掩盖这一行的过期。
+
+交接时保留总清单、分组文件、各组公钥和同批次原始签名包。变更分工或更换公钥时先在新目录准备齐全并核验，保留原版本可供回退。不要将已签名的正文拼接后作为新采集结果。
+
 ## 复测
 
 按 [agent-spec 目标](../milestones/observatory.md) 运行 `agent-spec verify observatory`。用已安装 `playwright-core` 和 Chrome 的 Node 环境运行下面的读测。设置 `CHROME_BIN` 可以覆盖默认浏览器路径，`GITFAB_METRICS_PROOF` 可指定截图及结果目录。

@@ -1,6 +1,8 @@
 """Replay public, minimal API and git shapes. No network, credentials or git checkout required."""
 
+import io
 import json
+import urllib.error
 import subprocess
 import sys
 import tempfile
@@ -143,6 +145,22 @@ class Growth(unittest.TestCase):
 
 
 class Freshness(unittest.TestCase):
+    def test_quota_replies_are_not_permission_errors(self):
+        for code, headers, raw, expected in [
+            (403, {}, b"403 Forbidden (Rate Limit Exceeded)", "rate"),
+            (403, {"X-RateLimit-Remaining": "0"}, b"", "rate"),
+            (403, {"Retry-After": "120"}, b"", "rate"),
+            (403, {}, b"repository access denied", "access"),
+            (401, {}, b"forbidden", "access"),
+            (429, {}, b"", "rate"),
+        ]:
+            error = urllib.error.HTTPError("https://gitee.com", code, "failure", headers, io.BytesIO(raw))
+            with patch.object(Read, "measure", side_effect=error):
+                _, row = m.sample(SOURCE, {}, Path(), CLOCK, client=Read)
+            self.assertEqual(row["reason"], expected)
+            self.assertIsNone(row["metrics"])
+            self.assertNotIn("forbidden", json.dumps(row))
+
     def test_outage_preserves_prior_sample_without_zeros(self):
         def load(*args):
             return {
