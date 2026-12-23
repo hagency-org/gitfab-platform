@@ -72,3 +72,21 @@ CREATE TRIGGER IF NOT EXISTS module_bindings_fixed BEFORE UPDATE ON module_bindi
 BEGIN SELECT RAISE(ABORT,'append only'); END;
 CREATE TRIGGER IF NOT EXISTS module_bindings_retained BEFORE DELETE ON module_bindings
 BEGIN SELECT RAISE(ABORT,'append only'); END;
+
+-- Optional authority policy and independently signed operations for a bound Space.
+CREATE TABLE IF NOT EXISTS fleet_policy(
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ policy TEXT NOT NULL, authority TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fleet_journal(
+ seq INTEGER PRIMARY KEY,
+ entry TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS fleet_policy_fixed BEFORE UPDATE ON fleet_policy
+BEGIN SELECT RAISE(ABORT,'policy is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS fleet_policy_keep BEFORE DELETE ON fleet_policy
+BEGIN SELECT RAISE(ABORT,'policy is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS fleet_frozen BEFORE UPDATE ON fleet_journal
+BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TRIGGER IF NOT EXISTS fleet_required BEFORE DELETE ON fleet_journal
+BEGIN SELECT RAISE(ABORT,'append only'); END;

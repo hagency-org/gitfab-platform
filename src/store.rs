@@ -322,7 +322,9 @@ impl Store {
         if matches!(action, Action::Human(_)) {
             ensure!(actor == self.config.owner, "wrong approver");
         }
-        let change = run.advance(&action, actor, request, now_ms())?;
+        let now = now_ms();
+        self.record_fleet(&tx, &run, &action, now)?;
+        let change = run.advance(&action, actor, request, now)?;
         tx.execute(
             "UPDATE runs SET version=?1,updated=?2,snapshot=?3 WHERE id=?4",
             params![
@@ -379,7 +381,10 @@ impl Store {
             || run.project.prd_digest.clone(),
             |s| canonical::sha256(s.as_bytes()),
         );
-        let payload = json!({"state":run,"operation":action});
+        let mut payload = json!({"state":run,"operation":action});
+        if let Some(checkpoint) = self.fleet_checkpoint(tx, run)? {
+            payload["fleet"] = checkpoint;
+        }
         let output = digest(&payload)?;
         let build = run.build.as_ref();
         let links = vec![
@@ -563,7 +568,28 @@ impl Store {
         Ok((run, batches))
     }
 
-    fn verify_history(&self, id: &str, chosen: Option<&Run>) -> Result<(Value, String, String)> {
+    pub(crate) fn workshop_public(&self) -> &str {
+        &self.public_key
+    }
+    pub(crate) fn sign_fleet(&self, value: &Value) -> Result<Value> {
+        ensure!(
+            value["schema_version"] == "gitfab.fleet-entry.v1"
+                || value["schema_version"] == "gitfab.fleet-event.v1"
+                    && value["actor"] == "workshop",
+            "not a dispatch or receipt"
+        );
+        Ok(self
+            .key
+            .as_ref()
+            .context("read-only session")?
+            .sign(value, "keys/workshop.pub")?)
+    }
+
+    pub(crate) fn verify_history(
+        &self,
+        id: &str,
+        chosen: Option<&Run>,
+    ) -> Result<(Value, String, String)> {
         let (run, batches) = self.history_batches(id, chosen)?;
         let mut ring = Keyring::default();
         ring.insert("workshop", &self.public_key)?;

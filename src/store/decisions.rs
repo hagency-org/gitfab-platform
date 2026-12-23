@@ -148,6 +148,9 @@ fn explain(event: &Value, task: &Value, value: &Value, previous: &Value) -> Valu
         "round":task["round"], "thread":state["input"]["root"], "tool":tool(op),
         "origin":task["request_id"], "before":previous["stage"], "baseline":state["project"]["baseline"]
     });
+    if !value["fleet"].is_null() {
+        row["compute"] = value["fleet"].clone();
+    }
     if event["action"] == "task_created" || event["action"] == "spec_revised" {
         row["proposal"] = text(&specification["body"]);
         row["request"] = text(&state["input"]["request"]);

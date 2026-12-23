@@ -4,6 +4,7 @@ pub mod bundle;
 pub mod checklist;
 pub mod delivery;
 pub mod domain;
+pub mod fleet;
 pub mod handoff;
 pub mod observatory;
 pub mod orders;

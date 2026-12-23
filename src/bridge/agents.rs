@@ -303,6 +303,26 @@ impl Bridge {
 }
 
 impl Bridge {
+    fn reserved_event(
+        &self,
+        id: &str,
+        version: u32,
+        key: &str,
+        prompt_digest: &str,
+    ) -> Result<Option<String>> {
+        let conn = self.store.conn()?;
+        conn.execute(
+            "INSERT OR IGNORE INTO assignments (id,run,version,prompt_digest) VALUES(?1,?2,?3,?4)",
+            rusqlite::params![key, id, version, prompt_digest],
+        )?;
+        conn.query_row(
+            "SELECT request_event FROM assignments WHERE id=?1 AND prompt_digest=?2",
+            rusqlite::params![key, prompt_digest],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .context("派工资料已变更，禁止重复发送")
+    }
+
     /// Hand off one *already active* job. Only the trusted local worker supplies the context.
     ///
     /// # Errors
@@ -340,17 +360,8 @@ impl Bridge {
         let prompt_digest = digest(&content)?;
         // Reserve before the network call. Matrix transaction IDs cover a crash
         // between PUT and recording the event ID. Never retry with changed input.
-        let sent = {
-            let conn = self.store.conn()?;
-            conn.execute("INSERT OR IGNORE INTO assignments (id,run,version,prompt_digest) VALUES(?1,?2,?3,?4)",
-                rusqlite::params![key,id,version,prompt_digest])?;
-            conn.query_row(
-                "SELECT request_event FROM assignments WHERE id=?1 AND prompt_digest=?2",
-                rusqlite::params![key, prompt_digest],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .context("派工资料已变更，禁止重复发送")?
-        };
+        let sent = self.reserved_event(id, version, &key, &prompt_digest)?;
+        self.store.check_dispatch(&run)?;
         let root = if let Some(sent) = sent {
             sent
         } else {

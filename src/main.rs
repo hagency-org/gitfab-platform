@@ -20,6 +20,11 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Manage independent actor signatures, live compute eligibility and accounting.
+    Fleet {
+        #[command(subcommand)]
+        command: gitfab_platform::fleet::Command,
+    },
     /// Render a non-authorizing production Spec from JSON on stdin. Never opens the workshop.
     Preview,
     /// Check identity and live board permission; never publishes anything.
@@ -135,6 +140,13 @@ enum Cmd {
 }
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Cmd::Fleet { command } = &args.command {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&command.execute(&args.home)?)?
+        );
+        return Ok(());
+    }
     if let Cmd::MemoryCheck {
         file,
         key,
@@ -239,6 +251,7 @@ fn workshop(args: Args) -> Result<()> {
         Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
         Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
         Cmd::Preview
+        | Cmd::Fleet { .. }
         | Cmd::MemoryCheck { .. }
         | Cmd::Mcp { .. }
         | Cmd::Check { .. }

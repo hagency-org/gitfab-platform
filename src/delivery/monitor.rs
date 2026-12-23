@@ -50,6 +50,10 @@ fn binding(home: &Path, profile: &Path) -> Result<String> {
     ] {
         pins.push(gitfab_events::canonical::sha256(&bundle::bytes(&file)?));
     }
+    let fleet = profile.join("keys/fleet-authority.pub");
+    if fleet.try_exists()? {
+        pins.push(gitfab_events::canonical::sha256(&bundle::bytes(&fleet)?));
+    }
     digest(&(db.dev(), db.ino(), pins))
 }
 
@@ -197,6 +201,7 @@ fn project(store: &Store, snapshot: &Snapshot, replay: bool) -> Result<Value> {
         json!({"run":run.id,"version":run.version,"stage":run.stage,"status":run.stage.title(),
         "specRevision":run.spec.revision,"confirmed":run.spec.approved_by.is_some(),
         "modules":parts["cards"],"held":parts["held"],"tokens":run.tokens,
+        "fleet":store.fleet_view(run,replay)?,
         "ledger":activity["ledger"],"records":records,"events":events,"receipt":receipt}),
     )
 }

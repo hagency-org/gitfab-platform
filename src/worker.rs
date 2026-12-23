@@ -305,6 +305,10 @@ fn claim(store: &Store) -> Result<Option<(Run, slots::Reservation)>> {
         let Some(job) = r.stage.job() else {
             continue;
         };
+        if let Err(error) = store.route_ready(&r, job) {
+            blocked = Some(error.context("等待签名、资源或计量核验"));
+            continue;
+        }
         if r.project.production.is_some()
             && matches!(job, Job::Execute | Job::Review | Job::Release | Job::Deploy)
         {
