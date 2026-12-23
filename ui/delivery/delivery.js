@@ -1,23 +1,12 @@
 "use strict";
-const $ = (id) => document.getElementById(id);
 const nodes = new Map(),
   runtime = new Map(),
   state = new Map();
-const tab = crypto.randomUUID();
 let board,
   selected,
   pane = "app",
   refreshing = false,
   lastResponse = 0;
-const statuses = {
-  unknown: ["正在探测", ""],
-  matched: ["版本一致", "good"],
-  mismatch: ["版本不符", "bad"],
-  clock: ["时间偏差过大", "warn"],
-  offline: ["实例离线", "bad"],
-  unreachable: ["无法连接执行机", "bad"],
-  expired: ["探测已过期", "warn"],
-};
 const branches = { open: "待合入", merged: "已合入", closed: "已关闭" };
 const native = {
   passed: "原生 CI 通过",
@@ -32,36 +21,6 @@ const externalCheck = {
   pending: "GitHub 外部检查进行中",
   unbound: "外部检查尚未匹配这份回执",
 };
-const fmt = new Intl.DateTimeFormat("zh-CN", {
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-});
-const time = (value) => (value ? fmt.format(new Date(value)) : "尚无记录");
-const short = (v) => v.slice(0, 8);
-const current = (p) => p.newTask?.active ?? p.base;
-const advanced = (p) => !!p.newTask && p.newTask.state !== "rolled_back";
-const stages = { released: "正式版本", rolled_back: "已回退", restored: "已恢复" };
-const provider = (p) => (p.backend === "gitcode" ? "GitCode" : "GitHub");
-const elt = (name, cls, ...children) => {
-  const node = document.createElement(name);
-  if (cls) node.className = cls;
-  node.append(...children);
-  return node;
-};
-const button = (label, action, cls = "outline") => {
-  const b = elt("button", cls, label);
-  b.type = "button";
-  b.addEventListener("click", action);
-  return b;
-};
-const code = (value) => elt("code", "", String(value));
-const note = (value) => elt("div", "note", value);
-const group = (...elements) => elt("div", "actions", ...elements);
-const tag = (text, cls) => elt("span", "tag " + cls, text);
 function card(title, description) {
   const n = elt("article", "surface card", elt("h3", "", title));
   if (description) n.append(elt("p", "", description));
@@ -89,37 +48,6 @@ function prLink(p, label) {
   a.rel = "noopener noreferrer";
   return a;
 }
-function theme(next) {
-  const dark = next === "dark";
-  document.documentElement.dataset.theme = next;
-  $("theme").textContent = dark ? "浅色模式" : "深色模式";
-  $("theme").setAttribute("aria-label", "切换到" + $("theme").textContent);
-}
-theme(
-  localStorage.getItem("delivery-theme") ||
-    (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light"),
-);
-$("theme").onclick = () => {
-  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  theme(next);
-  localStorage.setItem("delivery-theme", next);
-};
-async function api(body) {
-  const response = await fetch("api/delivery", {
-    method: "POST",
-    cache: "no-store",
-    credentials: "omit",
-    redirect: "error",
-    headers: { "Content-Type": "application/json", "X-GitFab-Tab": tab },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(body.op === "status" ? 12000 : 70000),
-  });
-  if (!response.ok) throw new Error("工坊请求失败，请检查连接、访问地址和输入长度。");
-  const reply = await response.json();
-  if (!reply.ok) throw new Error(reply.error);
-  return reply;
-}
-
 // Never use a membership snapshot to authorize a command.
 function accessState(access, now) {
   if (!access) return ["未取得接入记录", "请在工作空间重新核对独立身份和项目权限。", false];
@@ -230,7 +158,7 @@ function createTable() {
   $("via").textContent = "协调账号 " + board.office + " · 私有空间";
   $("explain").textContent = rows.some((p) => p.newTask)
     ? "操作当前签名版本，追溯需求确认、审查、发布和回退记录。"
-    : "五个应用当前运行历史版本。选择项目试用、核对基线或准备新需求。";
+    : "先查看需求，再到 Hagency 发起任务。当前可试用五个应用的历史版本。";
   count("merged", rows.filter((p) => p.candidate.state === "merged").length, rows.length);
   count("released", rows.filter((p) => p.newTask?.receipt).length, rows.length);
   $("forgeStamp").textContent =
@@ -244,38 +172,36 @@ function createTable() {
     choose.setAttribute("aria-controls", "panel");
     choose.setAttribute("aria-label", "打开 " + p.id + " " + p.title);
     const badge = elt("span", "signal", "正在探测");
-    const phase = elt(
-      "small",
-      c.state === "open" ? "warn" : "",
-      branches[c.state] + " · " + short(c.sha),
-    );
+    const links = elt("div", "quick");
+    for (const [name, view] of [["需求", "spec"], ["应用", "app"], ["证据", "proof"]]) {
+      const a = elt("a", "", name);
+      a.href = "#" + p.id + (view === "app" ? "" : "/" + view);
+      a.setAttribute("aria-label", p.id + " " + name);
+      a.onclick = (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        select(p, view, true);
+      };
+      links.append(a);
+    }
     const row = elt(
       "div",
       "cols project",
       choose,
-      elt("div", "", badge, elt("small", "", code(b.tag))),
-      elt("div", "", prLink(p), phase),
+      elt("div", "project-version", badge, elt("small", "", code(b.tag))),
       elt(
         "div",
-        "",
-        elt("span", "check", "Linux " + c.tests.length + "/" + c.tests.length),
-        elt("small", c.native === "failed" ? "bad" : "", native[c.native]),
-        ...(c.external ? [elt("small", ["failure", "unbound"].includes(c.external) ? "bad" : "", externalCheck[c.external])] : []),
-      ),
-      elt(
-        "div",
-        "",
+        "project-work",
         c.title,
         elt(
           "small",
           p.newTask ? (advanced(p) ? "good" : "warn") : "",
           p.newTask
             ? stages[p.newTask.state] + " · " + short(b.sha)
-            : c.before
-              ? "待发起 · 新增 0/2"
-              : "待发起",
+            : "未归档 · 基线" + branches[c.state],
         ),
       ),
+      links,
     );
     row.dataset.project = p.id;
     row.onclick = (e) => {
@@ -290,6 +216,7 @@ function createTable() {
 function select(p, view, scroll = false) {
   selected = p;
   pane = view;
+  connectTabs(p.id);
   const hash = "#" + p.id + (view === "app" ? "" : "/" + view);
   if (location.hash !== hash) history.replaceState(null, "", hash);
   for (const [id, parts] of nodes) {
@@ -335,7 +262,9 @@ function paintStatus() {
     badge.textContent = text;
     if (row.state === "matched") online++;
   }
-  count("up", online, board.projects.length);
+  if (board.projects.every((p) => ["expired", "unreachable", "unknown"].includes(statusOf(p.id).state)))
+    $("up").textContent = "—";
+  else count("up", online, board.projects.length);
   $("up").className = online === board.projects.length ? "good" : "warn";
   if (!selected) return;
   const block = $("live");

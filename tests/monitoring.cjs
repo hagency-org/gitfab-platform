@@ -4,7 +4,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const pageCode = fs.readFileSync(path.join(__dirname, "..", "ui", "monitor.js"), "utf8");
+const pageCode = ["monitor-signals.js", "monitor.js"]
+  .map(file => fs.readFileSync(path.join(__dirname, "..", "ui", file), "utf8"))
+  .join("\n");
 const ctx = vm.createContext({});
 vm.runInContext(pageCode, ctx);
 const run = {

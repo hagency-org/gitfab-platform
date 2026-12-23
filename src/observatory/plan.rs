@@ -16,7 +16,7 @@ pub(super) struct Plan {
 }
 
 type Parsed<T> = Result<T, &'static str>;
-const SCOPE: &str = "请使用已授权的项目名和平台，或点击数据源插入仓库标识。";
+const SCOPE: &str = "请使用已授权的项目名和平台，或在「数据源与指标」中选择仓库。";
 const RANGE: &str = "请写明一个趋势周期和一个阈值，如「近 30 天，连续 7 天无提交标红」。";
 // Grammar words carry no repository, metric, range, or authorization.
 const WORDS:&str="给我做一个 帮我做一个 我想要 我需要 生成一个 新建一个 所有平台 开源项目 所有项目 折线图 贡献者 代码 没有 不活跃 不更新 显示 展示

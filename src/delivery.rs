@@ -1,5 +1,6 @@
 //! Private operations and deployment evidence. The browser never receives credentials,
 //! Linux addresses, a forge token, an upstream session id or a write-capable generic RPC.
+mod monitor;
 mod promotion;
 mod proof;
 mod timing;
@@ -28,6 +29,7 @@ struct Target {
 }
 
 struct Board {
+    scope: Option<String>,
     targets: BTreeMap<String, Target>,
     view: Value,
 }
@@ -275,6 +277,7 @@ pub struct Delivery {
     client: Client,
     endpoint: String,
     board: Board,
+    monitor: Option<monitor::Reader>,
     history: Mutex<History>,
     sessions: Mutex<BTreeMap<String, Session>>,
 }
@@ -327,9 +330,28 @@ impl Delivery {
             client,
             endpoint: format!("https://{worker}/v1/inspect"),
             board,
+            monitor: None,
             history: Mutex::default(),
             sessions: Mutex::default(),
         })
+    }
+
+    /// Associate the signed delivery board with the existing production journal.
+    /// The operator supplies the path locally. Browsers cannot select profiles.
+    ///
+    /// # Errors
+    /// Fails on a mismatched workspace, source profile, keys, or repository.
+    pub fn with_monitor(mut self, home: &Path, profile: &Path) -> Result<Self> {
+        self.monitor = Some(monitor::Reader::open(home, &self.board, profile)?);
+        Ok(self)
+    }
+
+    /// Read only the selected project's task metadata, optionally at a signed revision.
+    ///
+    /// # Errors
+    /// Returns an error for invalid, stale, or unverifiable monitor requests.
+    pub fn monitor(&self, request: Value) -> Result<Value> {
+        monitor::query(&self.board, self.monitor.as_ref(), request)
     }
 
     async fn request(&self, msg: &Value) -> Result<Value> {

@@ -31,12 +31,9 @@ struct Authority {
     platform: String,
     projects: Vec<Project>,
     nodes: Nodes,
-    #[serde(rename = "public_url")]
-    _public_url: String,
-    #[serde(rename = "registry")]
-    _registry: String,
-    #[serde(rename = "timeout_secs")]
-    _timeout: u64,
+    public_url: String,
+    registry: String,
+    timeout_secs: u64,
 }
 
 #[derive(Deserialize)]
@@ -70,7 +67,10 @@ fn public_key(path: &Path) -> Result<String> {
 
 impl Authority {
     fn read(home: &Path, board: &Board) -> Result<Self> {
-        let dir = online(home);
+        Self::read_from(home, board, &online(home))
+    }
+
+    fn read_from(home: &Path, board: &Board, dir: &Path) -> Result<Self> {
         let a: Self = serde_json::from_slice(&bundle::bytes(&dir.join("worker.json"))?)?;
         let trusted = &a.nodes;
         let config = home.join("config");
@@ -612,4 +612,47 @@ pub fn materialize(home: &Path, output: &Path) -> Result<Value> {
     Ok(
         json!({"count":history.latest.len(),"ledger":needs_ledger,"history":plan["history"],"expected":sha256(&raw)}),
     )
+}
+
+// Match the dashboard's independent operator configuration, the signed Space,
+// and the coordinator's read-only profile before exposing even a task count.
+// Before the first acceptance use a distinct read-only trust directory. Installing a
+// monitor must never allow the release verifier to ignore a missing archive.
+pub(super) fn monitor_dir(home: &Path) -> Result<PathBuf> {
+    Ok(if path(home).try_exists()? {
+        online(home)
+    } else {
+        home.join("config/monitor")
+    })
+}
+
+pub(super) fn monitor_binding(home: &Path, board: &Board, profile: &Path) -> Result<String> {
+    let a = Authority::read_from(home, board, &monitor_dir(home)?)?;
+    let config = crate::Config::read(profile)?;
+    let h = config
+        .hagency
+        .as_ref()
+        .context("a production Space is required")?;
+    let s = &a.hagency;
+    let expected = digest(&[&s.base, &s.space, &s.project])?;
+    ensure!(
+        board.scope.as_ref() == Some(&expected)
+            && config.mode == Mode::Live
+            && !h.ui_only
+            && config.projects == a.projects
+            && config.owner == a.owner
+            && config.platform.as_deref() == Some(a.platform.as_str())
+            && config.registry.as_deref() == Some(a.registry.as_str())
+            && config.public_url == a.public_url
+            && config.timeout_secs == a.timeout_secs
+            && h.agents.as_ref() == Some(&s.agents)
+            && h.space.as_ref() == Some(&s.space)
+            && h.base == s.base
+            && h.project == s.project
+            && h.coordinator == s.coordinator
+            && public_key(&profile.join("keys/workshop.pub"))? == a.nodes.workshop
+            && public_key(&profile.join("keys/runner.pub"))? == a.nodes.runner,
+        "delivery and monitor belong to different workspaces"
+    );
+    Ok(a.nodes.image)
 }

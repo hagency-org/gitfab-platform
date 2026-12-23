@@ -102,6 +102,21 @@ python3 -B scripts/courier.py export --home "$COORD" --bin-dir "$BIN" > "$WORK/w
 
 如需在私有交付页展示，将 `access` 的 JSON 输出保存为 `board/access.json`。从独立核对的配置计算 `accessScope`，值为 `sha256:` 加上 `[去除尾斜线的服务地址, Space ID, 项目 ID]` 的 UTF-8 规范 JSON 摘要。核对成员及范围后，将该指纹放在 `board/index.json` 的 `accessScope`，更新时间 `observed`，重新签署整个清单，再执行 `gitfab check-manifest`。两项均可省略。页面对未取得和已过期的快照分别提示。应用的“重新探测”只更新运行状态。首次激活及更换身份时应重新核对签署的范围。
 
+### 在私有工作台查看正式任务
+
+[项目交付与工坊监控](product-scope.md)共用一个私有端口。应用状态来自受限的 Linux 探测，归档来自签名清单，两者都可以在任务库未接入时独立核对。单独安装的运营编辑器不提供这些入口。
+
+要显示实际派工，先在同一台协调主机配置正式工作空间，核对清单的 `accessScope`、协调与确认身份、五项仓库和两个角色。在首次归档前，将经过独立核验的 `worker.json`、`workshop.pub` 和 `runner.pub` 放入 `$PORTAL/config/monitor/`。工坊公钥必须与看板签名公钥不同。完成第 5 节的首次归档后，监控自动采用 `config/online/` 的正式信任配置。该目录已配置却缺少归档时仍然拒绝启动。
+
+```sh
+"$BIN/gitfab-delivery" --home "$PORTAL" --worker "$WORKER_ADDR" \
+  --coordinator-home "$COORD" --port 17912
+```
+
+这里的 `WORKER_ADDR` 是安装了受限应用接口的执行机私有 IPv4 地址与端口。`COORD` 指向已有的正式配置、SQLite 任务库和公钥。启动时拒绝工作空间、项目、运行环境、角色和公钥不匹配的配置。监控用只读连接，无需签名私钥和登录凭据。浏览器不能指定文件路径、替换角色、发消息或批准任务。仅向本来就有权查看该工作空间的成员开放受控隧道。未带 `--coordinator-home` 时明确显示「尚未接入正式任务」，不会使用演练数据库。
+
+从 `/monitor#DEMO-01` 切到任一项目。任务页只选该项目最近变更的一项任务，核验签名和计量后显示。超过 45 秒的任务数据和节点回报停止显示实时结论，应用探测 60 秒后失效。点击事件时服务端重算同一任务的历史版本，暂停实时刷新。切换项目或点击「返回实时」重新读取。若已有更新的任务取代所选任务，原回放请求会被拒绝。
+
 ### 验证节点与回放
 
 在工作站将复核后的导出文件保存为 `$WORKER/worker.json`，两个公钥保存为 `$WORKER/keys/workshop.pub` 和 `$WORKER/keys/runner.pub`。Linux 上的 `runner.json` 可以从同一个已核实文件生成。下列命令在私有目录中新建文件，此时只准备公开配置，不复制密钥、令牌或 SSH 配置。

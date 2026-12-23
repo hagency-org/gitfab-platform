@@ -18,7 +18,7 @@
           <path d="M7.5 9.5H25M7.5 16H20M7.5 22.5H15" stroke="#102738" stroke-width="3.5" /></svg
         >GitFab
       </a>
-      <nav aria-label="工坊导航"><a href="/">项目交付</a><span aria-current="page">运营大屏</span></nav>
+      <nav aria-label="工作台"><span aria-current="page">开源运营</span><!--workshop-link--></nav>
       <div class="spacer"></div>
       <button id="history" class="small" disabled>发布记录</button>
       <a id="latest" class="small" href="/published" target="_blank" rel="noopener" hidden
@@ -28,18 +28,17 @@
     <div class="workspace">
       <aside class="builder" aria-label="大屏生成器">
         <div class="builder-title">
-          <span class="mono label">GITFAB STUDIO</span><span id="state">正在读取</span>
+          <span class="mono label">开源运营</span><span id="state">正在读取</span>
         </div>
-        <h1>生成项目运营大屏</h1>
-        <label for="goal">描述想看的项目与指标</label>
+        <h1>项目运营大屏</h1>
+        <label for="goal">输入需求，或从下方选择仓库与指标</label>
         <textarea id="goal" maxlength="300" rows="4" spellcheck="false"></textarea>
         <div id="presets" class="examples" aria-label="需求示例"></div>
-        <button id="generate" class="primary" disabled>生成预览 →</button>
-        <p class="notice" role="status" id="note">正在验证采集签名…</p>
         <details id="options">
-          <summary>选择数据源、指标及阈值</summary>
+          <summary>数据源与指标 <span id="selection-count"></span></summary>
           <fieldset>
-            <legend>已授权的公开仓库</legend>
+            <legend>已接入的公开仓库</legend>
+            <p class="source-hint">来源由管理员登记，勾选仅影响本次生成的页面。</p>
             <div id="sources"></div>
           </fieldset>
           <fieldset>
@@ -63,12 +62,14 @@
               </select></label
             >
           </div>
-          <button class="block" id="compose">用选项改写需求</button>
+          <p class="source-hint">选项会自动更新上方需求。星标、派生和开放单据取自平台，贡献者与提交量来自默认分支。不同平台分别统计。</p>
         </details>
+        <button id="generate" class="primary" disabled>生成预览 →</button>
+        <p class="notice" role="status" id="note">正在验证采集签名…</p>
         <div id="draft"></div>
         <div class="approval">
           <button id="confirm" class="primary" disabled>确认 Spec 并发布</button>
-          <p>发布到当前工坊的私有入口。每次发布保留独立地址，使用方可下载单文件网页。</p>
+          <p>确认后可在当前工坊打开大屏，或下载独立网页。</p>
         </div>
       </aside>
       <main>

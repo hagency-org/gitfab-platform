@@ -4,15 +4,24 @@ const el = (id) => document.getElementById(id);
 const tabKey = "gitfab-studio";
 if (!sessionStorage.getItem(tabKey)) sessionStorage.setItem(tabKey, crypto.randomUUID());
 const session = sessionStorage.getItem(tabKey);
-const actions = ["history", "refresh", "generate", "confirm", "compose"];
-const examples = [
-  ["三平台概览", "生成三平台运营大屏，展示近 30 天全部指标，连续 7 天无提交标红。"],
-  ["贡献增长", "对比 openJiuwen 在 GitHub 和 AtomGit 的贡献者曲线，近 90 天，连续 14 天无提交标红。"],
-  ["停滞预警", "生成 iSulad 运营大屏，近 14 天展示全部指标，连续 30 天没有提交标红。浅色。"],
-];
+const actions = ["history", "refresh", "generate", "confirm"];
+// Presets reflect the signed catalogue. A removed project should never be suggested.
+function presets(catalogue) {
+  const names = [...new Set(catalogue.map((s) => s.name))];
+  const first = names[0], last = names.at(-1);
+  const all = new Set(catalogue.map((s) => s.host)).size === 3;
+  const examples = [
+    [all ? "三平台概览" : "项目概览", "生成项目运营大屏，近 30 天展示全部指标，连续 7 天无提交标红。"],
+    ["贡献增长", "生成 " + first + " 贡献者曲线，近 90 天，连续 14 天无提交标红。"],
+    ["停滞预警", "生成 " + last + " 运营大屏，近 14 天展示全部指标，连续 30 天无提交标红。浅色。"],
+  ];
+  el("presets").replaceChildren(...examples.map(([label, phrase]) =>
+    button(label, () => example(phrase), "mini")));
+}
 let model = null,
   busy = false,
   dirty = false,
+  selection = null,
   selected = new Map();
 function button(label, fn, kind = "") {
   const b = element("button", kind, label);
@@ -27,6 +36,9 @@ function note(message, error = false) {
 function setState() {
   for (const id of actions) el(id).disabled = busy || (!model && id !== "refresh");
   el("goal").disabled = busy;
+  for (const item of document.querySelectorAll("#presets button, #options input, #options select"))
+    item.disabled = busy || !model;
+  if (selection && !selection.valid) el("generate").disabled = true;
   el("confirm").disabled = busy || dirty || !model?.saved;
   el("state").textContent = busy
     ? "处理中"
@@ -46,6 +58,7 @@ function setState() {
       : "生成预览 →";
 }
 function edit() {
+  selection = null;
   dirty = true;
   setState();
   note("预览仍是上一版。请重新生成后再确认。");
@@ -55,8 +68,6 @@ function example(phrase) {
   edit();
   el("goal").focus();
 }
-for (const [label, phrase] of examples)
-  el("presets").append(button(label, () => example(phrase), "mini"));
 el("goal").oninput = edit;
 
 async function send(body) {
@@ -92,53 +103,71 @@ function pick(key, label, checked) {
   input.onchange = customized;
   return element("label", "choice", input, label);
 }
-function customized() {
-  dirty = true;
-  setState();
-  note("选项有变化，点击「用选项改写需求」后再生成。");
+function sourceLabel(source) {
+  return element(
+    "span", "source-choice",
+    element("b", "", source.name + " / " + HOSTS[source.host]),
+    element("small", "", source.repo),
+  );
 }
-for (const id of ["range", "threshold", "theme"]) el(id).onchange = customized;
+function selectionCount(count, fields) {
+  el("selection-count").textContent = count + " 个仓库 · " + fields + " 项";
+}
 function options(model) {
+  selection = null;
   const plan = model.draft.plan;
+  presets(model.catalogue);
   el("range").value = String(plan.window);
   el("threshold").value = String(plan.threshold);
   el("theme").value = plan.dark ? "dark" : "light";
   el("sources").replaceChildren(
     ...model.catalogue.map((s) =>
-      pick(
-        s.id,
-        s.name + " / " + HOSTS[s.host],
-        plan.sources.some((t) => t.id === s.id),
-      ),
+      pick(s.id, sourceLabel(s), plan.sources.some((t) => t.id === s.id)),
     ),
   );
   el("fields").replaceChildren(
     ...Object.entries(METRICS).map(([k, label]) => pick(k, label, plan.fields.includes(k))),
   );
+  selectionCount(plan.sources.length, plan.fields.length);
 }
-function compose() {
-  const selected = (key) => [...el(key).querySelectorAll("input:checked")].map((n) => n.value);
-  const sources = selected("sources"),
-    fields = selected("fields");
-  if (!sources.length || !fields.length || !el("threshold").reportValidity()) {
-    note("请选择数据源、展示指标和 1 至 365 天的阈值。", true);
+// Only group by name when that expression selects exactly these mirrors.
+function sourceExpression(sources) {
+  const names = new Set(sources.map((s) => s.name));
+  const hosts = new Set(sources.map((s) => s.host));
+  const named = model.catalogue.filter((s) => names.has(s.name));
+  if (named.length === sources.length) return [...names].join("、");
+  if (named.filter((s) => hosts.has(s.host)).length === sources.length)
+    return [...names].join("、") + " 在 " + [...hosts].map((h) => HOSTS[h]).join("、");
+  return sources.map((s) => s.id).join("、");
+}
+function customized() {
+  if (busy || !model) return;
+  dirty = true;
+  const checked = (key) => [...el(key).querySelectorAll("input:checked")].map((n) => n.value);
+  const ids = checked("sources");
+  const sources = model.catalogue.filter((s) => ids.includes(s.id));
+  const fields = checked("fields");
+  selectionCount(sources.length, fields.length);
+  const threshold = el("threshold").valueAsNumber;
+  const days = Number(el("range").value);
+  const dark = el("theme").value === "dark";
+  if (!sources.length || !fields.length || !el("threshold").validity.valid) {
+    selection = { valid: false };
+    setState();
+    note("至少选一个仓库和一项指标，停滞天数须为 1 至 365 的整数。", true);
     return;
   }
   const labels = { ...METRICS, commits: "提交量", issues: "Issue", prs: "PR" };
-  example(
-    "生成 " +
-      sources.join("、") +
-      " 的运营大屏，近 " +
-      el("range").value +
-      " 天展示 " +
-      fields.map((k) => labels[k]).join("、") +
-      "，连续 " +
-      el("threshold").value +
-      " 天无提交标红。" +
-      (el("theme").value === "dark" ? "深色。" : "浅色。"),
-  );
+  const measures = fields.map((k) => labels[k]).join("、");
+  const text = `生成 ` + sourceExpression(sources) +
+    ` 的运营大屏，近 ` + days + ` 天展示 ` + measures +
+    `，连续 ` + threshold + ` 天无提交标红。` + (dark ? "深色。" : "浅色。");
+  el("goal").value = text;
+  selection = { valid: true, request: { sources, fields, window: days, threshold, dark } };
+  setState();
+  note("已更新需求。生成预览后核对仓库、指标和告警。");
 }
-el("compose").onclick = compose;
+for (const id of ["range", "threshold", "theme"]) el(id).oninput = customized;
 
 function specs(spec) {
   const plan = spec.plan;
@@ -188,7 +217,7 @@ function show(response, keepText = false) {
       ? "已刷新数据。文字改动仍需重新生成。"
       : model.saved
         ? "已根据需求生成页面。请核对范围和阈值。"
-        : "选择示例或编辑文字，再点击「生成预览」。",
+        : "输入文字或选择仓库与指标，生成后可继续修改。",
   );
 }
 function openView(keepText = false) {
@@ -213,9 +242,11 @@ async function refreshPublished() {
 el("refresh").onclick = () => (model?.published ? work(refreshPublished) : openView(true));
 el("generate").onclick = () =>
   work(async () => {
+    if (selection && !selection.valid) return;
     const text = el("goal").value;
     const response = await send({
       op: "draft",
+      selection: selection?.request,
       text,
       previous: model.saved ? model.draft.digest : null,
     });

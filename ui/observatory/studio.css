@@ -198,8 +198,34 @@ textarea {
 }
 fieldset {
   border: none;
+  min-width: 0;
   padding: 7px 0 10px;
   margin: 0;
+}
+#selection-count {
+  color: var(--accent);
+  margin-inline-start: 8px;
+  font-size: 12px;
+}
+.source-choice {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.source-choice b { color: var(--text); font-weight: 560; }
+.source-choice small { font-size: 12px; color: var(--sub); }
+.source-hint { color: var(--sub); font-size: 12px; line-height: 1.6; margin: 2px 0; }
+#options, .approval { border-top: 1px solid var(--line); padding-top: 8px; }
+#options { margin-bottom: 10px; }
+#options summary { min-height: 36px; }
+#sources .choice { padding-block: 7px; }
+#sources .choice + .choice { border-top: 1px solid var(--line); }
+#fields .choice { min-height: 34px; }
+@media (pointer: coarse) {
+  #options summary, #fields .choice, .mast nav a, .mast .small, .examples .mini, .preview-bar .small,
+  .settings select, .settings input, button.primary { min-height: 44px; }
+  .mast nav a { display: grid; align-content: center; }
 }
 legend {
   padding: 6px 0;
@@ -432,11 +458,11 @@ dialog h2 {
   }
 }
 @media (max-width: 600px) {
-  .mast nav {
-    display: none;
-  }
+  .mast { flex-wrap: wrap; height: auto; padding-block: 8px 0; gap: 6px 9px; position: static; }
+  .mast nav { order: 2; width: 100%; margin: 0; height: 40px; gap: 22px; font-size: 13px; }
+  .mast nav a { display: grid; min-height: 40px; align-content: center; }
   .mast .small {
-    padding: 7px;
+    padding: 6px;
     font-size: 11px;
   }
   .studio .report[data-theme="light"] {

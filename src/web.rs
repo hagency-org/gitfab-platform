@@ -282,6 +282,7 @@ async fn dashboard(cx: &Cx) -> Result<impl View> {
           <script>(Unescaped::new_unchecked(include_str!("../ui/runtime.js")))</script>
           <script>(Unescaped::new_unchecked(include_str!("../ui/agents.js")))</script>
           <script>(Unescaped::new_unchecked(include_str!("../ui/modules.js")))</script>
+          <script>(Unescaped::new_unchecked(include_str!("../ui/monitor-signals.js")))</script>
           <script>(Unescaped::new_unchecked(include_str!("../ui/monitor.js")))</script>
           <script>(Unescaped::new_unchecked(include_str!("../ui/app.js")))</script>
         </body>

@@ -24,6 +24,9 @@ struct Args {
     home: PathBuf,
     #[arg(long)]
     worker: Option<SocketAddrV4>,
+    /// Read signed task history from the matching live Space. No keys or dispatch.
+    #[arg(long, requires = "worker")]
+    coordinator_home: Option<PathBuf>,
     /// Inspect a verified private case and append it to the local release history. No sockets.
     #[arg(long,conflicts_with_all=["worker","plan"])]
     accept: Option<PathBuf>,
@@ -80,18 +83,34 @@ fn response(mime: &str, body: impl Into<Body>) -> Result<Response> {
         .header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
         .body(body.into())?)
 }
+fn studio_page(workshop: bool) -> String {
+    let link = if workshop {
+        r#"<a href="/">软件工坊</a>"#
+    } else {
+        ""
+    };
+    include_str!("../../ui/observatory/index.html").replace("<!--workshop-link-->", link)
+}
+
+fn workshop_page(show_monitor: bool) -> String {
+    let (html, section) = if show_monitor {
+        (include_str!("../../ui/delivery/monitor.html"), "monitor")
+    } else {
+        (include_str!("../../ui/delivery/index.html"), "delivery")
+    };
+    let header = include_str!("../../ui/delivery/header.html").replace(
+        &format!(r#"data-section="{section}""#),
+        r#"aria-current="page""#,
+    );
+    html.replace("<!--workshop-header-->", &header)
+}
+
 #[route(GET)]
 async fn index(cx: &Cx) -> Result<Response> {
     if authorized(cx, false)?.0.service.is_none() {
-        return response(
-            "text/html; charset=utf-8",
-            include_str!("../../ui/observatory/index.html"),
-        );
+        return response("text/html; charset=utf-8", studio_page(false));
     }
-    response(
-        "text/html; charset=utf-8",
-        include_str!("../../ui/delivery/index.html"),
-    )
+    response("text/html; charset=utf-8", workshop_page(false))
 }
 #[route(GET "./delivery.css")]
 async fn style(cx: &Cx) -> Result<Response> {
@@ -106,7 +125,11 @@ async fn script(cx: &Cx) -> Result<Response> {
     authorized(cx, false)?;
     response(
         "text/javascript; charset=utf-8",
-        include_str!("../../ui/delivery/delivery.js"),
+        concat!(
+            include_str!("../../ui/delivery/shared.js"),
+            "\n",
+            include_str!("../../ui/delivery/delivery.js")
+        ),
     )
 }
 #[route(POST "./api/delivery")]
@@ -125,12 +148,66 @@ async fn delivery(cx: &Cx, Json(data): Json<Value>) -> Result<Response> {
     response("application/json", result.to_string())
 }
 
+fn workshop(cx: &Cx) -> Result<Arc<Delivery>> {
+    authorized(cx, false)?
+        .0
+        .service
+        .ok_or_else(|| not_found().into())
+}
+
+#[route(GET "./monitor")]
+async fn monitor(cx: &Cx) -> Result<Response> {
+    workshop(cx)?;
+    response("text/html; charset=utf-8", workshop_page(true))
+}
+
+#[route(GET "./signals.js")]
+async fn signals_js(cx: &Cx) -> Result<Response> {
+    workshop(cx)?;
+    response(
+        "text/javascript; charset=utf-8",
+        include_str!("../../ui/monitor-signals.js"),
+    )
+}
+
+#[route(GET "./monitor.js")]
+async fn monitor_js(cx: &Cx) -> Result<Response> {
+    workshop(cx)?;
+    response(
+        "text/javascript; charset=utf-8",
+        concat!(
+            include_str!("../../ui/delivery/shared.js"),
+            "\n",
+            include_str!("../../ui/delivery/monitor.js")
+        ),
+    )
+}
+
+#[route(GET "./monitor.css")]
+async fn monitor_css(cx: &Cx) -> Result<Response> {
+    workshop(cx)?;
+    response(
+        "text/css; charset=utf-8",
+        include_str!("../../ui/delivery/monitor.css"),
+    )
+}
+
+#[route(POST "./api/monitor")]
+async fn read_monitor(cx: &Cx, Json(data): Json<Value>) -> Result<Response> {
+    let (portal, _) = authorized(cx, true)?;
+    let service = portal.service.ok_or_else(forbidden)?;
+    let result = tokio::task::spawn_blocking(move || service.monitor(data))
+        .await?
+        .unwrap_or_else(|_| json!({"ok":false,"error":"任务记录未能核验，请检查项目和工作空间。"}));
+    response("application/json", result.to_string())
+}
+
 #[route(GET "./insights")]
 async fn studio(cx: &Cx) -> Result<Response> {
-    authorized(cx, false)?;
+    let (portal, _) = authorized(cx, false)?;
     response(
         "text/html; charset=utf-8",
-        include_str!("../../ui/observatory/index.html"),
+        studio_page(portal.service.is_some()),
     )
 }
 
@@ -227,7 +304,14 @@ async fn main() -> anyhow::Result<()> {
     }
     let service = args
         .worker
-        .map(|worker| Delivery::open(&home, worker).map(Arc::new))
+        .map(|worker| {
+            let service = Delivery::open(&home, worker)?;
+            match args.coordinator_home.as_deref() {
+                Some(profile) => service.with_monitor(&home, profile),
+                None => Ok(service),
+            }
+            .map(Arc::new)
+        })
         .transpose()?;
     if service.is_none() {
         observatory::current(&home)?;
@@ -244,4 +328,36 @@ async fn main() -> anyhow::Result<()> {
         .build();
     topcoat::serve(listener, app).await?;
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @spec: workspace/navigation
+    #[test]
+    fn the_two_entry_points_follow_the_installed_services() {
+        assert!(!studio_page(false).contains("软件工坊</a>"));
+        assert!(studio_page(true).contains(r#"<a href="/">软件工坊</a>"#));
+        for monitoring in [true, false] {
+            let html = workshop_page(monitoring);
+            assert!(html.contains(r#"<a href="/insights">开源运营</a>"#));
+            assert!(html.contains(r#"<span aria-current="page">软件工坊</span>"#));
+            assert!(html.contains(r#"href="/" id="deliveryLink""#));
+            assert!(html.contains(r#"href="/monitor" id="monitorLink""#));
+            let active = if monitoring {
+                "monitorLink"
+            } else {
+                "deliveryLink"
+            };
+            assert!(html.contains(&format!(r#"id="{active}" aria-current="page""#)));
+            assert!(!html.contains("<!--workshop-header-->"));
+        }
+        let html = workshop_page(false);
+        for pane in ["app", "spec", "proof"] {
+            assert!(html.contains(&format!(r#"data-pane="{pane}""#)));
+        }
+        assert!(
+            Args::try_parse_from(["portal", "--home", "/", "--coordinator-home", "/x"]).is_err()
+        );
+    }
 }

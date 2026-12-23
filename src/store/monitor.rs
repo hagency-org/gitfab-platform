@@ -77,7 +77,22 @@ fn scope(c: &Config, image: &str, workshop: &str, runner: &str) -> Result<String
 }
 
 impl Store {
-    fn recent_nodes(&self, now: i64) -> Result<Value> {
+    // Polling a single project should not deserialize the requests and results
+    // of every other project in the Space.
+    pub(crate) fn latest_project_revision(&self, project: &str) -> Result<Option<(String, u32)>> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .conn()?
+            .query_row(
+                "SELECT id,version FROM runs WHERE json_extract(snapshot,'$.project.id')=?1
+             ORDER BY updated DESC,id LIMIT 1",
+                [project],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    fn recent_nodes(&self, now: i64, image: &str) -> Result<Value> {
         use std::os::unix::fs::PermissionsExt;
         let path = self.home.join("probe.json");
         if !path.try_exists()? {
@@ -91,8 +106,7 @@ impl Store {
         let trusted = fs::read_to_string(self.home.join("keys/runner.pub"))?;
         let a = sha256(&STANDARD.decode(self.public_key.trim())?);
         let b = sha256(&STANDARD.decode(trusted.trim())?);
-        let image = std::env::var("GITFAB_PROJECT_CI_IMAGE")?;
-        let expected = scope(&self.config, &image, &a, &b)?;
+        let expected = scope(&self.config, image, &a, &b)?;
         parse(&fs::read(path)?, &expected, now)
     }
 
@@ -105,7 +119,15 @@ impl Store {
         {
             return json!({"state":"unconfigured"});
         }
-        self.recent_nodes(crate::now_ms())
+        self.nodes_for_image(
+            std::env::var("GITFAB_PROJECT_CI_IMAGE")
+                .as_deref()
+                .unwrap_or(""),
+        )
+    }
+
+    pub(crate) fn nodes_for_image(&self, image: &str) -> Value {
+        self.recent_nodes(crate::now_ms(), image)
             .unwrap_or_else(|_| json!({"state":"invalid"}))
     }
 

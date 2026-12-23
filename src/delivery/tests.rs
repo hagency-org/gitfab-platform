@@ -53,7 +53,7 @@ impl Bundle {
     pub(super) fn load(&self) -> Result<Board> {
         proof::load(&self.folder(), self.place.path())
     }
-    fn update(&self, file: &str, edit: impl FnOnce(&mut Value)) {
+    pub(super) fn update(&self, file: &str, edit: impl FnOnce(&mut Value)) {
         let mut current: Value =
             serde_json::from_slice(&fs::read(self.folder().join(file)).unwrap()).unwrap();
         edit(&mut current);

@@ -167,19 +167,51 @@ footer {
 .brand svg {
   color: var(--mark);
 }
-.crumb {
+.workspaces, .workshop-tabs, .workspace, .scope {
+  align-items: center;
+  display: flex;
+  gap: 20px;
+}
+.workspaces {
   border-left: 1px solid var(--line);
-  padding-left: 17px;
+  padding-left: 18px;
+  font-weight: 600;
+}
+.workspaces a, .workshop-tabs a {
   color: var(--sub);
+  padding: 13px 0;
+  white-space: nowrap;
 }
-.room {
-  color: var(--ink);
-  font-weight: 550;
+.workspaces span, .workshop-tabs a[aria-current] {
+  color: var(--accent);
+  font-weight: 650;
+  white-space: nowrap;
 }
-.room:before {
-  content: "/";
-  margin-right: 17px;
+.workshop-tabs a {
+  border-bottom: 2px solid transparent;
+}
+.workshop-tabs a[aria-current] {
+  border-color: currentColor;
+}
+.workspace {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+}
+.scope {
+  color: var(--sub);
+  font-size: 12px;
+  gap: 8px;
+  min-width: 0;
+}
+.scope span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.scope #room:not(:empty)::before {
+  content: " / ";
   color: var(--faint);
+  padding-right: 5px;
 }
 .grow {
   flex: 1;
@@ -363,7 +395,7 @@ footer {
 }
 .cols {
   display: grid;
-  grid-template-columns: 1.18fr 1fr 0.82fr 1.05fr 1.1fr;
+  grid-template-columns: 1.2fr 1fr 1.2fr minmax(170px, 0.8fr);
   column-gap: 15px;
   align-items: center;
   padding: 0 clamp(16px, 2vw, 30px);
@@ -422,17 +454,25 @@ footer {
 .project small.bad {
   color: var(--error);
 }
-.project .pr {
-  color: var(--ink);
+.quick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.quick a {
+  display: inline-block;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
   font-weight: 550;
 }
-.pr:hover {
-  color: var(--accent);
+.quick a:hover {
+  border-color: var(--accent);
+  text-decoration: none;
 }
-.project .pr:after {
-  content: " ↗";
-  color: var(--faint);
-}
+.project .quick a { font-size: 13px; }
+.project-version code { overflow-wrap: anywhere; }
 .index {
   font: 600 13px var(--mono);
   display: inline-grid;
@@ -692,7 +732,7 @@ footer {
     width: 94%;
   }
   .cols {
-    grid-template-columns: 1.3fr 1fr 0.85fr 1fr 1fr;
+    grid-template-columns: 1.25fr 0.95fr 1.1fr 156px;
     column-gap: 10px;
   }
   .project {
@@ -730,7 +770,7 @@ footer {
     font-size: 22px;
   }
   .cols {
-    grid-template-columns: 1.45fr 1fr 1fr;
+    grid-template-columns: 1.2fr 1fr;
     gap: 9px 12px;
     padding: 11px 16px;
   }
@@ -740,16 +780,11 @@ footer {
   .project:first-child {
     border: 0;
   }
-  .project button {
-    grid-row: span 2;
-  }
   .project small {
     font-size: 12px;
   }
-  .project div:nth-child(4),
-  .project div:nth-child(5) {
-    border-top: 1px dashed var(--line);
-    padding-top: 6px;
+  .project-work {
+    padding-left: 36px;
   }
   .panelhead {
     gap: 9px;
@@ -770,10 +805,19 @@ footer {
   .brand svg {
     width: 23px;
   }
-  .crumb,
-  .room {
-    display: none;
+  .scope { display:none; }
+  .workspaces {
+    padding-left: 11px;
+    gap: 12px;
+    font-size: 13px;
   }
+  .bar {
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 7px 0;
+  }
+  .bar .outline { padding: 7px; }
+  .bar .ghost { display:none; }
   .frame {
     width: calc(100% - 28px);
   }
@@ -783,16 +827,15 @@ footer {
   .overview > div {
     padding: 0 11px;
   }
-  .project button {
-    grid-row: 1;
-    grid-column: span 2;
-    font-size: 15px;
-    min-height: 33px;
-  }
+  .project button { font-size: 14px; min-height: 32px; }
   .cols {
-    grid-template-columns: 1fr 1fr;
-    padding-block: 13px;
+    grid-template-columns: minmax(0, 1fr) minmax(125px, .9fr);
+    padding: 13px;
+    gap: 12px 6px;
   }
+  .project-work { padding-left: 0; font-size: 13px; }
+  .quick { gap: 4px; flex-wrap: wrap; }
+  .quick a { padding: 7px 5px; }
   .index {
     font-size: 12px;
   }
@@ -841,19 +884,16 @@ footer {
   }
 }
 
-.studio-link {
-  font-size: 13px;
-  font-weight: 650;
-  white-space: nowrap;
-  text-decoration: none;
-}
-.studio-link:hover {
-  text-decoration: underline;
-}
-@media (max-width: 460px) {
-  .studio-link {
-    font-size: 11px;
-  }
+@media (max-width: 390px) {
+  .bar { gap: 6px; }
+  .brand { font-size: 17px; gap: 4px; }
+  .brand svg { width: 19px; }
+  .workspaces { padding-left: 6px; gap: 7px; font-size: 12px; }
+  .bar .outline { font-size:12px; padding: 6px 4px; }
+  .project-version code { font-size: 11px; }
+  .project button { align-items: flex-start; flex-direction:column; gap:3px; }
+  .project button .index { font-size:11px; min-width:24px; height:22px; }
+  .cols { padding: 12px 9px; }
 }
 
 .proposal h4 {

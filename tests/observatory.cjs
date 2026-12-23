@@ -195,11 +195,17 @@ async function checkWrite(p, context) {
   await p.selectOption("#range", "14");
   await p.selectOption("#theme", "light");
   await p.locator("#threshold").fill("12");
-  await click(p, "compose");
+  assert.ok(await p.isDisabled("#confirm"));
+  assert.equal(await p.locator("#sources .source-choice small").count(), 4);
+  assert.equal(await p.locator("#compose").count(), 0);
+  const phrase = await p.inputValue("#goal");
+  assert.ok(phrase.includes("14 天") && phrase.includes("12 天"));
   const third = await draft(p);
   assert.equal(third.draft.plan.window, 14);
   assert.equal(third.draft.plan.sources.length, 3);
+  assert.deepEqual(third.draft.plan.sources, second.draft.plan.sources.slice(1));
   assert.equal(third.draft.plan.fields.length, 5);
+  assert.deepEqual(third.draft.plan.fields, second.draft.plan.fields.slice(1));
   assert.equal(third.draft.plan.threshold, 12);
   assert(!third.draft.plan.dark);
   await screen(p, "custom");
@@ -220,6 +226,36 @@ async function checkWrite(p, context) {
   await live.locator(".source-panel").first().waitFor();
   assert.equal(await live.locator(".source-panel").count(), 3);
   stats.previousVersion = true;
+  await click(p, "close");
+  // Exercise all nonempty subsets of the four-source fixture. In particular the
+  // two same-name mirrors cannot turn one checked repository into two.
+  const approved = second.draft.plan.sources;
+  const metrics = second.draft.plan.fields;
+  for (let mask = 1; mask < 1 << approved.length; mask++) {
+    const selected = approved.filter((_, i) => mask & (1 << i));
+    const metric = metrics[(mask - 1) % metrics.length];
+    await p.locator("#options summary").click();
+    await p.locator("#sources input, #fields input").evaluateAll(
+      (inputs, values) => {
+        for (const input of inputs) {
+          if (input.checked !== values.includes(input.value)) input.click();
+        }
+      },
+      [...selected.map((s) => s.id), metric],
+    );
+    if (mask === 1) {
+      await p.locator("#threshold").fill("0");
+      assert(await p.isDisabled("#generate"));
+      assert(await p.isDisabled("#confirm"));
+    }
+    await p.locator("#threshold").fill(String(mask));
+    const response = await draft(p);
+    assert.deepEqual(response.draft.plan.sources, selected);
+    assert.deepEqual(response.draft.plan.fields, [metric]);
+    assert.equal(response.draft.plan.threshold, mask);
+    assert.equal(response.history.active, second.draft.digest);
+  }
+  stats.sourceCombinations = (1 << approved.length) - 1;
 }
 async function main() {
   const browser = await chromium.launch({

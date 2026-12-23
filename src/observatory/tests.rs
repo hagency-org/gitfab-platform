@@ -217,3 +217,55 @@ fn cannot_publish_without_confirming_the_exact_current_spec() {
     .unwrap();
     assert!(published(home, "latest").is_err());
 }
+
+// @spec: workspace/selection
+#[test]
+fn selected_sources_and_threshold_must_match_the_parsed_spec() {
+    let lab = Lab::setup();
+    let home = lab.place.path();
+    lab.apply(&lab.sample(lab.measured)).unwrap();
+    let tab = uuid::Uuid::new_v4().to_string();
+    let scope = metrics::approved(home).unwrap();
+    // The first and last repositories are on different projects and different platforms.
+    let edit = json!({
+        "op":"draft",
+        "text":"生成 jiuwen-gh、isulad-gitee 的运营大屏，近 90 天展示贡献者、提交量，连续 14 天无提交标红。深色。",
+        "previous":null,
+        "selection":{"sources":[scope[0],scope[3]],"fields":["contributors","commits"],
+                     "window":90,"threshold":14,"dark":true}
+    });
+    let result = post(home, &tab, edit.clone()).unwrap();
+    let draft = &result["draft"];
+    for k in ["sources", "fields", "threshold", "window", "dark"] {
+        assert_eq!(draft["plan"][k], edit["selection"][k]);
+    }
+    assert_eq!(result["data"]["items"].as_array().unwrap().len(), 2);
+    for (path, change) in [
+        ("/selection/sources/0/repo", json!("else/where")),
+        ("/selection/sources/1", json!(scope[0])),
+        ("/selection/threshold", json!(2)),
+        ("/selection/window", json!(7)),
+        ("/selection/dark", json!(false)),
+        ("/selection/fields", json!(["stars"])),
+        (
+            "/text",
+            json!("生成三平台运营大屏，近 30 天展示全部指标，连续 7 天无提交标红。"),
+        ),
+    ] {
+        let mut changed = edit.clone();
+        changed["previous"] = draft["digest"].clone();
+        *changed.pointer_mut(path).unwrap() = change;
+        assert_eq!(post(home, &tab, changed).unwrap()["ok"], false);
+        let view = post(home, &tab, json!({"op":"open"})).unwrap();
+        assert_eq!(view["draft"]["digest"], draft["digest"]);
+        assert!(view["history"]["active"].as_str().is_none_or(str::is_empty));
+    }
+    let natural=post(home,&tab,json!({"op":"draft","previous":draft["digest"],
+        "text":"对比 openJiuwen 在 GitHub 和 AtomGit 的贡献者和提交量，近 90 天，连续 14 天无提交标红。"})).unwrap();
+    assert_eq!(
+        natural["draft"]["plan"]["sources"],
+        json!([scope[0], scope[1]])
+    );
+    assert!(post(home, &tab, json!({"op":"publish","digest":draft["digest"]})).is_err());
+    assert!(published(home, "latest").is_err());
+}

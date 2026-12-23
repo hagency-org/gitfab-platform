@@ -261,7 +261,9 @@ fn read(db: &Connection, public: &str, run: &str, version: u32) -> Result<Vec<Va
 
 impl Store {
     pub(crate) fn observations(&self, run: &Run) -> Result<Vec<Value>> {
-        if run.order.is_none() || self.observer() {
+        // A read-only, bound production monitor can verify these rows using only
+        // the public key. Rehearsal showcases never expose role observations.
+        if run.order.is_none() || (self.observer() && self.config.mode != crate::Mode::Live) {
             return Ok(Vec::new());
         }
         let conn = self.conn()?;

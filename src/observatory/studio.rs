@@ -19,20 +19,40 @@ const START: &str = "生成三平台运营大屏，展示近 30 天全部指标�
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     Open,
-    Draft {
-        text: String,
-        previous: Option<String>,
-    },
-    Publish {
-        digest: String,
-    },
-    Activate {
-        digest: String,
-        head: i64,
-    },
-    Read {
-        version: String,
-    },
+    Draft(Edit),
+    Publish { digest: String },
+    Activate { digest: String, head: i64 },
+    Read { version: String },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    text: String,
+    previous: Option<String>,
+    selection: Option<Selection>,
+}
+
+// An optional assertion about what the editor displayed, never a source of permissions.
+// Resolve the text against the current signed catalogue before writing the draft.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    sources: Vec<Source>,
+    fields: Vec<String>,
+    window: u32,
+    threshold: u32,
+    dark: bool,
+}
+
+impl Selection {
+    fn matches(&self, p: &plan::Plan) -> bool {
+        self.sources == p.sources
+            && self.fields == p.fields
+            && self.window == p.window
+            && self.threshold == p.threshold
+            && self.dark == p.dark
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -198,26 +218,32 @@ fn draft(
     c: &mut Connection,
     tab: &str,
     now: i64,
-    edited: Option<(String, Option<String>)>,
+    edited: Option<&Edit>,
 ) -> Result<Value> {
     let catalogue = metrics::approved(home)?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let previous = current_draft(&tx, tab, now)?;
-    let (text, save) = if let Some((text, expected)) = edited {
+    let (text, selection) = if let Some(edit) = edited {
         ensure!(
-            expected == previous.as_ref().map(Spec::hash).transpose()?,
+            edit.previous == previous.as_ref().map(Spec::hash).transpose()?,
             "stale draft"
         );
-        (text, true)
+        (edit.text.clone(), edit.selection.as_ref())
     } else if let Some(spec) = previous {
         return ok_draft(&tx, home, &spec, now, true);
     } else {
-        (default_plan(&catalogue), false)
+        (default_plan(&catalogue), None)
     };
     let plan = match plan::parse(&text, &catalogue) {
         Ok(p) => p,
         Err(error) => return Ok(json!({"ok":false,"error":error})),
     };
+    if selection.is_some_and(|s| !s.matches(&plan)) {
+        return Ok(
+            json!({"ok":false,"error":"仓库或指标与所选范围不一致。请刷新来源，重新选择后再生成。"}),
+        );
+    }
+    let save = edited.is_some();
     let spec = Spec {
         plan,
         head: head(&tx)?.0,
@@ -351,9 +377,7 @@ pub fn post(home: &Path, tab: &str, data: Value) -> Result<Value> {
     let mut c = db(home)?;
     match op {
         Operation::Open => draft(home, &mut c, tab, now, None),
-        Operation::Draft { text, previous } => {
-            draft(home, &mut c, tab, now, Some((text, previous)))
-        }
+        Operation::Draft(edit) => draft(home, &mut c, tab, now, Some(&edit)),
         Operation::Publish { digest } => activate(home, &mut c, tab, now, &digest, None),
         Operation::Activate { digest, head } => {
             activate(home, &mut c, tab, now, &digest, Some(head))

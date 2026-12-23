@@ -433,6 +433,7 @@ pub(super) fn load(dir: &Path, keys: &Path) -> Result<Board> {
         _ => anyhow::bail!("incomplete signed Space access data"),
     };
     Ok(Board {
+        scope: input["accessScope"].as_str().map(str::to_owned),
         targets,
         view: json!({"office":office,"owner":input["owner"],"room":field(&input,"room")?,"space":field(&input,"space")?,
         "requestBytes":crate::domain::REQUEST_BYTES,
