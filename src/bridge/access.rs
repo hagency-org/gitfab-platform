@@ -131,11 +131,14 @@ impl Bridge {
 
 // Called only after the enclosing manifest, the input and the reading file are verified.
 pub(crate) fn display(input: &Value, reading: Value) -> Result<Value> {
-    let r: Reading = serde_json::from_value(reading)?;
-    let scope = txt(input, "accessScope")?;
-    let actors = [txt(input, "owner")?, txt(input, "office")?];
     let observed =
         chrono::DateTime::parse_from_rfc3339(txt(input, "observed")?)?.timestamp_millis();
+    redact(input, txt(input, "accessScope")?, reading, observed)
+}
+
+pub(crate) fn redact(input: &Value, scope: &str, reading: Value, observed: i64) -> Result<Value> {
+    let r: Reading = serde_json::from_value(reading)?;
+    let actors = [txt(input, "owner")?, txt(input, "office")?];
     let n = &r.rooms;
     ensure!(
         r.schema == "gitfab.space-access.v1"

@@ -39,6 +39,9 @@ struct Args {
     /// Offline private report from the five verified initial deliveries. No sockets.
     #[arg(long,conflicts_with_all=["accept","worker","plan","materialize"])]
     timings: bool,
+    /// Read one Space access summary from stdin and sign it locally. No sockets.
+    #[arg(long,value_name="PRIVATE_KEY",conflicts_with_all=["worker","accept","plan","timings","materialize"])]
+    record_access: Option<PathBuf>,
     #[arg(long, default_value_t = 17912)]
     port: u16,
 }
@@ -283,6 +286,13 @@ async fn published(cx: &Cx) -> Result<Response> {
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let home = args.home.canonicalize()?;
+    if let Some(key) = args.record_access {
+        println!(
+            "{}",
+            gitfab_platform::delivery::record_access(&home, &key, std::io::stdin().lock())?
+        );
+        return Ok(());
+    }
     if let Some(dir) = args.accept {
         println!("{}", gitfab_platform::delivery::accept(&home, &dir)?);
         return Ok(());

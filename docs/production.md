@@ -102,6 +102,28 @@ python3 -B scripts/courier.py export --home "$COORD" --bin-dir "$BIN" > "$WORK/w
 
 如需在私有交付页展示，将 `access` 的 JSON 输出保存为 `board/access.json`。从独立核对的配置计算 `accessScope`，值为 `sha256:` 加上 `[去除尾斜线的服务地址, Space ID, 项目 ID]` 的 UTF-8 规范 JSON 摘要。核对成员及范围后，将该指纹放在 `board/index.json` 的 `accessScope`，更新时间 `observed`，重新签署整个清单，再执行 `gitfab check-manifest`。两项均可省略。页面对未取得和已过期的快照分别提示。应用的“重新探测”只更新运行状态。首次激活及更换身份时应重新核对签署的范围。
 
+### 更新频道角色复核
+
+原始清单保留采集当时的 `access.json`。需要在交付服务运行中更新人数时，运营人员可在受信主机单独签发角色复核回执。复核密钥只证明观察来源，不可授权、派工或审批。交付服务启动前在 `config/access.pub` 独立固定公钥，服务不读取观察私钥。示例假定 `$OBSERVER` 位于交付目录之外，`$SOURCE` 为已核对的工作空间配置，`$PORTAL` 为私有交付目录。
+
+```sh
+umask 077
+"$BIN/gitfab" keygen --key-id access --dir "$OBSERVER"
+cp "$OBSERVER/access.pub" "$PORTAL/config/access.pub"
+```
+
+首次配置或换钥时重启交付进程。建议在同一主机读取和签发，来源比签发主机快一分钟以上会触发校验错误。要更新人数，使用相同 Space 和成员身份，从受信配置直接传入最新的命令输出。每次重新读取都要保留上游失败状态。
+
+```sh
+set -o pipefail
+"$BIN/gitfab-platform" --home "$SOURCE" access |
+  "$BIN/gitfab-delivery" --home "$PORTAL" --record-access "$OBSERVER/access.key"
+```
+
+复核读取与正式派工使用不同的权限边界。核对程序只接受五分钟内、符合身份与范围的聚合计数，绑定当前看板摘要，拒绝旧时间、同一时间不同内容和密钥复用。它不会改写原始清单或给监控添加任务。签名文件保存在 `$PORTAL/access-<看板摘要>.json`。切换看板后重新复核。
+
+交付页每次探测时只读取本机回执。已配置观察公钥且回执缺失、损坏或范围不符时显示无法核实。超过一小时提示重新核对。没有配置独立观察公钥的工坊继续使用原清单。复核成功不代表具备资源使用权，发起任务时仍要重新核验成员与角色。
+
 ### 在私有工作台查看正式任务
 
 [项目交付与工坊监控](product-scope.md)共用一个私有端口。应用状态来自受限的 Linux 探测，归档来自签名清单，两者都可以在任务库未接入时独立核对。单独安装的运营编辑器不提供这些入口。

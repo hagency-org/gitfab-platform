@@ -24,3 +24,14 @@ for (const at of [now - 3600001, now + 300001, "not a timestamp", undefined]) {
   assert.equal(result[0], "需重新核对");
   assert.equal(result[2], false);
 }
+const latest = require("node:vm").runInNewContext(source.slice(start, end) + "; latestAccess");
+const archive = { signature: "original", access: reading };
+const fresh = { ...reading, production: false, at: now + 100 };
+const update = { board: "original", state: "verified", access: fresh };
+assert.equal(latest(archive, undefined), reading);
+assert.equal(latest(archive, update), fresh);
+assert.equal(latest(archive, { ...update, state: "unavailable" }), null);
+assert.equal(latest(archive, { ...update, board: "other" }), null);
+assert.equal(latest(archive, null), null);
+assert.equal(state(latest(archive, update), now + 3600101)[2], false);
+assert.equal(archive.access, reading);

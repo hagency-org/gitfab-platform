@@ -431,3 +431,82 @@ fn matching_a_check_requires_the_local_receipt_and_the_pinned_candidate() {
     });
     assert_eq!(read(), "unbound");
 }
+
+// @spec: access/refresh
+#[test]
+fn role_updates_are_private_monotonic_and_specific_to_one_signed_board() {
+    let mut sample = json!({
+        "schema":"gitfab.space-access.v1","scope":sha256(b"project"),
+        "actors":crate::digest(&["@owner:example.org","@coordinator:example.org"]).unwrap(),
+        "production":false, "at":crate::now_ms()-5000,
+        "rooms":{"common":2,"eligible":1,"candidates":0,"pairRooms":0,"assigned":0}
+    });
+    let b = Bundle::make();
+    let home = b.place.path();
+    let config = home.join("config");
+    fs::create_dir(&config).unwrap();
+    for name in ["runner.pub", "workshop.pub"] {
+        fs::copy(home.join(name), config.join(name)).unwrap();
+    }
+    let archived = json!({"at":chrono::DateTime::parse_from_rfc3339(WHEN).unwrap().timestamp_millis(),
+        "rooms":sample["rooms"],"actors":sample["actors"],"scope":sample["scope"],
+        "schema":"gitfab.space-access.v1","production":false});
+    write(&b.folder(), "access.json", &archived);
+    b.update("index.json", |d| d["accessScope"] = sample["scope"].clone());
+    let board = b.load().unwrap();
+    assert!(readings::Feed::open(home, &board).unwrap().is_none());
+    let sk = Key::generate("access").unwrap();
+    fs::write(config.join("access.pub"), b.editor.public_base64()).unwrap();
+    assert!(readings::Feed::open(home, &board).is_err());
+    fs::write(config.join("access.pub"), sk.public_base64()).unwrap();
+    let f = readings::Feed::open(home, &board).unwrap().unwrap();
+    let mut payload = json!({"board": board.view});
+    f.attach(&board, &mut payload);
+    assert_eq!(payload["accessUpdate"]["state"], "unavailable");
+    assert!(readings::save(home, &board, &b.editor, &sample).is_err());
+    assert!(readings::save(home, &board, &Key::generate("access").unwrap(), &sample).is_err());
+    for (field, bad) in [
+        ("scope", json!(sha256(b"unknown"))),
+        ("actors", json!(sha256(b"unexpected"))),
+        ("member", json!("private")),
+        ("at", json!(crate::now_ms() - 400_000)),
+        ("at", json!(crate::now_ms() + 180_000)),
+    ] {
+        let mut row = sample.clone();
+        row[field] = bad;
+        assert!(readings::save(home, &board, &sk, &row).is_err());
+    }
+    let first = readings::save(home, &board, &sk, &sample).unwrap();
+    f.attach(&board, &mut payload);
+    assert_eq!(payload["accessUpdate"], first);
+    assert_eq!(first["state"], "verified");
+    assert_eq!(first["access"]["rooms"]["eligible"], 1);
+    assert!(first["access"].get("actors").is_none());
+    assert!(first["access"].get("scope").is_none());
+    let file = f.path();
+    let old = fs::read(file).unwrap();
+    let stale = sample.clone();
+    sample["at"] = json!(crate::now_ms());
+    sample["rooms"]["candidates"] = json!(2);
+    sample["rooms"]["pairRooms"] = json!(1);
+    let updated = readings::save(home, &board, &sk, &sample).unwrap();
+    assert!(readings::save(home, &board, &sk, &stale).is_err());
+    f.attach(&board, &mut payload);
+    assert_eq!(payload["accessUpdate"], updated);
+    assert_eq!(payload["board"], b.load().unwrap().view);
+    let latest = fs::read(file).unwrap();
+    fs::write(file, old).unwrap();
+    f.attach(&board, &mut payload);
+    assert_eq!(payload["accessUpdate"], json!({"state":"unavailable"}));
+    let mut bad: Value = serde_json::from_slice(&latest).unwrap();
+    bad["reading"]["rooms"]["assigned"] = json!(1);
+    fs::write(file, bad.to_string()).unwrap();
+    f.attach(&board, &mut payload);
+    assert_eq!(payload["accessUpdate"], json!({"state":"unavailable"}));
+    b.update("index.json", |d| d["room"] = json!("newly signed"));
+    let changed = b.load().unwrap();
+    let other = readings::Feed::open(home, &changed).unwrap().unwrap();
+    fs::write(other.path(), latest).unwrap();
+    other.attach(&changed, &mut payload);
+    assert_eq!(payload["accessUpdate"], json!({"state":"unavailable"}));
+}

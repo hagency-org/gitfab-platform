@@ -3,6 +3,8 @@
 mod monitor;
 mod promotion;
 mod proof;
+mod readings;
+pub use readings::record_access;
 mod timing;
 pub use promotion::{accept, capture, materialize, plan};
 pub use timing::timings_report;
@@ -278,6 +280,7 @@ pub struct Delivery {
     endpoint: String,
     board: Board,
     monitor: Option<monitor::Reader>,
+    access: Option<readings::Feed>,
     history: Mutex<History>,
     sessions: Mutex<BTreeMap<String, Session>>,
 }
@@ -329,6 +332,7 @@ impl Delivery {
         Ok(Self {
             client,
             endpoint: format!("https://{worker}/v1/inspect"),
+            access: readings::Feed::open(home, &board)?,
             board,
             monitor: None,
             history: Mutex::default(),
@@ -390,10 +394,16 @@ impl Delivery {
     pub async fn post(&self, tab: &str, raw: Value) -> Result<Value> {
         ensure!(uuid::Uuid::parse_str(tab).is_ok(), "missing tab");
         let op = self.board.operation(raw)?;
-        match op {
-            Operation::Board {} => return Ok(json!({"ok":true,"board":self.board.view})),
-            Operation::Status {} => return Ok(self.status().await),
-            _ => {}
+        let reply = match op {
+            Operation::Board {} => Some(json!({"ok":true,"board":self.board.view})),
+            Operation::Status {} => Some(self.status().await),
+            _ => None,
+        };
+        if let Some(mut data) = reply {
+            if let Some(feed) = &self.access {
+                feed.attach(&self.board, &mut data);
+            }
+            return Ok(data);
         }
         let tasks = matches!(op, Operation::Tasks { .. });
         let mut sessions = if tasks {

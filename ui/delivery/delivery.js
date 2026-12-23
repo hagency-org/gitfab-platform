@@ -3,6 +3,7 @@ const nodes = new Map(),
   runtime = new Map(),
   state = new Map();
 let board,
+  accessUpdate,
   selected,
   pane = "app",
   refreshing = false,
@@ -78,11 +79,17 @@ function accessState(access, now) {
     ];
   return ["已核对分工", "发送需求前仍须核对主分支、运行中的工坊和实际频道内的角色权限。", true];
 }
+// An independent receipt never changes the signed archive or grants access.
+function latestAccess(archive, update) {
+  if (update === undefined) return archive.access;
+  if (update?.state !== "verified" || update.board !== archive.signature) return null;
+  return update.access;
+}
 function showAccess() {
-  const a = board.access;
+  const a = latestAccess(board, accessUpdate);
   const [label, step, valid] = accessState(a, Date.now());
   const active = valid && a.production && a.rooms.assigned > 0;
-  const cache = [label, a?.at, active].join("/");
+  const cache = [label, a?.at, active, accessUpdate?.digest].join("/");
   if ($("access").dataset.state === cache) return;
   $("access").dataset.state = cache;
   $("access").hidden = false;
@@ -100,7 +107,11 @@ function showAccess() {
   $("accessTime").replaceChildren(
     elt("b", "", a ? "接入核对 " + time(a.at) : "尚无接入记录"),
     document.createTextNode(
-      "接入记录随签名清单更新。运行探测仅检查应用版本，派工、审批与合入另行核对。",
+      accessUpdate === undefined
+        ? "接入记录随签名清单更新。运行探测仅检查应用版本，派工、审批与合入另行核对。"
+        : a
+          ? "工作空间单独签名复核。重新探测可读取最新回执。复核不会授权、派工或合入。"
+          : "没有可验证的复核回执。请重新核对工作空间，若已切换看板请刷新页面。",
     ),
   );
 }
@@ -281,6 +292,8 @@ async function refresh() {
   $("refresh").textContent = "探测中…";
   try {
     const fresh = await api({ op: "status" });
+    if (fresh.accessUpdate !== undefined || accessUpdate !== undefined)
+      accessUpdate = fresh.accessUpdate ?? null;
     for (const r of fresh.items) runtime.set(r.id, r);
     lastResponse = Date.now();
     $("stamp").textContent = "运行探测 " + time(fresh.checked) + " · 每 30 秒更新";
@@ -1052,7 +1065,9 @@ function application(p, s) {
 async function init() {
   $("error").hidden = true;
   try {
-    board = (await api({ op: "board" })).board;
+    const initial = await api({ op: "board" });
+    board = initial.board;
+    accessUpdate = initial.accessUpdate;
     createTable();
     selectLocation(true);
     await refresh();
