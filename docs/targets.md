@@ -10,7 +10,7 @@
 cargo test --locked -p gitfab-runner --features host-qualification --test target-host -- --test-threads=1
 ```
 
-[原生主机检查](../.github/workflows/native-targets.yml)会在涉及执行器的合并请求中分别使用 Windows、Linux 和 macOS。逐个系统查看检查结果与 `rustc -vV` 的主机信息。通过只代表该系统上的 CPU 探针和执行器行为已核对。五个项目的实际交付、桌面端输入、GPU 计算和集群部署均需各自的运行证据。
+[原生主机检查](../.github/workflows/native-targets.yml)会在涉及执行器的合并请求中分别使用 Windows、Linux 和 Intel macOS。Apple Silicon 主机在本机执行相同命令，保留独立回执。逐个系统查看检查结果与 `rustc -vV` 的主机信息。通过只代表该系统上的 CPU 探针和执行器行为已核对。五个项目的实际交付、桌面端输入、GPU 计算和集群部署均需各自的运行证据。
 
 ## 先选验证范围
 
