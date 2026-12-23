@@ -1,0 +1,32 @@
+name: Native deployment targets
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/native-targets.yml'
+      - 'crates/gitfab-runner/**'
+      - 'crates/gitfab-events/**'
+      - 'tests/targets.rs'
+      - 'tests/fixtures/target_probe.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+permissions:
+  contents: read
+
+jobs:
+  native-host:
+    name: CPU probe on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Identify the native host and repository toolchain
+        run: rustc -vV
+      - name: Test real process startup, recovery, locking and signed receipts
+        run: cargo test --locked -p gitfab-runner --features host-qualification --test target-host -- --test-threads=1

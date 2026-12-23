@@ -110,6 +110,23 @@ fn changing_artifact_or_authorization_never_starts_a_process() {
     assert!(targets::run(home, &b, false).is_err());
 }
 
+fn compile_probe(home: &Path) -> std::path::PathBuf {
+    let source = home.join("target_probe.rs");
+    fs::write(&source, include_bytes!("fixtures/target_probe.rs")).unwrap();
+    let app = home.join(targets::PROGRAM);
+    assert!(
+        Command::new("rustc")
+            .arg("--edition=2024")
+            .arg(source)
+            .arg("-o")
+            .arg(&app)
+            .status()
+            .unwrap()
+            .success()
+    );
+    app
+}
+
 // @spec: targets/native
 #[test]
 fn probe_failure_restores_old_native_process_and_archives_verifiable_result() {
@@ -119,15 +136,7 @@ fn probe_failure_restores_old_native_process_and_archives_verifiable_result() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     fs::write(home.join("target.json"), cfg.to_string()).unwrap();
-    let app = home.join(targets::PROGRAM);
-    assert!(
-        Command::new("rustc")
-            .args(["--edition=2024", "tests/fixtures/target_probe.rs", "-o"])
-            .arg(&app)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let app = compile_probe(home);
     for (n, prev) in [(1, 0), (2, 1), (3, 1)] {
         prepare(home, n, &app);
         seal(home, n, prev, None, &a);
@@ -204,15 +213,7 @@ fn interrupted_or_expired_orders_cannot_replace_a_verified_process() {
     let home = dir.path();
     let config = home.join("target.json");
     fs::write(&config, cfg.to_string()).unwrap();
-    let app = home.join(targets::PROGRAM);
-    assert!(
-        Command::new("rustc")
-            .args(["--edition=2024", "tests/fixtures/target_probe.rs", "-o"])
-            .arg(&app)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let app = compile_probe(home);
     prepare(home, 1, &app);
     seal(home, 1, 0, None, &a);
     let pending = home.join("pending.json");
@@ -257,7 +258,7 @@ fn interrupted_or_expired_orders_cannot_replace_a_verified_process() {
     // A truncated following order must not kill the resumed, verified service.
     fs::create_dir(home.join("2")).unwrap();
     fs::write(home.join("2/order.json"), "{").unwrap();
-    let (observed, restarted) = thread::scope(|scope| {
+    let (observed, rejected, restarted) = thread::scope(|scope| {
         let worker = scope.spawn(|| targets::run(home, &b, true));
         let probe = (0..60).find_map(|_| {
             thread::sleep(Duration::from_millis(50));
@@ -267,10 +268,13 @@ fn interrupted_or_expired_orders_cannot_replace_a_verified_process() {
         let observed = probe.is_some_and(|r| r.0 == 200 && r.1.contains("v0.0.1"))
             && gitfab_runner::http_get(port, "/version", Duration::from_secs(1))
                 .is_ok_and(|r| r.0 == 200 && r.1.contains("v0.0.1"));
+        let rejected = targets::run(home, &b, false)
+            .is_err_and(|e| e.to_string().contains("another target process"));
         fs::write(home.join("stop"), "").unwrap();
-        (observed, worker.join().unwrap().unwrap())
+        (observed, rejected, worker.join().unwrap().unwrap())
     });
     assert!(observed);
+    assert!(rejected);
     assert_eq!(restarted, initial);
 }
 

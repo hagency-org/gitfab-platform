@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
+    io::{Read, Write},
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -254,7 +254,13 @@ pub fn run(home: &Path, key: &Key, stay: bool) -> Result<Value> {
         .open(&path)?;
     log.try_lock()
         .context("another target process is running")?;
-    let mut state = State::read(&cfg, &p, &fs::read_to_string(&path)?)?;
+    // Use the handle that owns the lock. Opening a second handle would
+    // conflict with mandatory byte-range locks on Windows and could read
+    // a different file if the original path were replaced.
+    let mut journal = String::new();
+    log.read_to_string(&mut journal)?;
+    let mut state = State::read(&cfg, &p, &journal)?;
+    drop(journal);
     let scope = state.scope.clone();
     let mut rt = Runtime {
         profile: &p,
