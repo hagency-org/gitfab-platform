@@ -1,6 +1,12 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use gitfab_platform::{bridge::Bridge, store::Store};
+use gitfab_platform::{
+    bridge::Bridge,
+    store::{
+        Store,
+        decisions::{self, Filter, Pin},
+    },
+};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -75,6 +81,25 @@ enum Cmd {
     Verify {
         run: String,
     },
+    /// Read the private signed decision history for one task.
+    Memory {
+        run: String,
+        /// Materialize decisions for an older journal during maintenance.
+        #[arg(long)]
+        index: bool,
+        #[command(flatten)]
+        filter: Filter,
+    },
+    /// Verify and query a transferred decisions.jsonl using an independent trust anchor.
+    MemoryCheck {
+        file: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+        #[command(flatten)]
+        pin: Pin,
+        #[command(flatten)]
+        filter: Filter,
+    },
     /// Search committed Git JSONL, checking it against SQLite first.
     Search {
         run: String,
@@ -110,6 +135,17 @@ enum Cmd {
 }
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Cmd::MemoryCheck {
+        file,
+        key,
+        pin,
+        filter,
+    } = &args.command
+    {
+        let result = decisions::replay(file, &std::fs::read_to_string(key)?, pin, filter)?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
     if let Cmd::Mcp { run } = args.command {
         return gitfab_platform::bridge::mcp::serve(&args.home, run)
             .map_err(|_| anyhow::anyhow!("Matrix monitor unavailable"));
@@ -157,9 +193,11 @@ fn main() -> Result<()> {
     workshop(args)
 }
 
-fn workshop(args: Args) -> Result<()> {
-    let store = Store::open(&args.home)?;
-    let write = matches!(args.command, Cmd::Step | Cmd::Sync | Cmd::Serve);
+fn service_lock(store: &Store, command: &Cmd) -> Result<std::fs::File> {
+    let write = matches!(
+        command,
+        Cmd::Step | Cmd::Sync | Cmd::Serve | Cmd::Memory { index: true, .. }
+    );
     if write && store.config.mode == gitfab_platform::Mode::Live {
         anyhow::ensure!(
             std::env::var("GITFAB_LIVE_WRITE").as_deref() == Ok("authorized"),
@@ -176,6 +214,12 @@ fn workshop(args: Args) -> Result<()> {
         fs2::FileExt::try_lock_exclusive(&lock)
             .context("another service is running in this directory")?;
     }
+    Ok(lock)
+}
+
+fn workshop(args: Args) -> Result<()> {
+    let store = Store::open(&args.home)?;
+    let _lock = service_lock(&store, &args.command)?;
     let response = match args.command {
         Cmd::Access => Bridge::new(store.clone())?.access()?,
         Cmd::Roster { all } => {
@@ -195,6 +239,7 @@ fn workshop(args: Args) -> Result<()> {
         Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
         Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
         Cmd::Preview
+        | Cmd::MemoryCheck { .. }
         | Cmd::Mcp { .. }
         | Cmd::Check { .. }
         | Cmd::Reports { .. }
@@ -233,6 +278,12 @@ fn workshop(args: Args) -> Result<()> {
             }
         }
         Cmd::Verify { run } => store.verify(&run)?.0,
+        Cmd::Memory { run, index, filter } => {
+            if index {
+                store.sync_git(&run)?;
+            }
+            store.decisions(&run, &filter)?
+        }
         Cmd::Search {
             run,
             module,

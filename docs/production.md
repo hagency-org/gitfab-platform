@@ -262,3 +262,23 @@ agent-spec verify timing
 解决时只允许编辑冲突清单中的文件，禁止残留标记或替换原测试。工坊在原 PR 分支生成有两个父提交的新候选，Linux 重新验证 Git 对象和上一轮记录。新候选仍须跑完测试、平台检查和独立审查。该步骤消耗一次返工机会。达到两次上限时转人工处理。若目标再次漂移、冻结文件变化、历史分叉不唯一或合入后的目录树与所测不一致，停止推进，复核后按需要另开任务并确认新基线。
 
 此路径不会向目标分支推送，不会替仓库维护者批准或合并 PR。可用 `agent-spec verify coordination` 和 `python3 -B tests/test_production.py Integration` 对照隔离用例。
+
+## 私有团队记忆与提交原因
+
+每个任务在私有 Git 目录保存事件、上下文和 `decisions.jsonl`。首次交付、Spec 批改、人工确认、派工、实现、返工、复审、发布、回退都能按发生顺序读取。工坊签署每条记录，关联上一条摘要和已核实的原事件。工坊只记录实际观察到的工具步骤、输入输出摘要和房间回执，不收集模型内部过程。新任务的实现者须提供一句可对团队公开的方案说明。历史提交只有当时实际留下的依据。
+
+在运行环境检索一次提交。`--through` 采用任务版本号，`--module` 也接受 `card/behavior` 或 `card/checks`。查询结果中的 `pin` 将任务、项目、工作空间和选定版本的末条摘要固定下来。旧任务需要在维护窗口停止工作进程后使用 `memory "$RUN" --index` 首次生成索引，正式环境沿用原写入授权。索引不会修改原始事件。
+
+```sh
+gitfab-platform --home "$HOME_DIR" memory "$RUN" --commit "$SHA" --module execute
+gitfab-platform --home "$HOME_DIR" memory "$RUN" --through 4 --spec "$SPEC" --contributor "$ACTOR"
+```
+
+交接前复核内容。记录可能含需求、参与者身份和组织内部信息。不要推往公共仓库或放入公开大屏。只将授权任务的决策文件交给已获权成员。若仅授权前 N 版，则传递前 N 行和对应版本的 pin。另经可信渠道传递工坊公钥及 pin 的四个值，不能依赖文件自己声明的可信范围。接收端无需原数据库、私钥或网络连接。
+
+```sh
+gitfab-platform memory-check ./decisions.jsonl --key ./trusted/workshop.pub \
+  --scope "$SCOPE" --task "$RUN" --project "$PROJECT" --tip "$TIP" --commit "$SHA"
+```
+
+文件必须从第一条开始，校验完整历史后才会按条件筛选。替换项目、变更顺序、截短尾部、冒用密钥、请求不存在的版本都会失败。移交选定版本时可用 `head -n "$N"` 从私有文件生成副本，保留完整的本机原件。

@@ -1,4 +1,5 @@
 //! SQLite is the transaction boundary. The signed Git journal and Hagency are projections.
+pub mod decisions;
 pub(crate) mod modules;
 mod monitor;
 pub(crate) mod signals;
@@ -672,25 +673,32 @@ impl Store {
     /// # Errors
     /// Returns an error if the Git projection cannot be examined.
     pub fn git_matches(&self, id: &str, events: &str, context: &str) -> Result<bool> {
+        Ok(self.committed(id, "events.jsonl", events)?
+            && self.committed(id, "context.jsonl", context)?)
+    }
+
+    fn committed(&self, id: &str, file: &str, data: &str) -> Result<bool> {
         let repo = self.home.join("memory");
-        if !repo.join(".git").is_dir() {
+        let path = repo.join(id).join(file);
+        if !repo.join(".git").is_dir()
+            || repo.join(id).is_symlink()
+            || path.is_symlink()
+            || !fs::read_to_string(path).is_ok_and(|s| s == data)
+        {
             return Ok(false);
         }
-        for (file, data) in [("events.jsonl", events), ("context.jsonl", context)] {
-            if !fs::read_to_string(repo.join(id).join(file)).is_ok_and(|s| s == data) {
-                return Ok(false);
-            }
-            let output = Command::new("git")
-                .args(["cat-file", "blob", &format!("HEAD:{id}/{file}")])
-                .current_dir(&repo)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .output()?;
-            if !output.status.success() || output.stdout != data.as_bytes() {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        let output = Command::new("git")
+            .args([
+                "--no-replace-objects",
+                "cat-file",
+                "blob",
+                &format!("HEAD:{id}/{file}"),
+            ])
+            .current_dir(&repo)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()?;
+        Ok(output.status.success() && output.stdout == data.as_bytes())
     }
 
     /// Regenerate only a missing suffix. Refuse edited or truncated committed files.
@@ -708,38 +716,20 @@ impl Store {
             .open(self.home.join("memory.lock"))?;
         journal.lock()?;
         let (summary, events, context) = self.verify(id)?;
+        let (decisions, _) = self.decision_log(&events, &context)?;
         let repo = self.home.join("memory");
-        let git = |args: &[&str]| -> Result<std::process::Output> {
-            let out = Command::new("git")
-                .args([
-                    "-c",
-                    "user.name=GitFab",
-                    "-c",
-                    "user.email=gitfab@localhost",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                ])
-                .args(args)
-                .current_dir(&repo)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .output()?;
-            ensure!(
-                out.status.success(),
-                "memory git operation failed: {}",
-                args[0]
-            );
-            Ok(out)
-        };
+        let git = |args: &[&str]| memory_git(&repo, args);
         let dir = repo.join(id);
         fs::create_dir_all(&dir)?;
         if !repo.join(".git").exists() {
             git(&["init", "-q", "-b", "main"])?;
         }
         let mut changed = false;
-        for (file, data) in [("events.jsonl", &events), ("context.jsonl", &context)] {
+        for (file, data) in [
+            ("events.jsonl", &events),
+            ("context.jsonl", &context),
+            ("decisions.jsonl", &decisions),
+        ] {
             let path = dir.join(file);
             let prior = match fs::read_to_string(&path) {
                 Ok(s) => s,
@@ -780,14 +770,25 @@ impl Store {
                 "--",
                 &format!("{id}/events.jsonl"),
                 &format!("{id}/context.jsonl"),
+                &format!("{id}/decisions.jsonl"),
             ])?
             .stdout
             .is_empty()
         {
             let a = format!("{id}/context.jsonl");
             let b = format!("{id}/events.jsonl");
-            git(&["add", "--", &a, &b])?;
-            git(&["commit", "-q", "-m", &format!("Record {id}"), "--", &a, &b])?;
+            let d = format!("{id}/decisions.jsonl");
+            git(&["add", "--", &a, &b, &d])?;
+            git(&[
+                "commit",
+                "-q",
+                "-m",
+                &format!("Record {id}"),
+                "--",
+                &a,
+                &b,
+                &d,
+            ])?;
         }
         Ok(summary)
     }
@@ -888,4 +889,29 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn memory_git(repo: &Path, args: &[&str]) -> Result<std::process::Output> {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=GitFab",
+            "-c",
+            "user.email=gitfab@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .current_dir(repo)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "memory git operation failed: {}",
+        args[0]
+    );
+    Ok(out)
 }

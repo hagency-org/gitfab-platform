@@ -182,6 +182,8 @@ pub struct ModelCall {
     pub requested_model: String,
     pub prompt_digest: String,
     pub response_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
 }
 impl ModelCall {
     pub(crate) fn check_actor(&self, run: &Run, role: &str) -> Result<()> {
@@ -203,6 +205,13 @@ impl ModelCall {
     /// # Errors
     /// Returns an error on missing, unsafe or mismatched attribution.
     pub fn validate(&self, role: &str) -> Result<()> {
+        if let Some(note) = &self.rationale {
+            validate_text(note, 800)?;
+            ensure!(
+                role == "implementer" && !note.contains(['\r', '\n']) && !note.contains("://"),
+                "invalid change summary"
+            );
+        }
         ensure!(
             self.role == role
                 && is_digest(&self.prompt_digest)

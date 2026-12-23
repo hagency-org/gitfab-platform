@@ -921,3 +921,118 @@ fn independent_connections_can_project_distinct_runs_at_once() {
     fs::write(&path, "").unwrap();
     assert!(store.sync_git(&runs[0].id).is_err());
 }
+
+fn decisions_after_rework() -> (TempDir, Store, Run, Run) {
+    let (temp, store) = lab();
+    let reviewing = reviewing(&store, build(0));
+    let rework = apply(
+        &store,
+        &reviewing,
+        Action::Reviewed(reviewed(&reviewing, Decision::Reject)),
+    );
+    let started = apply(&store, &rework, Action::Start(Job::Execute));
+    let r = apply(&store, &started, Action::Built(build(1)));
+    store.sync_git(&r.id).unwrap();
+    (temp, store, rework, r)
+}
+
+// @spec: coordination/memory
+#[test]
+fn replay_private_decisions_with_a_pinned_scope_and_commit() {
+    use gitfab_platform::store::decisions::{Filter, Pin, replay};
+    let (temp, store, rework, r) = decisions_after_rework();
+    let file = temp
+        .path()
+        .join("memory")
+        .join(&r.id)
+        .join("decisions.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    let key = fs::read_to_string(temp.path().join("keys/workshop.pub")).unwrap();
+    let filter = Filter {
+        commit: Some(build(1).sha),
+        module: Some("execute".into()),
+        contributor: Some("supervisor".into()),
+        spec: Some(r.spec.digest.clone()),
+        through: None,
+    };
+    let local = store.decisions(&r.id, &filter).unwrap();
+    let pin: Pin = serde_json::from_value(local["pin"].clone()).unwrap();
+    assert_eq!(pin.task, r.id);
+    assert_eq!(pin.project, r.project.id);
+    let rows = local["records"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["why"]["request"], r.input.request);
+    assert_eq!(
+        rows[0]["why"]["approval"]["event"],
+        r.spec.approval_event.unwrap()
+    );
+    assert_eq!(rows[0]["why"]["feedback"]["reason"], "reviewed change");
+    assert_eq!(rows[0]["why"]["feedback"]["commit"], build(0).sha);
+    assert_eq!(rows[0]["tool"]["report_digest"], build(1).report_digest);
+    let isolated = tempfile::tempdir().unwrap();
+    let copy = isolated.path().join("decisions.jsonl");
+    fs::copy(&file, &copy).unwrap();
+    assert_eq!(replay(&copy, &key, &pin, &filter).unwrap(), local);
+    let earlier = Filter {
+        through: Some(rework.version),
+        ..filter.clone()
+    };
+    assert_eq!(
+        replay(&copy, &key, &pin, &earlier).unwrap()["records"],
+        json!([])
+    );
+    let future = Filter {
+        through: Some(r.version + 1),
+        ..filter.clone()
+    };
+    assert!(replay(&copy, &key, &pin, &future).is_err());
+    assert!(
+        replay(
+            &copy,
+            &key,
+            &Pin {
+                scope: hash("4"),
+                ..pin.clone()
+            },
+            &filter
+        )
+        .is_err()
+    );
+    assert!(
+        replay(
+            &copy,
+            &key,
+            &Pin {
+                project: "DEMO-05".into(),
+                ..pin.clone()
+            },
+            &filter
+        )
+        .is_err()
+    );
+    assert!(
+        replay(
+            &copy,
+            &Key::generate("workshop").unwrap().public_base64(),
+            &pin,
+            &filter
+        )
+        .is_err()
+    );
+    for changed in [
+        text.replace("reviewed change", "looks fine"),
+        text.lines()
+            .skip(1)
+            .map(|s| format!("{s}\n"))
+            .collect::<Vec<_>>()
+            .concat(),
+        format!("{}\n", text.lines().next().unwrap()),
+        format!("{text}{text}"),
+    ] {
+        fs::write(&copy, changed).unwrap();
+        assert!(replay(&copy, &key, &pin, &filter).is_err());
+    }
+    fs::write(&file, text.replace("reviewed change", "looks fine")).unwrap();
+    assert!(store.decisions(&r.id, &filter).is_err());
+    assert!(store.sync_git(&r.id).is_err());
+}

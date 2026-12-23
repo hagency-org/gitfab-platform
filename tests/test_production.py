@@ -223,11 +223,11 @@ class Integration(Checkout):
             self.assertEqual(context["integration"], item)
             self.assertNotIn("fn original()", before)
             self.assertTrue("one" in before and "two" in before)
-            return {"edits": [{"path": "src/main.rs", "before": before,
+            return {"rationale": "保留两边的输出", "edits": [{"path": "src/main.rs", "before": before,
                                "after": 'mod increment;\nfn main() { println!("one two"); }\n'}]}, {}
 
         with self.assertRaises(ValueError):
-            increment.implement(args, lambda *_: ({"edits": []}, {}), self.root)
+            increment.implement(args, lambda *_: ({"rationale": "无变化", "edits": []}, {}), self.root)
         self.assertEqual(self.git("status", "--porcelain"), b"")
         increment.implement(args, resolve, self.root)
         self.assertTrue(path.read_text().endswith(tail))

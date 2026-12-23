@@ -680,9 +680,13 @@ class Roles(unittest.TestCase):
                     "approval_event": "$decision",
                 },
             }
-            increment.implement(
-                args, lambda role, data: ({"edits": self.edits}, {}), root
+            for note in ("", "Bearer private", "https://example.invalid", "x"*801):
+                with self.assertRaises(ValueError):
+                    increment.implement(args, lambda *_: ({"edits": self.edits, "rationale": note}, {}), root)
+            answer = increment.implement(
+                args, lambda role, data: ({"edits": self.edits, "rationale": "覆盖原行为"}, {}), root
             )
+            self.assertEqual(answer["agent"]["rationale"], "覆盖原行为")
             self.assertTrue((root / "src/main.rs").read_text().endswith(tail))
             args["spec"]["approved_by"] = None
             with self.assertRaises(ValueError):
