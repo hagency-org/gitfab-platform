@@ -208,6 +208,12 @@ fn compatibility_does_not_accept_private_fields_or_claim_device_coverage() {
     compatibility("Report");
 }
 
+// @spec: compatibility/host
+#[test]
+fn compatibility_requires_isolated_host_samples() {
+    compatibility("Host");
+}
+
 fn local_model(class: &str) {
     let report = Command::new("python3")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
