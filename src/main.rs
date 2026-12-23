@@ -64,6 +64,14 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Authorize the source of an additional target from a verified live archive.
+    TargetProof {
+        archive: PathBuf,
+        #[arg(long)]
+        keys: PathBuf,
+        #[arg(long)]
+        publisher: PathBuf,
+    },
     /// Offline verification. Supply public keys from a trusted channel.
     Check {
         archive: PathBuf,
@@ -140,6 +148,16 @@ enum Cmd {
 }
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Cmd::TargetProof {
+        archive,
+        keys,
+        publisher,
+    } = &args.command
+    {
+        let proof = gitfab_platform::bundle::target_proof(archive, keys, publisher)?;
+        println!("{}", serde_json::to_string_pretty(&proof)?);
+        return Ok(());
+    }
     if let Cmd::Fleet { command } = &args.command {
         println!(
             "{}",
@@ -251,6 +269,7 @@ fn workshop(args: Args) -> Result<()> {
         Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
         Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
         Cmd::Preview
+        | Cmd::TargetProof { .. }
         | Cmd::Fleet { .. }
         | Cmd::MemoryCheck { .. }
         | Cmd::Mcp { .. }

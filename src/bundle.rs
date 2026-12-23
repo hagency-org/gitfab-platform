@@ -733,3 +733,40 @@ pub fn export(store: &Store, id: &str, path: &Path) -> Result<Value> {
     out.sync_all()?;
     Ok(report)
 }
+
+/// Bind an additional deployment target to a verified, currently healthy production release.
+///
+/// # Errors
+/// Rejects non-production, rolled-back, unapproved, unsigned or inconsistent archives.
+pub fn target_proof(archive: &Path, keys: &Path, publisher: &Path) -> Result<Value> {
+    let data = bytes(archive)?;
+    let (_, files) = verified_contents(&data, keys)?;
+    let r: Run = serde_json::from_value(read(&files, "task.json")?["run"].clone())?;
+    let build = r.build.as_ref().context("no build")?;
+    let release = r.release.as_ref().context("no release")?;
+    let live = r.current_deployment().context("no deployment")?;
+    ensure!(
+        r.mode == Mode::Live
+            && r.project.production.is_some()
+            && r.stage == Stage::Complete
+            && r.input.matrix
+            && r.order.is_some()
+            && live.healthy
+            && live.tag == release.tag
+            && live.sha == build.sha
+            && live.image_ref.contains("@sha256:")
+            && publisher.symlink_metadata()?.is_file(),
+        "requires a healthy and fully verified production release"
+    );
+    let key = gitfab_events::sign::Key::load(publisher, "publisher")?;
+    for name in ["workshop.pub", "runner.pub"] {
+        ensure!(
+            std::str::from_utf8(&bytes(&keys.join(name))?)?.trim() != key.public_base64(),
+            "publication must use an independent key"
+        );
+    }
+    Ok(key.sign(&json!({"schema_version":"gitfab.target-release.v1","project":r.project.id,
+        "task":r.id,"spec":r.spec.digest,"tag":release.tag,"sha":build.sha,"report":build.report_digest,
+        "release":release.archive_digest,"archive":canonical::sha256(&data),"source_sbom":live.sbom_digest,
+        "image":live.image_ref}),"keys/publisher.pub")?)
+}
