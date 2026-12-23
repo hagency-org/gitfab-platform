@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import platform
 import subprocess
 import tempfile
@@ -203,6 +204,15 @@ def launch(browser, exe, profile, url):
     ]
 
 
+def hosted_safari(host, env):
+    # Safari uses its normal GUI profile. Keep that on a disposable guest.
+    return (
+        host == "Macintosh"
+        and env.get("GITHUB_ACTIONS") == "true"
+        and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    )
+
+
 def run(browser, exe):
     host = {"Darwin": "Macintosh", "Linux": "Linux", "Windows": "Windows"}[
         platform.system()
@@ -216,6 +226,15 @@ def run(browser, exe):
         thread.start()
         url = server.origin + server.prefix + "/check"
         try:
+            if browser == "Safari":
+                b.demand(
+                    hosted_safari(host, os.environ), "requires a hosted macOS guest"
+                )
+                subprocess.run(
+                    ["/usr/bin/open", "-a", "Safari", url], check=True, timeout=20
+                )
+                server.finished.wait(150)
+                return summary(data, server.report, browser, host)
             with subprocess.Popen(
                 launch(browser, exe, profile, url),
                 stdin=subprocess.DEVNULL,
@@ -244,7 +263,13 @@ def run(browser, exe):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("browser", choices=["Chrome", "Firefox", "Edge"])
-    parser.add_argument("exe", type=Path)
+    parser.add_argument("browser", choices=["Chrome", "Firefox", "Edge", "Safari"])
+    parser.add_argument("exe", type=Path, nargs="?")
     args = parser.parse_args()
-    print(json.dumps(run(args.browser, args.exe.resolve(strict=True))))
+    if (args.browser == "Safari") != (args.exe is None):
+        parser.error("provide a browser executable except on the hosted Safari guest")
+    print(
+        json.dumps(
+            run(args.browser, args.exe.resolve(strict=True) if args.exe else None)
+        )
+    )

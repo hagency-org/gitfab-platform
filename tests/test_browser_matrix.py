@@ -252,7 +252,26 @@ class Report(unittest.TestCase):
 
 class Host(unittest.TestCase):
     def test_only_distinct_fully_rendered_fixture_counts(self):
-        from browser_host import sample, summary
+        from browser_host import hosted_safari, sample, summary
+
+        for host, environment in (
+            ("Macintosh", {}),
+            (
+                "Macintosh",
+                {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"},
+            ),
+            (
+                "Windows",
+                {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"},
+            ),
+        ):
+            self.assertFalse(hosted_safari(host, environment))
+        self.assertTrue(
+            hosted_safari(
+                "Macintosh",
+                {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"},
+            )
+        )
 
         snapshot = sample()
         obs = checked()
