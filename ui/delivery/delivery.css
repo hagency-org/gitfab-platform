@@ -817,7 +817,26 @@ footer {
     padding: 7px 0;
   }
   .bar .outline { padding: 7px; }
-  .bar .ghost { display:none; }
+  .bar #theme {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    font-size: 0;
+  }
+  .bar #theme::before {
+    position: absolute;
+    content: "";
+    display: block;
+    width: 16px;
+    height: 16px;
+    border: 1.5px solid currentColor;
+    border-radius: 50%;
+    background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+  }
+  .bar #theme:hover { background-color: var(--inset); }
   .frame {
     width: calc(100% - 28px);
   }
@@ -885,11 +904,11 @@ footer {
 }
 
 @media (max-width: 390px) {
-  .bar { gap: 6px; }
-  .brand { font-size: 17px; gap: 4px; }
+  .frame.bar { width: calc(100% - 16px); gap: 4px; }
+  .brand { font-size: 16px; gap: 4px; }
   .brand svg { width: 19px; }
   .workspaces { padding-left: 6px; gap: 7px; font-size: 12px; }
-  .bar .outline { font-size:12px; padding: 6px 4px; }
+  .bar .outline { font-size:12px; padding: 6px 4px; min-height:36px; }
   .project-version code { font-size: 11px; }
   .project button { align-items: flex-start; flex-direction:column; gap:3px; }
   .project button .index { font-size:11px; min-width:24px; height:22px; }

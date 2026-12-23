@@ -179,6 +179,15 @@ async function browserCheck(url, lab) {
       await p.setViewportSize({ width, height });
       const overflow = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert(overflow <= 1, label + " overflows at " + width + " by " + overflow);
+      assert(await p.locator("#theme").isVisible(), label + " lost theme switch at " + width);
+      if (width === 320 && ["projects", "monitor"].includes(label)) {
+        const height = await p.locator(".bar").evaluate((node) => node.offsetHeight);
+        assert(height <= 70, label + " toolbar wraps onto an extra row");
+        const before = await p.locator("html").getAttribute("data-theme");
+        await p.locator("#theme").click();
+        assert.notEqual(await p.locator("html").getAttribute("data-theme"), before);
+        await p.locator("#theme").click();
+      }
       if (label === "isolated-sample" && width >= 1366) {
         const bottoms = await p.evaluate(() =>
           [".module-rail", ".telemetry", ".event-row", ".reading", ".receipt"].map((selector) => [
@@ -247,7 +256,10 @@ async function browserCheck(url, lab) {
     assert.equal(new URL(p.url()).hash, "#DEMO-05");
     if (state === "unconfigured")
       assert.equal(await p.locator(".event-row,.module-rail,.reading").count(), 0);
-    if (!lab) assert.equal(await p.locator("#projects .signal.good").count(), 5);
+    // Count signals while the monitor is mounted. The delivery page uses a
+    // different selector after the return trip.
+    const liveSignals = await p.locator("#projects .signal.good").count();
+    if (!lab) assert.equal(liveSignals, ids.length);
     await checkWidth(p, "monitor");
     for (const project of ids) {
       await p.locator('#projects a[href="#' + project + '"]').click();
@@ -257,7 +269,13 @@ async function browserCheck(url, lab) {
           document.querySelector("#work").dataset.state !== "loading",
         project,
       );
+      await p.waitForFunction(() => !document.querySelector("#refresh").disabled);
+      assert.equal(await p.locator("#projects [aria-current]").getAttribute("href"), "#" + project);
       assert.equal(await p.locator("#deliveryLink").getAttribute("href"), "/#" + project);
+      if (!lab) {
+        assert.equal(await p.locator("#projects [aria-current] .signal.good").count(), 1);
+        assert.match(await p.locator("#versions").innerText(), /应用探测 · 版本一致/);
+      }
     }
     await p.locator("#deliveryLink").click();
     await p.waitForSelector('.project.active[data-project="DEMO-05"]');
@@ -303,7 +321,7 @@ async function browserCheck(url, lab) {
         projects: ids.length,
         sections: 15,
         widths: sizes.length,
-        liveSignals: await p.locator("#projects .signal.good").count(),
+        liveSignals,
       }),
     );
   } finally {
