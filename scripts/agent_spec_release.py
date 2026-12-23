@@ -7,7 +7,7 @@ import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from setup import REPO, sha
+from setup import REPO, fixture_digest, sha
 from verify_suite import PROJECTS, offline, require
 
 
@@ -138,9 +138,20 @@ class Release:
             require(files[name] == (root / name).read_bytes(), f"unreviewed {name}")
         require(sha(files["PRD.md"]) == row["prd_digest"], "different release PRD")
         fixtures = REPO / "acceptance/fixtures" / root.name
-        require(
-            fixture_hash(fixtures, files["PRD.md"]) == row["tests_digest"], "test material drift"
-        )
+        if approved is None:
+            # Archived runs used the original project PRD inside the fixture digest.
+            digest = fixture_hash(fixtures, files["PRD.md"])
+        else:
+            # Production stores the repository PRD and the complete fixture
+            # directory independently. Substitution here would hide fixture edits.
+            project, _ = approved
+            require(
+                project["prd_digest"] == row["prd_digest"]
+                and project["tests_digest"] == row["tests_digest"],
+                "signed project inputs differ from the summary",
+            )
+            digest = fixture_digest(fixtures)
+        require(digest == row["tests_digest"], "test material drift")
         (root / "src").mkdir()
         (root / "src/main.rs").write_bytes(files["src/main.rs"])
         if approved is not None:
