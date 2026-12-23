@@ -1,0 +1,563 @@
+:root[data-theme="dark"] {
+  --bg: #0b131e;
+  --surface: #121e2c;
+  --ink: #f1f6fd;
+  --sub: #b2bfd1;
+  --faint: #91a4bc;
+  --border: #27394a;
+  --line: #385067;
+  --inset: #19293b;
+  --selected: #103334;
+  --accent: #79e5ca;
+  --ring: #7ed4ed;
+  --good: #76e0ba;
+  --mark: #19766e;
+}
+.monitor main {
+  min-height: 72vh;
+}
+.monitor .lead {
+  margin: 24px 0;
+}
+.monitor .lead p {
+  font-size: 13px;
+}
+.monitor #projects {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+#projects a {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 15px 17px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#projects a[aria-current],
+#projects a:hover {
+  border-color: var(--accent);
+  text-decoration: none;
+}
+#projects a[aria-current] {
+  background: var(--selected);
+}
+#projects a[aria-current] code {
+  color: var(--accent);
+}
+#projects a code {
+  color: var(--sub);
+  font-size: 12px;
+}
+#projects a b {
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+#projects .signal {
+  font-size: 12px;
+  margin-top: auto;
+}
+.monitor .project-heading,
+#jump,
+.monitor .status-row,
+.monitor .inline-info,
+.monitor .event-row,
+.monitor .event-heading {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.monitor .project-heading,
+.monitor .event-heading,
+.monitor .inline-info {
+  justify-content: space-between;
+}
+.monitor .project-heading {
+  margin: 25px 0 14px;
+}
+.monitor h2 {
+  font-size: 20px;
+}
+.monitor .surface {
+  padding: 18px 20px;
+  overflow-wrap: anywhere;
+}
+.monitor .surface h3 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+.monitor .surface p,
+.monitor .surface .note {
+  color: var(--sub);
+  font-size: 13px;
+  margin: 4px 0;
+}
+.monitor .facts,
+.monitor .stream,
+.monitor .telemetry,
+.monitor .module-rail {
+  display: grid;
+  gap: 12px;
+}
+.monitor .facts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.monitor .facts .surface {
+  display: flex;
+  flex-direction: column;
+}
+.monitor .facts .tag {
+  align-self: start;
+  margin-bottom: 8px;
+}
+.monitor .facts strong,
+.monitor .reading {
+  display: block;
+  font-size: 18px;
+  font-weight: 600;
+  margin: 2px 0 4px;
+}
+.monitor .facts .note {
+  margin-top: auto;
+  padding-top: 7px;
+}
+.monitor #state,
+.monitor #report {
+  margin-top: 13px;
+}
+.monitor #state:empty,
+.monitor #report:empty {
+  margin: 0;
+}
+.monitor .status-row {
+  justify-content: space-between;
+}
+.monitor .status-row strong {
+  font-size: 16px;
+}
+.monitor .status-row code {
+  font-size: 12px;
+  color: var(--sub);
+}
+.monitor .advisory {
+  border-left: 3px solid var(--warn);
+}
+.monitor .advisory.bad {
+  border-left-color: var(--error);
+}
+.monitor .advisory p {
+  margin: 5px 0;
+  color: var(--sub);
+}
+.monitor .stream {
+  grid-template-columns: 1.35fr 1fr;
+}
+.monitor .telemetry {
+  grid-template-columns: 1fr 1fr;
+  margin: 12px 0;
+}
+.monitor .module-rail {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
+}
+.monitor .step {
+  background: var(--inset);
+  border-radius: 3px 3px 7px 7px;
+  padding: 10px;
+  border-top: 3px solid var(--line);
+}
+.monitor .step.done {
+  border-color: var(--good);
+}
+.monitor .step.in_progress,
+.monitor .step.in_review {
+  border-color: var(--accent);
+}
+.monitor .step.blocked {
+  border-color: var(--warn);
+}
+.monitor .step b {
+  display: block;
+}
+.monitor .step span {
+  color: var(--sub);
+  font-size: 12px;
+}
+.monitor .step.done span {
+  color: var(--good);
+}
+.monitor .inline-info {
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+  gap: 6px;
+}
+.monitor .inline-info span:last-child {
+  text-align: right;
+}
+.monitor .inline-info small {
+  display: block;
+  width: 100%;
+  color: var(--sub);
+  font-size: 12px;
+}
+.monitor .event-feed {
+  max-height: 410px;
+  overflow: auto;
+}
+.monitor .event-heading {
+  padding-bottom: 6px;
+}
+.monitor .event-row {
+  width: 100%;
+  border-top: 1px solid var(--border);
+  padding: 12px 3px;
+  text-align: left;
+  font-size: 13px;
+  gap: 8px 12px;
+}
+.monitor .event-row:hover {
+  background: var(--inset);
+}
+.monitor .event-row:focus-visible {
+  outline-offset: -3px;
+}
+.monitor .event-row small {
+  color: var(--sub);
+}
+.monitor .event-row > span {
+  flex-grow: 1;
+}
+.monitor .event-row code,
+.monitor .event-row b {
+  font-size: 12px;
+}
+.monitor meter {
+  width: 100%;
+  height: 14px;
+  accent-color: var(--accent);
+}
+.monitor .digest {
+  color: var(--sub);
+  font-size: 12px;
+}
+.monitor details summary {
+  cursor: pointer;
+  margin: 12px 0 5px;
+  color: var(--accent);
+}
+.monitor details code {
+  display: block;
+  font-size: 12px;
+  margin: 5px 0;
+}
+.monitor .meter-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.monitor .meter-label small {
+  font: 13px var(--mono);
+}
+.monitor .receipt {
+  margin-top: 12px;
+}
+.monitor footer {
+  margin: 25px auto 0;
+}
+@media (max-width: 1050px) {
+  #projects a {
+    padding: 14px 12px;
+  }
+  .monitor .facts {
+    gap: 8px;
+  }
+  .monitor .surface {
+    padding: 16px;
+  }
+  .monitor .facts strong {
+    font-size: 16px;
+  }
+}
+@media (max-width: 850px) {
+  .monitor #projects {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .monitor .stream,
+  .monitor .telemetry {
+    grid-template-columns: 1fr;
+  }
+  .monitor .module-rail {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .monitor #projects a {
+    gap: 4px;
+  }
+}
+@media (max-width: 660px) {
+  .monitor .facts {
+    grid-template-columns: 1fr;
+  }
+  .monitor #projects {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .monitor #projects a b {
+    font-size: 13px;
+  }
+  .monitor #projects a:last-child {
+    grid-column: span 2;
+  }
+  .monitor .module-rail {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .monitor .event-row small {
+    width: 100%;
+  }
+  .monitor .surface {
+    padding: 14px;
+  }
+  .monitor .lead {
+    margin: 16px 0;
+  }
+  .monitor .project-heading {
+    margin: 20px 0 12px;
+  }
+  .monitor #jump {
+    gap: 15px;
+    font-size: 13px;
+  }
+}
+
+/* A running task gets the first screen. Archive evidence stays below it. */
+.monitor.has-task #focus {
+  display: flex;
+  flex-direction: column;
+}
+.monitor.has-task #versions {
+  order: 1;
+  margin-top: 12px;
+}
+.monitor.has-task #versions:empty {
+  display: none;
+}
+.monitor.has-task .project-heading {
+  margin-bottom: 0;
+}
+.monitor .telemetry .receipt {
+  margin-top: 0;
+}
+.monitor .amounts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px 16px;
+}
+.monitor .amounts meter {
+  display: block;
+}
+@media (min-width: 1100px) {
+  .has-task .bar {
+    min-height: 51px;
+  }
+  .has-task .workshop-tabs a {
+    padding: 10px 0;
+  }
+  .monitor.has-task .lead {
+    margin: 16px 0;
+  }
+  .has-task .lead h1 {
+    font-size: 24px;
+  }
+  .has-task .lead p {
+    margin-top: 4px;
+  }
+  .has-task #projects a {
+    padding: 12px 15px;
+    gap: 5px;
+  }
+  .has-task .project-heading {
+    margin-top: 16px;
+  }
+  .has-task #report {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.27fr) minmax(0, 1fr);
+    gap: 10px;
+  }
+  .has-task #report > :first-child {
+    grid-column: 1 / -1;
+  }
+  .has-task .telemetry {
+    margin: 0;
+    gap: 10px;
+    grid-template-columns: 1fr;
+    grid-column: 1;
+    grid-row: 2 / 4;
+  }
+  .has-task .stream {
+    display: contents;
+  }
+  .has-task .stream > :first-child {
+    grid-area: 2 / 2 / 4 / 3;
+  }
+  .has-task .stream > :last-child {
+    grid-area: 2 / 3 / 3 / 4;
+  }
+  .has-task [data-state="replay"] .stream > :last-child {
+    grid-row: 2 / 4;
+  }
+  .has-task #report > .receipt {
+    grid-area: 3 / 3 / 4 / 4;
+    margin: 0;
+  }
+  .has-task #state .surface {
+    padding: 9px 16px;
+  }
+  .has-task #report .surface {
+    padding: 13px 15px;
+  }
+  .has-task #report h3 {
+    font-size: 15px;
+    margin-bottom: 8px;
+  }
+  .has-task .inline-info {
+    padding: 7px 0;
+    gap: 3px;
+  }
+  .has-task .event-row {
+    font-size: 13px;
+    padding: 9px 5px;
+  }
+  .has-task .event-feed {
+    max-height: 302px;
+  }
+  .has-task .event-heading h3 {
+    margin-bottom: 0;
+  }
+  .has-task .stream > :last-child h3 {
+    display: inline-block;
+  }
+  .has-task .reading {
+    float: right;
+    color: var(--accent);
+  }
+  .has-task .amounts {
+    clear: both;
+  }
+  .has-task #report details {
+    margin-top: 7px;
+  }
+  .has-task #report details summary {
+    margin: 0;
+  }
+}
+@media (min-width: 1100px) and (max-height: 920px) {
+  .has-task .bar {
+    min-height: 43px;
+  }
+  .has-task .workshop-tabs a {
+    padding: 7px 0;
+  }
+  .has-task .workspaces a {
+    padding: 9px 0;
+  }
+  .monitor.has-task .lead {
+    margin: 11px 0;
+  }
+  .monitor.has-task .lead > :first-child,
+  .has-task .overview > div {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .monitor.has-task .lead p {
+    margin: 0;
+    max-width: 360px;
+    font-size: 12px;
+  }
+  .has-task .overview > div {
+    padding: 0 14px;
+  }
+  .has-task .overview strong {
+    margin: 0;
+    font-size: 19px;
+    white-space: nowrap;
+  }
+  .has-task #projects a {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 3px 10px;
+    padding: 9px 12px;
+  }
+  .has-task #projects a b {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    font-size: 14px;
+  }
+  .has-task #projects a .signal {
+    justify-self: end;
+  }
+  .has-task .project-heading {
+    margin-top: 12px;
+  }
+  .has-task .project-heading h2 {
+    font-size: 18px;
+  }
+  .has-task #state,
+  .has-task #report {
+    margin-top: 8px;
+  }
+  .has-task #report .surface {
+    padding: 11px 14px;
+  }
+  .has-task #report > :first-child {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+  }
+  .has-task #report > :first-child h3 {
+    margin: 0;
+    font-size: 14px;
+  }
+  .has-task .module-rail {
+    flex: 1;
+  }
+  .has-task .step {
+    padding: 6px 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 4px;
+    font-size: 13px;
+  }
+  .has-task .step span {
+    text-align: right;
+  }
+  .has-task .event-feed {
+    max-height: 252px;
+  }
+  .has-task .event-row {
+    padding: 7px 3px;
+  }
+  .has-task .inline-info {
+    padding: 5px 0;
+    font-size: 13px;
+  }
+  .has-task .amounts {
+    gap: 3px 16px;
+    font-size: 13px;
+  }
+  .has-task .amounts meter {
+    height: 10px;
+  }
+  .has-task #report .note {
+    font-size: 12px;
+    margin-bottom: 1px;
+  }
+}

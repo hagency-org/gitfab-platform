@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="auto">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>项目交付 · GitFab 软件工坊</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='12' fill='%232348bf'/%3E%3Cpath d='M12 14h24M12 24h16M12 34h8' stroke='white' stroke-width='5'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="delivery.css" />
+    <script defer src="delivery.js"></script>
+  </head>
+  <body>
+    <a href="#panel" class="skip">跳到应用</a>
+    <!--workshop-header-->
+    <main class="frame">
+      <div class="lead">
+        <div>
+          <h1>项目交付</h1>
+          <p id="explain">正在校验签名和运行版本…</p>
+        </div>
+        <div class="overview">
+          <div><span>实例版本一致</span><strong id="up">—</strong></div>
+          <div><span>基线已合入</span><strong id="merged">—</strong></div>
+          <div><span>新需求有回执</span><strong id="released">—</strong></div>
+        </div>
+      </div>
+      <div id="error" role="alert" hidden></div>
+      <details id="access" class="surface access" hidden>
+        <summary>
+          <strong>Hagency 接入</strong>
+          <span id="identity"></span>
+          <span class="grow" id="roles"></span>
+          <span id="nextStep"></span>
+          <span class="access-toggle">核对详情</span>
+        </summary>
+        <div class="access-body">
+          <div id="members"></div>
+          <div id="steps"></div>
+          <div id="accessTime"></div>
+        </div>
+      </details>
+      <section class="surface matrix" aria-label="五个项目" id="matrix" hidden>
+        <div class="cols captions">
+          <span>项目</span>
+          <span>应用 · 运行版本</span>
+          <span>新需求 · 交付记录</span>
+          <span>查看项目</span>
+        </div>
+        <div id="rows"></div>
+        <details id="timings" hidden>
+          <summary><strong>交付计时</strong><span id="timing-count"></span><span id="timing-result"></span></summary>
+          <div id="timing-body"></div>
+        </details>
+        <div class="tail"><span id="stamp"></span><span id="forgeStamp"></span></div>
+      </section>
+      <section id="panel" hidden aria-label="应用详情" tabindex="-1">
+        <div class="flex panelhead">
+          <span class="index" id="index"></span>
+          <h2 id="heading"></h2>
+          <div class="switch" aria-label="查看内容" role="group">
+            <button data-pane="app" aria-pressed="true">操作应用</button>
+            <button data-pane="proof" aria-pressed="false">核验证据</button>
+            <button data-pane="spec" aria-pressed="false">查看需求</button>
+          </div>
+        </div>
+        <div class="details" id="detail"></div>
+      </section>
+      <footer>
+        <span id="via">GitFab · 私有工作空间</span>
+        <span>查看数据和操作应用不会派工或确认需求。</span>
+      </footer>
+    </main>
+  </body>
+</html>

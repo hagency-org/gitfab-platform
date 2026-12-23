@@ -130,7 +130,7 @@ fn references(store: &Store) -> Result<Vec<Value>> {
         } else {
             None
         };
-        let target = r.rollback.as_ref().or(r.deployment.as_ref());
+        let target = r.current_deployment();
         links.push(json!({"project":r.project.id,"title":r.project.title,"id":r.id,"stage":r.stage,"kind":kind,
             "matrix":r.input.matrix,"updated_ms":r.updated_ms,"mode":r.mode,"backend":r.project.backend,
             "repo":r.project.repo,"tag":target.map(|d|&d.tag),"sha":target.map(|d|&d.sha),

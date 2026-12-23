@@ -1,0 +1,8 @@
+{
+  "sources": [
+    {"id": "jiuwen-gh", "name": "openJiuwen", "host": "github", "repo": "openJiuwen-ai/agent-core"},
+    {"id": "jiuwen-atom", "name": "openJiuwen", "host": "gitcode", "repo": "openJiuwen/agent-core"},
+    {"id": "isulad-atom", "name": "iSulad", "host": "gitcode", "repo": "openeuler/iSulad"},
+    {"id": "isulad-gitee", "name": "iSulad", "host": "gitee", "repo": "openeuler/iSulad"}
+  ]
+}

@@ -183,6 +183,28 @@ class WorkspaceOrders(unittest.TestCase):
         self.cfg.write_text(json.dumps(config))
         self.cmd("status", fail=True)
 
+    def test_space_access_counts_are_private_and_do_not_dispatch(self):
+        summary = self.cmd("access")
+        self.assertEqual(set(summary), {"schema", "actors", "scope", "at", "production", "rooms"})
+        self.assertFalse(summary["production"])
+        self.assertEqual(
+            summary["rooms"],
+            dict(common=2, eligible=2, candidates=2, pairRooms=2, assigned=2),
+        )
+        for name in [existing.OWNER, existing.REVIEW, existing.COORD, existing.IMPL, ROOM, SPACE, PROJECT]:
+            self.assertNotIn(name, json.dumps(summary))
+        self.room.no_reviewer.add(SECOND)
+        self.room.invited.add(ROOM)
+        self.assertEqual(
+            self.cmd("access")["rooms"],
+            dict(common=1, eligible=1, candidates=1, pairRooms=0, assigned=0),
+        )
+        self.room.encrypted.add(SECOND)
+        self.assertEqual(self.cmd("access")["rooms"]["eligible"], 0)
+        self.assertFalse(self.room.delivery)
+        self.assertFalse(self.room.tasks)
+        self.assertFalse(self.room.filters)
+
     def test_project_identity_and_folder_visibility(self):
         self.assertEqual(len(self.cmd("roster", "--all")["available"]), 2)
         team = self.cmd("roster")

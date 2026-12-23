@@ -2,7 +2,7 @@
 //! The verifier never extracts files and never accepts a key from its untrusted input.
 use crate::{
     Mode, digest,
-    domain::{Action, Decision, Deployment, Run, Stage},
+    domain::{Action, Decision, Deployment, Job, Run, Stage},
     is_digest, is_sha,
     store::Store,
 };
@@ -86,6 +86,13 @@ fn verify_transition(
 ) -> Result<()> {
     let actor = t["actor_id"].as_str().context("actor")?;
     let n = now.version;
+    if now.module_plan.is_some() {
+        ensure!(
+            t["modules"] == json!(now.module_cards()),
+            "inconsistent module progress"
+        );
+    }
+
     if let Some(mut before) = before {
         let action: Action = serde_json::from_value(state["operation"].clone())?;
         let change = before.advance(
@@ -240,48 +247,10 @@ fn check_deployment(
     run: &Run,
     keys: &Keyring,
     d: &Deployment,
-    rollback: bool,
+    job: Job,
 ) -> Result<()> {
-    let prefix = if rollback { "rollback-" } else { "" };
-    let receipt = read(files, &format!("{prefix}receipt.json"))?;
-    ensure!(
-        schema::validate(&receipt)? == schema::RELEASE,
-        "invalid receipt schema"
-    );
-    keys.verify(&receipt)?;
-    let probe = &receipt["healthcheck"];
-    ensure!(
-        d.healthy
-            && receipt["project_id"] == run.project.id
-            && receipt["commit_sha"] == d.sha
-            && receipt["tag"] == d.tag
-            && receipt["image_ref"] == d.image_ref
-            && receipt["image_digest"] == d.image
-            && receipt["release_id"] == d.receipt_id
-            && receipt["sbom_digest"] == d.sbom_digest
-            && probe["result"] == "passed"
-            && probe["exit_code"] == 0
-            && probe["git_sha"] == d.sha
-            && probe["version"] == d.tag,
-        "deployment or health check mismatch"
-    );
-    if rollback {
-        let origin = run.deployment.as_ref().context("original deployment")?;
-        ensure!(
-            origin.previous.as_ref() == Some(&d.tag)
-                && receipt["rollback"]["result"] == "passed"
-                && receipt["rollback"]["from_release_id"] == origin.receipt_id
-                && receipt["rollback"]["exit_code"] == 0,
-            "rollback does not restore the expected release"
-        );
-    } else {
-        ensure!(
-            receipt["task_id"] == run.id
-                && receipt["repo_ref"] == run.project.repo
-                && receipt["git_backend"] == run.project.backend,
-            "bad deployment source"
-        );
-    }
+    let prefix = crate::receipt::prefix(job)?;
+    let receipt = crate::receipt::verify(run, job, d, keys, |name| read(files, name))?;
     let filename = receipt["sbom_ref"]
         .as_str()
         .and_then(|s| s.strip_prefix("sbom/"))
@@ -311,7 +280,7 @@ fn check_deployment(
         "base image has no digest"
     );
     let spdx: Value = serde_json::from_slice(body)?;
-    if !rollback {
+    if job != Job::Rollback {
         let tests = read(files, &format!("tests-{}.json", run.round))?;
         if let Some(graph) = tests.get("cargo") {
             gitfab_runner::verify_inventory(&spdx, graph).map_err(anyhow::Error::msg)?;
@@ -333,10 +302,11 @@ fn check_deployment(
 
 /// Inspect only regular release files under source/, without unpacking the nested tar.
 /// The release must actually contain the frozen PRD and the lockfile used for its inventory.
-fn check_source(archive: &[u8], run: &Run, tests: &Value) -> Result<()> {
+pub(crate) fn check_source(archive: &[u8], run: &Run, tests: &Value) -> Result<()> {
     use std::path::Component;
     let mut tar = tar::Archive::new(GzDecoder::new(archive).take((LIMIT + 1) as u64));
     let mut names = BTreeSet::new();
+    let mut source = BTreeMap::new();
     let mut expected = BTreeMap::from([("source/PRD.md", run.project.prd_digest.as_str())]);
     if let Some(graph) = tests.get("cargo") {
         expected.insert(
@@ -370,14 +340,27 @@ fn check_source(archive: &[u8], run: &Run, tests: &Value) -> Result<()> {
         }
         size += usize::try_from(entry.size().min((LIMIT + 1) as u64))?;
         ensure!(kind.is_file() && size <= LIMIT, "invalid release entry");
-        if let Some(digest) = expected.remove(path.to_str().context("invalid path")?) {
+        let name = path.to_str().context("invalid path")?;
+        let expected_file = expected.remove(name);
+        if run.project.production.is_some() || expected_file.is_some() {
             let mut data = Vec::new();
             entry.read_to_end(&mut data)?;
+            let digest = canonical::sha256(&data);
             ensure!(
-                canonical::sha256(&data) == digest,
+                expected_file.is_none_or(|want| want == digest),
                 "frozen release input mismatch"
             );
+            let key = name
+                .strip_prefix("source/")
+                .context("invalid source path")?;
+            ensure!(
+                source.insert(key.to_owned(), digest).is_none(),
+                "repeated source path"
+            );
         }
+    }
+    if let Some(pin) = &run.project.production {
+        pin.check_source(&source, &tests["project_ci"])?;
     }
     ensure!(
         expected.is_empty()
@@ -424,6 +407,40 @@ fn count_cases(tests: &Value) -> Result<u64> {
     }
     ensure!(passed > 0, "empty test run");
     Ok(passed)
+}
+
+fn check_pull_request(files: &Files, run: &Run, tests: &Value) -> Result<()> {
+    let b = run.build.as_ref().context("missing build")?;
+    let review = run.review.as_ref().context("missing review")?;
+    let release = run.release.as_ref().context("missing release")?;
+    let pr = read(files, &format!("comparison-{}.json", run.round))?;
+    if run.project.production.is_some() {
+        ensure!(
+            release.files.contains_key("integration.json"),
+            "missing signed merge record"
+        );
+        run.check_integration(&pr, &read(files, "integration.json")?, tests)?;
+    }
+    match run.mode {
+        Mode::Rehearsal => ensure!(
+            pr["head"] == b.sha && pr["base"] == run.project.baseline && pr["mode"] == "rehearsal",
+            "wrong local branch"
+        ),
+        Mode::Live => {
+            ensure!(
+                pr["headSha"] == b.sha && pr["url"] == b.pr && run.input.matrix,
+                "wrong PR"
+            );
+            serde_json::from_value::<crate::domain::ModelCall>(tests["agent"].clone())?
+                .validate("implementer")?;
+            review
+                .agent
+                .as_ref()
+                .context("missing reviewer")?
+                .validate("reviewer")?;
+        }
+    }
+    Ok(())
 }
 
 fn verify_files(files: &Files, keys: &Path) -> Result<Value> {
@@ -492,40 +509,36 @@ fn verify_files(files: &Files, keys: &Path) -> Result<Value> {
     check_source(get(files, "release.tar.gz")?, &run, &tests)?;
     run.check_report(b, &tests)?;
     let passed = count_cases(&tests)?;
-    let pr = read(files, &format!("comparison-{}.json", run.round))?;
-    match run.mode {
-        Mode::Rehearsal => ensure!(
-            pr["head"] == b.sha && pr["base"] == run.project.baseline && pr["mode"] == "rehearsal",
-            "wrong local branch"
-        ),
-        Mode::Live => {
-            ensure!(
-                pr["headSha"] == b.sha && pr["url"] == b.pr && run.input.matrix,
-                "wrong PR"
-            );
-            serde_json::from_value::<crate::domain::ModelCall>(tests["agent"].clone())?
-                .validate("implementer")?;
-            review
-                .agent
-                .as_ref()
-                .context("missing reviewer")?
-                .validate("reviewer")?;
-        }
-    }
-    check_deployment(files, &run, &runner, deployment, false)?;
+    check_pull_request(files, &run, &tests)?;
+    check_deployment(files, &run, &runner, deployment, Job::Deploy)?;
     if let Some(d) = &run.rollback {
-        check_deployment(files, &run, &runner, d, true)?;
+        check_deployment(files, &run, &runner, d, Job::Rollback)?;
+    }
+    if let Some(d) = &run.restored {
+        check_deployment(files, &run, &runner, d, Job::Restore)?;
     }
     ensure!(
-        (run.stage == Stage::RolledBack) == run.rollback.is_some(),
+        (run.stage == Stage::RolledBack) == (run.rollback.is_some() && run.restored.is_none())
+            && (run.restored.is_none() || run.rollback.is_some()),
         "missing rollback result"
     );
-    Ok(
-        json!({"ok":true,"run":run.id,"project":run.project.id,"mode":run.mode,"board_id":snapshot["board_id"],
+    let mut report = json!({"ok":true,"run":run.id,"project":run.project.id,"mode":run.mode,"board_id":snapshot["board_id"],
         "stage":run.stage,"version":release.tag,"sha":b.sha,"image":deployment.image,"image_ref":deployment.image_ref,
         "rollback":run.rollback,"tokens":summary["token_total"],"files":files.len(),"blackbox":passed,
-        "key_events":schema::KEY_EVENT_TYPES,"ledger_digest":summary["ledger_digest"]}),
-    )
+        "key_events":schema::KEY_EVENT_TYPES,"ledger_digest":summary["ledger_digest"]});
+    if let Some(plan) = &run.module_plan {
+        let ids: Vec<String> = serde_json::from_value(snapshot["subtasks"].clone())?;
+        let parent = snapshot["board_id"]
+            .as_str()
+            .context("no parent for module tasks")?;
+        crate::store::modules::binding(&run, parent, &ids)?;
+        report["module_plan"] = json!(digest(plan)?);
+        report["subtasks"] = json!(ids);
+    }
+    if let Some(d) = &run.restored {
+        report["restored"] = json!(d);
+    }
+    Ok(report)
 }
 
 fn collect(store: &Store, id: &str) -> Result<Files> {
@@ -543,7 +556,16 @@ fn collect(store: &Store, id: &str) -> Result<Files> {
     let mut files = Files::new();
     files.insert("events.jsonl".into(), events.into_bytes());
     files.insert("context.jsonl".into(), context.into_bytes());
-    put(&mut files, "task.json", &json!(snap))?;
+    let mut task = json!(snap);
+    if run.module_plan.is_some() {
+        let parent = snap.board_id.as_deref().context("missing parent task")?;
+        task["subtasks"] = json!(
+            store
+                .module_ids(run, parent)?
+                .context("missing module binding")?
+        );
+    }
+    put(&mut files, "task.json", &task)?;
     put(&mut files, "ledger.json", &ledger)?;
     for name in ["workshop.pub", "runner.pub"] {
         files.insert(name.into(), bytes(&store.home.join("keys").join(name))?);
@@ -567,7 +589,12 @@ fn collect(store: &Store, id: &str) -> Result<Files> {
     for name in ["release.tar.gz", "release.md", "install.sh"] {
         include(name)?;
     }
-    for prefix in if run.rollback.is_some() {
+    if run.project.production.is_some() {
+        include("integration.json")?;
+    }
+    for prefix in if run.restored.is_some() {
+        &["", "rollback-", "restore-"][..]
+    } else if run.rollback.is_some() {
         &["", "rollback-"][..]
     } else {
         &[""][..]

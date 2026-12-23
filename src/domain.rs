@@ -24,6 +24,8 @@ pub enum Stage {
     RollbackReady,
     RollingBack,
     RolledBack,
+    RestoreReady,
+    Restoring,
 }
 impl Stage {
     #[must_use]
@@ -57,6 +59,8 @@ impl Stage {
             Self::RollbackReady => "待回退",
             Self::RollingBack => "回退验证",
             Self::RolledBack => "已回退",
+            Self::RestoreReady => "待重新上线",
+            Self::Restoring => "重新上线并探活",
         }
     }
     #[must_use]
@@ -67,6 +71,7 @@ impl Stage {
             Self::ReleaseReady => Some(Job::Release),
             Self::DeployReady => Some(Job::Deploy),
             Self::RollbackReady => Some(Job::Rollback),
+            Self::RestoreReady => Some(Job::Restore),
             _ => None,
         }
     }
@@ -78,6 +83,7 @@ impl Stage {
             Self::Releasing => Some(Job::Release),
             Self::Deploying => Some(Job::Deploy),
             Self::RollingBack => Some(Job::Rollback),
+            Self::Restoring => Some(Job::Restore),
             _ => None,
         }
     }
@@ -91,6 +97,7 @@ pub enum Job {
     Release,
     Deploy,
     Rollback,
+    Restore,
 }
 impl Job {
     #[must_use]
@@ -101,6 +108,7 @@ impl Job {
             Self::Release => "release",
             Self::Deploy => "deploy",
             Self::Rollback => "rollback",
+            Self::Restore => "restore",
         }
     }
     #[must_use]
@@ -111,6 +119,7 @@ impl Job {
             Self::Release => Stage::ReleaseReady,
             Self::Deploy => Stage::DeployReady,
             Self::Rollback => Stage::RollbackReady,
+            Self::Restore => Stage::RestoreReady,
         }
     }
     fn active(self) -> Stage {
@@ -120,6 +129,7 @@ impl Job {
             Self::Release => Stage::Releasing,
             Self::Deploy => Stage::Deploying,
             Self::Rollback => Stage::RollingBack,
+            Self::Restore => Stage::Restoring,
         }
     }
 }
@@ -211,6 +221,8 @@ impl ModelCall {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Review {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gitcode_check: Option<Box<crate::production::GitCodeCheck>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<ModelCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<String>,
@@ -254,12 +266,16 @@ pub struct Run {
     pub stage: Stage,
     pub spec: Spec,
     pub modules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) module_plan: Option<crate::production::modules::Plan>,
     pub round: u8,
     pub build: Option<Build>,
     pub review: Option<Review>,
     pub release: Option<Release>,
     pub deployment: Option<Deployment>,
     pub rollback: Option<Deployment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored: Option<Deployment>,
     pub retry: Option<Job>,
     pub reason: Option<String>,
     pub started_ms: i64,
@@ -285,6 +301,7 @@ pub enum Human {
         note: String,
     },
     Rollback,
+    Restore,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,6 +314,7 @@ pub enum Action {
     Released(Release),
     Deployed(Deployment),
     Reverted(Deployment),
+    Restored(Deployment),
     Interrupted { reason: String },
     Reported,
 }
@@ -346,8 +364,28 @@ fn draft(project: &Project, input: &Intake) -> String {
         project.tests_digest
     )
 }
+pub(crate) const REQUEST_BYTES: usize = 3000;
+pub(crate) const PRODUCTION_SPEC_BYTES: usize = 9000;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum InvalidText {
+    #[error("empty or invalid input")]
+    Empty,
+    #[error("text exceeds {0} UTF-8 bytes")]
+    Limit(usize),
+    #[error("do not submit credentials")]
+    Credential,
+}
+
 fn make_spec(id: &str, p: &Project, revision: u32, body: String, now: i64) -> Result<Spec> {
-    validate_text(&body, 6000)?;
+    validate_text(
+        &body,
+        if p.production.is_some() {
+            PRODUCTION_SPEC_BYTES
+        } else {
+            6000
+        },
+    )?;
     Ok(Spec {
         digest: digest(&(id, p, revision, &body))?,
         body,
@@ -363,9 +401,10 @@ fn make_spec(id: &str, p: &Project, revision: u32, body: String, now: i64) -> Re
 /// Rejects empty strings, embedded NULs, excessive size and known credential markers.
 pub fn validate_text(s: &str, max: usize) -> Result<()> {
     ensure!(
-        !s.trim().is_empty() && s.len() <= max && !s.contains('\0'),
-        "empty or oversized input"
+        !s.trim().is_empty() && !s.contains('\0'),
+        InvalidText::Empty
     );
+    ensure!(s.len() <= max, InvalidText::Limit(max));
     ensure!(
         ![
             "-----BEGIN PRIVATE KEY",
@@ -376,7 +415,7 @@ pub fn validate_text(s: &str, max: usize) -> Result<()> {
         ]
         .iter()
         .any(|x| s.contains(x)),
-        "do not submit credentials"
+        InvalidText::Credential
     );
     Ok(())
 }
@@ -410,11 +449,18 @@ impl Run {
                 "live requests require Hagency"
             );
         }
-        validate_text(&input.request, 3000)?;
+        validate_text(&input.request, REQUEST_BYTES)?;
         validate_text(&input.root, 255)?;
         let project = config.project(&input.project)?.clone();
         let id = Self::id_for(&input)?;
         let ui = crate::orders::is_ui(&input.request);
+        if let Some(contract) = &project.production {
+            contract.validate(&project.id)?;
+            ensure!(
+                config.mode == Mode::Live && !ui && !config.ui_only() && config.agents().is_some(),
+                "production requires a live service request with a bound team"
+            );
+        }
         ensure!(
             !config.ui_only() || ui,
             "UI-only profiles cannot start a service build"
@@ -443,12 +489,14 @@ impl Run {
             stage: Stage::AwaitingSpec,
             spec,
             modules: vec![],
+            module_plan: None,
             round: 0,
             build: None,
             review: None,
             release: None,
             deployment: None,
             rollback: None,
+            restored: None,
             retry: None,
             reason: None,
             started_ms: now,
@@ -482,6 +530,7 @@ impl Run {
                 .context("missing reviewer attribution")?
                 .check_actor(self, "reviewer")?;
         }
+        self.check_production_review(build, review)?;
         ensure!(
             !matches!(build.checks.as_str(), "pending" | "failure")
                 && build.platform_review != "changes_requested",
@@ -507,6 +556,61 @@ impl Run {
         }
     }
 
+    /// Latest verified receipt. The first deployment remains immutable.
+    #[must_use]
+    pub fn current_deployment(&self) -> Option<&Deployment> {
+        self.restored
+            .as_ref()
+            .or(self.rollback.as_ref())
+            .or(self.deployment.as_ref())
+    }
+
+    fn request_switch(&mut self, command: &Human, source: &str) -> Result<Change> {
+        use Change as C;
+        use Stage as S;
+        if self.input.matrix && self.project.production.is_some() {
+            ensure!(
+                source.starts_with('$')
+                    && source != self.input.root
+                    && self.spec.approval_event.as_deref() != Some(source),
+                "production switch requires a separate Matrix reply"
+            );
+        }
+        Ok(match command {
+            Human::Rollback => {
+                ensure!(
+                    self.stage == S::Complete
+                        && self.rollback.is_none()
+                        && self.restored.is_none()
+                        && self
+                            .deployment
+                            .as_ref()
+                            .is_some_and(|d| d.previous.is_some()),
+                    "no previous healthy release"
+                );
+                self.stage = S::RollbackReady;
+                C::new("deploy", "queued", "rollback_requested", 0)
+            }
+            Human::Restore => {
+                let target = self.deployment.as_ref().context("missing release")?;
+                let prior = self.rollback.as_ref().context("missing rollback")?;
+                ensure!(
+                    self.stage == S::RolledBack
+                        && self.restored.is_none()
+                        && prior.healthy
+                        && target.healthy
+                        && prior.receipt_id != target.receipt_id
+                        && target.previous.as_ref() == Some(&prior.tag)
+                        && prior.previous.as_ref() == Some(&target.tag),
+                    "no verified release to restore"
+                );
+                self.confirm_build()?;
+                self.stage = S::RestoreReady;
+                C::new("deploy", "queued", "restore_requested", 0)
+            }
+            _ => bail!("unsupported switch"),
+        })
+    }
     fn on_human(&mut self, command: &Human, actor: &str, source: &str, now: i64) -> Result<Change> {
         use Change as C;
         use Stage as S;
@@ -531,9 +635,16 @@ impl Run {
                     "stale or expired approval"
                 );
                 if *approve {
+                    self.check_production_approval(actor, source)?;
                     self.spec.approved_by = Some(actor.into());
                     self.spec.approval_event = Some(source.to_owned());
-                    self.modules = self.plan_modules();
+                    if self.project.production.is_some() {
+                        let plan = crate::production::modules::Plan::make(self)?;
+                        self.modules = plan.titles();
+                        self.module_plan = Some(plan);
+                    } else {
+                        self.modules = self.plan_modules();
+                    }
                     self.stage = S::Queued;
                     C::new("plan", "succeeded", "spec_approved", 1)
                 } else {
@@ -571,7 +682,7 @@ impl Run {
                 self.retry = None;
                 self.reason = Some(note.clone());
                 C::new(
-                    if job == Job::Rollback {
+                    if matches!(job, Job::Rollback | Job::Restore) {
                         "deploy"
                     } else {
                         job.name()
@@ -592,18 +703,7 @@ impl Run {
                 self.reason = Some(note.clone());
                 C::new("plan", "failed", "closed", 0)
             }
-            Human::Rollback => {
-                ensure!(
-                    self.stage == S::Complete
-                        && self
-                            .deployment
-                            .as_ref()
-                            .is_some_and(|d| d.previous.is_some()),
-                    "no previous healthy release"
-                );
-                self.stage = S::RollbackReady;
-                C::new("deploy", "queued", "rollback_requested", 0)
-            }
+            Human::Rollback | Human::Restore => self.request_switch(command, source)?,
         })
     }
 
@@ -679,7 +779,10 @@ impl Run {
             ensure!(
                 (failed && review.verdict == Decision::Reject)
                     || (!failed
-                        && review.checks.as_deref() == Some("pending")
+                        && (review.checks.as_deref() == Some("pending")
+                            || (self.project.production.is_some()
+                                && (review.checks.as_deref() == Some("none")
+                                    || review.platform_review.as_deref() == Some("pending"))))
                         && review.verdict == Decision::Blocked),
                 "independent room reviewer required"
             );
@@ -707,6 +810,10 @@ impl Run {
                 self.confirm_build()?;
                 self.stage = if self.ui_order() {
                     S::UiReviewed
+                } else if self.project.production.is_some() {
+                    self.retry = Some(Job::Release);
+                    self.reason = Some("独立审查通过。请合入此 PR，再在原讨论串请求恢复发布。工坊将核对合入记录和文件内容。".to_owned());
+                    S::Manual
                 } else {
                     S::ReleaseReady
                 };
@@ -756,6 +863,10 @@ impl Run {
                     .all(|f| release.files.contains_key(*f)),
                 "incomplete release"
             );
+            ensure!(
+                self.project.production.is_none() || release.files.contains_key("integration.json"),
+                "missing merge record"
+            );
         }
         self.release = Some(release.clone());
         self.stage = S::DeployReady;
@@ -781,6 +892,29 @@ impl Run {
         self.deployment = Some(d.clone());
         self.stage = S::Reporting;
         Ok(C::new("deploy", "succeeded", "deployed", 1))
+    }
+
+    fn on_restored(&mut self, d: &Deployment) -> Result<Change> {
+        let original = self.deployment.as_ref().context("missing release")?;
+        let prior = self.rollback.as_ref().context("missing rollback")?;
+        ensure!(
+            self.stage == Stage::Restoring
+                && self.restored.is_none()
+                && !d.receipt_id.is_empty()
+                && d.receipt_id != original.receipt_id
+                && d.receipt_id != prior.receipt_id
+                && d.previous.as_ref() == Some(&prior.tag)
+                && d.healthy
+                && d.sha == original.sha
+                && d.tag == original.tag
+                && d.image == original.image
+                && d.image_ref == original.image_ref
+                && d.sbom_digest == original.sbom_digest,
+            "restoration differs from original release"
+        );
+        self.restored = Some(d.clone());
+        self.stage = Stage::Reporting;
+        Ok(Change::new("deploy", "succeeded", "restore_verified", 1))
     }
 
     fn on_reverted(&mut self, d: &Deployment) -> Result<Change> {
@@ -817,6 +951,7 @@ impl Run {
     ) -> Result<Change> {
         use Change as C;
         use Stage as S;
+        self.check_modules()?;
         let mut next = self.clone();
         let c = match action {
             Action::Human(command) => next.on_human(command, actor, source, now)?,
@@ -830,14 +965,14 @@ impl Run {
                         && self.spec.approved_by.as_deref() == Some(&self.input.sender),
                     "not ready for job"
                 );
-                if matches!(job, Job::Release | Job::Deploy) {
+                if matches!(job, Job::Release | Job::Deploy | Job::Restore) {
                     self.confirm_build()?;
                 }
                 next.stage = job.active();
                 next.retry = None;
                 next.reason = None;
                 C::new(
-                    if *job == Job::Rollback {
+                    if matches!(job, Job::Rollback | Job::Restore) {
                         "deploy"
                     } else {
                         job.name()
@@ -857,6 +992,7 @@ impl Run {
                 C::new("deploy", "succeeded", "readback_verified", 0)
             }
             Action::Reverted(d) => next.on_reverted(d)?,
+            Action::Restored(d) => next.on_restored(d)?,
             Action::Interrupted { reason } => {
                 let Some(job) = self.stage.active() else {
                     bail!("no active job")

@@ -291,6 +291,7 @@ def inspect_bundle(bin_dir, file, keys):
         receipt = b"".join(
             json.dumps(json.loads(read(name))).encode() + b"\n"
             for name in (
+                ["receipt.json", "rollback-receipt.json", "restore-receipt.json"] if run.get("restored") else
                 ["receipt.json", "rollback-receipt.json"] if run["rollback"] else ["receipt.json"]
             )
         )
@@ -366,7 +367,7 @@ def collect(opts):
             checks = json.loads(
                 cli(
                     sys.executable,
-                    REPO / "acceptance/lib/blackbox.py",
+                    REPO / "acceptance/lib/container_check.py",
                     fixture / "cases.json",
                     image_id,
                     "--release",

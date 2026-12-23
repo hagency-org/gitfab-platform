@@ -52,10 +52,17 @@ def git(folder, *args):
     ).strip()
 
 
-def initialize_keys(home, bin_dir):
+def initialize_keys(home, bin_dir, *, runner_public_key=None):
     for name in ("workshop", "runner"):
         keys = home / "keys"
         keys.mkdir(exist_ok=True)
+        if name == "runner" and runner_public_key is not None:
+            import base64
+            raw = runner_public_key.read_bytes().strip()
+            if len(base64.b64decode(raw, validate=True)) != 32 or runner_public_key.suffix != ".pub":
+                raise ValueError("expected a trusted runner public key")
+            (keys / "runner.pub").write_bytes(raw + b"\n")
+            continue
         if not (keys / (name + ".key")).exists():
             subprocess.run(
                 [bin_dir / "gitfab", "keygen", "--key-id", name, "--dir", keys],

@@ -40,6 +40,14 @@ def inspect_tree(path, project):
     commit = project["baseline"]
     if local("rev-parse", "HEAD").decode().strip() != commit:
         raise RuntimeError("baseline changed during clone")
+    if project.get("production") is not None:
+        from production import snapshot, verify
+
+        try:
+            approved = snapshot(path, commit)
+            verify(approved, project)
+        except ValueError as error:
+            raise RuntimeError("production baseline does not match its approved inputs") from error
     scaffold = files_for(project["id"])
     tracked = set()
     entries = local("ls-tree", "-r", "-z", "-l", commit).split(b"\0")

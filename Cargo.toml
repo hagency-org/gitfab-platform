@@ -40,6 +40,7 @@ gitfab-forge = {path="crates/gitfab-forge"}
 gitfab-runner = {path="crates/gitfab-runner"}
 hex.workspace = true
 reqwest.workspace = true
+rmcp = {version="=3.17.0", default-features=false, features=["server", "transport-io"]}
 rusqlite = { version="0.38", features=["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -53,8 +54,6 @@ fs2 = "0.4"
 tar = "0.4"
 flate2 = "1"
 rustix = { version="1",features=["process"] }
-
-[dev-dependencies]
 tempfile.workspace = true
 
 [lints.rust]

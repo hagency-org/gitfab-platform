@@ -14,8 +14,17 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Render a non-authorizing production Spec from JSON on stdin. Never opens the workshop.
+    Preview,
     /// Check identity and live board permission; never publishes anything.
     Preflight,
+    /// Check a Space and return only scoped counts. Never assigns a role or approves work.
+    Access,
+    /// Serve read-only Matrix tools on stdin/stdout. Optionally pin a single approved task.
+    Mcp {
+        #[arg(long)]
+        run: Option<String>,
+    },
     /// List visible room agents, or verify the two assigned roles in a bound profile.
     Roster {
         /// Show all visible candidates, without selecting or changing any role.
@@ -31,6 +40,12 @@ enum Cmd {
     /// Check Matrix events, task comments and the signed index as an independent Space member.
     Anchors {
         run: String,
+    },
+    /// Collect an acknowledged live revision and independent Space readback into a new private directory.
+    Capture {
+        run: String,
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Export a completed, verified run to a signed, private tar.gz archive.
     Export {
@@ -95,6 +110,20 @@ enum Cmd {
 }
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Cmd::Mcp { run } = args.command {
+        return gitfab_platform::bridge::mcp::serve(&args.home, run)
+            .map_err(|_| anyhow::anyhow!("Matrix monitor unavailable"));
+    }
+    if matches!(args.command, Cmd::Preview) {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .lock()
+            .take(128_001)
+            .read_to_end(&mut bytes)?;
+        println!("{}", gitfab_platform::production::preview(&bytes)?);
+        return Ok(());
+    }
     if let Cmd::Showcase { port, token_file } = &args.command {
         return gitfab_platform::web::showcase(&args.home, *port, token_file);
     }
@@ -148,6 +177,7 @@ fn workshop(args: Args) -> Result<()> {
             .context("another service is running in this directory")?;
     }
     let response = match args.command {
+        Cmd::Access => Bridge::new(store.clone())?.access()?,
         Cmd::Roster { all } => {
             let mut bridge = Bridge::new(store.clone())?;
             bridge.check()?;
@@ -161,9 +191,16 @@ fn workshop(args: Args) -> Result<()> {
             let data = serde_json::from_slice(&buf)?;
             Bridge::new(store.clone())?.ask_room(&run, version, &data)?
         }
+        Cmd::Capture { run, out } => gitfab_platform::delivery::capture(&store, &run, &out)?,
         Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
         Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
-        Cmd::Check { .. } | Cmd::Reports { .. } | Cmd::Showcase { .. } => unreachable!(),
+        Cmd::Preview
+        | Cmd::Mcp { .. }
+        | Cmd::Check { .. }
+        | Cmd::Reports { .. }
+        | Cmd::Showcase { .. } => {
+            unreachable!()
+        }
         Cmd::Preflight => {
             let board = if store.config.hagency.is_some() {
                 let mut bridge = Bridge::new(store.clone())?;

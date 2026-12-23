@@ -437,6 +437,25 @@ impl<T: Transport> Forge<T> {
         self.pull_from(&value, &path)
     }
 
+    /// Read the merge record for the exact PR. No repository policy is modified.
+    pub async fn integration(&self, repo: &Repo, number: u64) -> Result<Value> {
+        let path = format!("{}/pulls/{number}", repo.path());
+        let value = self.get(path.clone()).await?;
+        let pull = self.pull_from(&value, &path)?;
+        let merged = match self.backend {
+            Backend::GitHub => value["merged"] == true && value["state"] == "closed",
+            Backend::GitCode => value["state"] == "merged",
+        };
+        Ok(json!({
+            "number": pull.number, "headSha": pull.head_sha,
+            "head": value["head"]["ref"], "base": value["base"]["ref"],
+            "sourceRepo": value["head"]["repo"]["full_name"],
+            "targetRepo": value["base"]["repo"]["full_name"],
+            "merged": merged && value["merged_at"].as_str().is_some_and(|s| !s.is_empty()),
+            "mergeSha": value["merge_commit_sha"]
+        }))
+    }
+
     pub async fn repo(&self, repo: &Repo) -> Result<RepoInfo> {
         let path = repo.path();
         let value = self.get(path.clone()).await?;
@@ -649,9 +668,8 @@ impl<T: Transport> Forge<T> {
                             run.get("status").and_then(Value::as_str),
                             run.get("conclusion").and_then(Value::as_str),
                         ) {
-                            (Some("completed"), Some("success" | "neutral" | "skipped")) => {
-                                Checks::Success
-                            }
+                            (Some("completed"), Some("success")) => Checks::Success,
+                            (Some("completed"), Some("neutral" | "skipped")) => continue,
                             (Some("completed"), _) => Checks::Failure,
                             _ => Checks::Pending,
                         },
@@ -668,6 +686,13 @@ impl<T: Transport> Forge<T> {
                     list.as_array().into_iter().flatten().find(|item| {
                         item.get("number").and_then(Value::as_u64) == Some(pull.number)
                     });
+                // Listings can lag PR details after force-push or normal updates.
+                // A result for the old head must never green-light a newer commit.
+                if pull.head_sha.is_empty()
+                    || item.is_some_and(|v| v["head"]["sha"] != pull.head_sha)
+                {
+                    return Ok(Checks::Pending);
+                }
                 Ok(
                     match item
                         .and_then(|i| i.get("pipeline_status"))

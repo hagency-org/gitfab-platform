@@ -241,6 +241,29 @@ class Api(unittest.TestCase):
             HTTP.open(self.base + "/apps-file?name=proposal-0.json")
         self.assertEqual(failure.exception.code, 404)
 
+    def test_monitor_replay_is_a_verified_prefix_without_current_projection(self):
+        task = self.create("original input")
+        self.assertEqual(self.decide(task, op="revise", body="future update"), 200)
+        self.create("independent future order")
+        path = "state?monitor=1&run=" + task["id"] + "&revision="
+        code, view = self.request(path + str(task["version"]), login=False)
+        self.assertEqual(code, 200)
+        self.assertTrue(view["activity"]["verified"])
+        self.assertEqual(view["activity"]["tokens"], task["tokens"])
+        self.assertEqual(view["nodes"], {"state": "replay"})
+        self.assertIsNone(view["worker"])
+        self.assertIsNone(view["matrix"])
+        self.assertIsNone(view["delivery_checks"])
+        self.assertEqual(len(view["runs"]), 1)
+        self.assertEqual(set(view["selected"]), {"run", "events"})
+        self.assertEqual(view["selected"]["run"], task)
+        self.assertEqual(len(view["selected"]["events"]), task["version"])
+        self.assertFalse(set(view["selected"]["events"][0]) & {"thread", "comment"})
+        for future in ("future update", "independent future order"):
+            self.assertNotIn(future, json.dumps(view))
+        for invalid in ("NaN", "-1", "0", "9999", "4294967296"):
+            self.assertEqual(self.request(path + invalid, login=False)[0], 400)
+
     def test_concurrent_intake_and_approval(self):
         body = dict(key=str(uuid.uuid4()), project="DEMO-01", request="repeat")
         with ThreadPoolExecutor(max_workers=6) as pool:

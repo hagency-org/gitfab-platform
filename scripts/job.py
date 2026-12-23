@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """One durable worker operation. No interactive shell and no trust in task-supplied paths."""
 
 import fcntl
@@ -16,72 +15,89 @@ import time
 from pathlib import Path
 from urllib.parse import urlencode
 
-from forge_state import observe_pull
+import delivery_checks
+import project_ci
+import publication
+import recovery
+import runner_link
+from check_observation import gitcode_confirm, verify_progress
+from forge_state import checked_merge, observe_pull, production_ready
 from inventory import graph
-from order_checks import OrderError, toolchain, verify as verify_order
+from order_checks import OrderError, toolchain
+from order_checks import verify as verify_order
 from scaffold import inspect_tree, pending_prd, test_fixture_layer
 from setup import REPO, fixture_digest, sha
 
-os.umask(0o077)
-HOME = Path(sys.argv[1]).resolve()
-BIN = Path(sys.argv[2]).resolve()
-RUN = json.load(sys.stdin)
-CFG = json.loads((HOME / "config.json").read_text())
-PROJECT = RUN["project"]
-ID = RUN["id"]
-DEMO = PROJECT["id"]
-ROUND = RUN["round"]
-LIVE = CFG["mode"] == "live"
-BACKEND = PROJECT["backend"]
-REPO_NAME = PROJECT["repo"]
-TARGET = "github.com" if BACKEND == "github" else "gitcode.com"
-UPSTREAM = f"https://{TARGET}/{REPO_NAME}"
-WORK = HOME / "work" / ID
-OUT = HOME / "artifacts" / ID
-OUT.mkdir(parents=True, exist_ok=True)
-WORK.parent.mkdir(parents=True, exist_ok=True)
-FIX = REPO / "acceptance" / "fixtures" / DEMO
-BRANCH = f"gitfab/{ID}"
-TAG = "v1." + str(int(ID[3:11], 16)) + "." + str(ROUND)
-# Limit build tools and credentials to their own processes. Keep deployment profiles distinct.
-ENV = {
-    k: v
-    for k, v in os.environ.items()
-    if k
-    in {
-        "PATH",
-        "HOME",
-        "TMPDIR",
-        "USER",
-        "LANG",
-        "DOCKER_HOST",
-        "DOCKER_CONTEXT",
-        "DOCKER_CONFIG",
-        "XDG_RUNTIME_DIR",
-        "SSH_AUTH_SOCK",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "GITFAB_MODEL_CONFIG",
-        "GITFAB_GITHUB_AUTH",
-        "GITFAB_GITCODE_TOKEN_FILE",
-        "GITFAB_GITHUB_TOKEN_FILE",
-        "GITFAB_SYFT_IMAGE",
+import production
+
+
+def configure(home, binary, current, config):
+    """Bind a fresh, single-operation worker process to its private state."""
+    global HOME, BIN, RUN, CFG, PROJECT, ID, DEMO, ROUND, LIVE, PRODUCTION, CI_IMAGE
+    global BACKEND, REPO_NAME, TARGET, UPSTREAM, WORK, OUT, FIX, BRANCH, TAG
+    global ENV, PLATFORM, PLATFORM_ARGS, LOG
+    os.umask(0o077)
+    HOME = Path(home).resolve()
+    BIN = Path(binary).resolve()
+    RUN = current
+    CFG = config
+    PROJECT = RUN["project"]
+    ID = RUN["id"]
+    DEMO = PROJECT["id"]
+    ROUND = RUN["round"]
+    LIVE = CFG["mode"] == "live"
+    PRODUCTION = PROJECT.get("production") is not None
+    CI_IMAGE = os.environ.get("GITFAB_PROJECT_CI_IMAGE", "")
+    BACKEND = PROJECT["backend"]
+    REPO_NAME = PROJECT["repo"]
+    TARGET = "github.com" if BACKEND == "github" else "gitcode.com"
+    UPSTREAM = f"https://{TARGET}/{REPO_NAME}"
+    WORK = HOME / "work" / ID
+    OUT = HOME / "artifacts" / ID
+    OUT.mkdir(parents=True, exist_ok=True)
+    WORK.parent.mkdir(parents=True, exist_ok=True)
+    FIX = REPO / "acceptance" / "fixtures" / DEMO
+    BRANCH = f"gitfab/{ID}"
+    TAG = "v1." + str(int(ID[3:11], 16)) + "." + str(ROUND)
+    # Limit build tools and credentials to their own processes. Keep deployment profiles distinct.
+    ENV = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        in {
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "USER",
+            "LANG",
+            "DOCKER_HOST",
+            "DOCKER_CONTEXT",
+            "DOCKER_CONFIG",
+            "XDG_RUNTIME_DIR",
+            "SSH_AUTH_SOCK",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "GITFAB_MODEL_CONFIG",
+            "GITFAB_GITHUB_AUTH",
+            "GITFAB_GITCODE_TOKEN_FILE",
+            "GITFAB_GITHUB_TOKEN_FILE",
+            "GITFAB_SYFT_IMAGE",
+        }
     }
-}
-ENV.update(
-    GIT_TERMINAL_PROMPT="0",
-    GITFAB_INSTANCE=hashlib.sha256(str(HOME).encode()).hexdigest()[:10],
-    NO_PROXY="127.0.0.1,localhost,::1",
-    no_proxy="127.0.0.1,localhost,::1",
-    PYTHONDONTWRITEBYTECODE="1",
-)
-PLATFORM = CFG.get("platform")
-PLATFORM_ARGS = ["--platform", PLATFORM] if PLATFORM else []
-LOG = HOME / "logs"
-LOG.mkdir(exist_ok=True)
-LOG = LOG / (ID + "-" + str(RUN["version"]) + ".log")
+    ENV.update(
+        GIT_TERMINAL_PROMPT="0",
+        GITFAB_INSTANCE=hashlib.sha256(str(HOME).encode()).hexdigest()[:10],
+        NO_PROXY="127.0.0.1,localhost,::1",
+        no_proxy="127.0.0.1,localhost,::1",
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    PLATFORM = CFG.get("platform")
+    PLATFORM_ARGS = ["--platform", PLATFORM] if PLATFORM else []
+    LOG = HOME / "logs"
+    LOG.mkdir(exist_ok=True)
+    LOG = LOG / (ID + "-" + str(RUN["version"]) + ".log")
 
 
 def require(condition, why):
@@ -116,7 +132,7 @@ def scrub_output(data):
 
 def run(*cmd, cwd=None, data=None, ok=(0,), env=None, timeout=600):
     proc = subprocess.run(
-        [str(s) for s in cmd], input=data, cwd=cwd, env=env or ENV, capture_output=True, timeout=timeout
+        [str(s) for s in cmd], input=data, cwd=cwd, env=env or ENV, capture_output=True, timeout=timeout, check=False
     )
     if proc.returncode not in ok:
         with LOG.open("ab") as log:
@@ -126,7 +142,7 @@ def run(*cmd, cwd=None, data=None, ok=(0,), env=None, timeout=600):
     return proc.stdout
 
 
-def git(*args, cwd=WORK):
+def git(*args, cwd=None):
     return run(
         "git",
         "-c",
@@ -144,11 +160,19 @@ def git(*args, cwd=WORK):
         "-c",
         "credential.helper=!" + shlex.quote(str(REPO / "scripts/gitfab-git-credential")),
         *args,
-        cwd=cwd,
+        cwd=WORK if cwd is None else cwd,
     )
 
 
+def check_lease():
+    if PRODUCTION and os.environ.get("GITFAB_OFFICE_TRANSPORT"):
+        import courier
+        courier.check_lease()
+
+
 def forge(op, *args, allow_failure=False):
+    if op in ("pull", "release"):
+        check_lease()
     require(LIVE, "external Git disabled during rehearsal")
     token = ENV.get(
         "GITFAB_" + BACKEND.upper() + "_TOKEN_FILE",
@@ -322,13 +346,14 @@ COPY --from=tests /passed /
                 "-f",
                 "-",
                 "--build-arg",
-                f"TEST_RUN={ID}-{ROUND}",
+                f"TEST_RUN={ID}-{ROUND}-{os.urandom(12).hex()}",
                 "--output",
                 f"type=local,dest={output}",
                 str(tree),
             ],
             env=ENV,
             input=template.encode(),
+            check=False,
             capture_output=True,
             timeout=600,
         )
@@ -406,7 +431,7 @@ COPY --from=tests /passed /
     blackbox = json.loads(
         run(
             sys.executable,
-            REPO / "acceptance/lib/blackbox.py",
+            REPO / "acceptance/lib/container_check.py",
             FIX / "cases.json",
             result["tested_image"],
             "--release",
@@ -445,6 +470,19 @@ COPY --from=tests /passed /
     return result
 
 
+def approved_prd():
+    if PRODUCTION:
+        source = git("show", PROJECT["baseline"] + ":PRD.md")
+    else:
+        source = (FIX / f"PRD-{DEMO}-v1.md").read_bytes()
+    require(sha(source) == PROJECT["prd_digest"], "incorrect PRD digest")
+    return source
+
+
+def public_metadata(commit, report):
+    return publication.Publication(DEMO, ID, ROUND, TAG, commit, RUN["spec"]["digest"], report)
+
+
 def execute():
     checkout()
     previous = RUN["build"]
@@ -453,7 +491,7 @@ def execute():
     model_file = OUT / f"implementer-{ROUND}.json"
     if old == base:
         if LIVE:
-            prd = (FIX / f"PRD-{DEMO}-v1.md").read_bytes()
+            prd = approved_prd()
             require(sha(prd) == PROJECT["prd_digest"], "incorrect local PRD")
             if not (WORK / "PRD.md").exists():
                 write(WORK / "PRD.md", prd)
@@ -509,17 +547,26 @@ def execute():
             "unexpected candidate after restart",
         )
     commit = git("rev-parse", "HEAD").decode().strip()
+    if PRODUCTION:
+        # Nothing from the candidate is compiled before the original test inputs,
+        # build rules and allowed files have been revalidated.
+        production.verify(production.snapshot(WORK, commit), PROJECT)
     patch = git("diff", "--no-ext-diff", PROJECT["baseline"], commit)
     require(len(patch) <= 4_000_000, "diff exceeds review limit")
     write(OUT / f"changes-{ROUND}.diff", patch)
     name = f"tests-{ROUND}.json"
-    with tempfile.TemporaryDirectory(dir=HOME) as tree:
-        materialize(Path(tree), commit)
-        tests = docker_test(commit, Path(tree))
+    remote = PRODUCTION and os.environ.get("GITFAB_RUNNER_TRANSPORT")
+    if remote:
+        tests = runner_link.test_project(WORK, commit, RUN, CI_IMAGE)
+        tests["linux_report_digest"] = sha(runner_link.encode(tests))
+    else:
+        with tempfile.TemporaryDirectory(dir=HOME) as tree:
+            materialize(Path(tree), commit)
+            tests = docker_test(commit, Path(tree))
     if LIVE:
         tests["agent"] = json.loads(model_file.read_bytes())
         # Retain only bounded compiler/test diagnostics to help a later rework.
-        if tests["exit_code"]:
+        if tests["exit_code"] and not remote:
             diagnostics = LOG.read_text(errors="replace")[-5000:]
             tests["diagnostics"] = "\n".join(
                 line
@@ -529,6 +576,13 @@ def execute():
     if RUN.get("order") is not None:
         tests["agent_spec"] = verify_order(RUN, tests, commit, OUT)
         tests["passed"] = tests["passed"] and tests["agent_spec"]["automatic_passed"]
+    if PRODUCTION and not remote:
+        receipt, diagnostics = project_ci.execute(
+            WORK, commit, PROJECT, CI_IMAGE, RUN["spec"]["digest"]
+        )
+        write(LOG.with_suffix(".project.log"), diagnostics)
+        tests["project_ci"] = receipt
+        tests["passed"] = tests["passed"] and receipt["verified"]
     digest = write(OUT / name, tests)
     checks = "none"
     review = "none"
@@ -537,8 +591,10 @@ def execute():
             git("remote", "get-url", "--push", "origin").decode().strip() == UPSTREAM + ".git",
             "push target changed",
         )
+        public = public_metadata(commit, digest)
+        write(OUT / "pr.md", public.pull())
+        check_lease()
         git("push", "origin", f"{commit}:refs/heads/{BRANCH}")
-        write(OUT / "pr.md", f"Spec {RUN['spec']['digest']}\n\nTest report {link(name)}\n\n{digest}\n")
         pr = forge(
             "pull",
             "--head",
@@ -546,10 +602,15 @@ def execute():
             "--base",
             PROJECT["branch"],
             "--title",
-            f"{DEMO} · {ID}",
+            f"{DEMO} · 第 {ROUND + 1} 轮",
             "--body-file",
             OUT / "pr.md",
         )
+        if PRODUCTION and BACKEND == "github":
+            delivery_checks.publish(
+                WORK, PROJECT, pr["number"], commit, RUN["spec"]["digest"], CI_IMAGE,
+                tests["project_ci"],
+            )
         pr, checks, review = observe_pull(forge, pr, BRANCH, commit)
         pr_url = pr["url"]
         commit_url = UPSTREAM + "/commit/" + commit
@@ -592,6 +653,12 @@ def validate_build():
         and tests["cases_digest"] == PROJECT["tests_digest"],
         "test provenance mismatch",
     )
+    if PRODUCTION:
+        tree = git("rev-parse", commit + "^{tree}").decode().strip()
+        result = delivery_checks.validate(
+            tests["project_ci"], PROJECT, commit, tree, RUN["spec"]["digest"], CI_IMAGE
+        )
+        require(result == "success" or not tests["passed"], "project check failed")
     diff = git("diff", "--no-ext-diff", PROJECT["baseline"], commit)
     require(diff == (OUT / f"changes-{ROUND}.diff").read_bytes(), "review patch changed")
     return tests, diff
@@ -600,36 +667,52 @@ def validate_build():
 def review():
     tests, diff = validate_build()
     b = RUN["build"]
-    binding = dict(spec_digest=RUN["spec"]["digest"], sha=b["sha"], report_digest=b["report_digest"])
+    binding = {"spec_digest": RUN["spec"]["digest"], "sha": b["sha"], "report_digest": b["report_digest"]}
     checks = b["checks"]
     platform_review = b["platform_review"]
+    native = None
     if LIVE:
         pull = json.loads((OUT / f"comparison-{ROUND}.json").read_text())
         for wait in (0, 2, 4, 8, 12, 15):
             time.sleep(wait)
             remote = forge("checks", pull["number"], allow_failure=True)
             current = forge("review", pull["number"], allow_failure=True)
+            if PRODUCTION:
+                require(remote["number"] == current["number"] == pull["number"], "wrong PR")
             require(remote["headSha"] == b["sha"] == current["headSha"], "upstream PR changed")
             checks = remote["checks"]
             platform_review = current["review"]
-            if checks != "pending":
+            if checks != "pending" and (not PRODUCTION or checks != "none"):
                 break
+        if PRODUCTION and BACKEND == "gitcode" and tests["passed"] and production_ready(checks, platform_review):
+            native = gitcode_confirm(
+                PROJECT, pull["number"], BRANCH, b["sha"], tests["project_ci"], merged=False
+            )
+            if native is None:
+                checks = "pending"
         binding.update(checks=checks, platform_review=platform_review)
     if not tests["passed"] or checks == "failure" or platform_review == "changes_requested":
         reason = "冻结测试或平台审查未通过，请核对测试报告并修改。"
         if tests.get("mdcheck_probe", {}).get("failed"):
             reason = "补充容器测试未通过，请核对 mdcheck_probe 中列出的具体用例。"
-        decision = dict(verdict="reject", reason=reason)
-    elif checks == "pending":
-        decision = dict(verdict="blocked", reason="等待平台检查完成。")
+        decision = {"verdict": "reject", "reason": reason}
+    elif checks == "pending" or (PRODUCTION and not production_ready(checks, platform_review)):
+        message = "等待平台检查完成。"
+        if PRODUCTION and BACKEND == "gitcode":
+            message = "请核对 GitCode 当前提交的 delivery.yml 运行记录和 PR 状态。检查通过后，在原讨论串请求恢复审查。"
+        decision = {"verdict": "blocked", "reason": message}
     elif LIVE:
+        if PRODUCTION and BACKEND == "github":
+            delivery_checks.confirm(
+                PROJECT, pull["number"], BRANCH, b["sha"], tests["project_ci"], merged=False
+            )
         with tempfile.TemporaryDirectory(dir=HOME) as temp:
             decision = adapter(
                 "reviewer",
                 {
                     "spec": RUN["spec"],
                     "diff": diff.decode(errors="replace"),
-                    "prd": (FIX / f"PRD-{DEMO}-v1.md").read_text(),
+                    "prd": approved_prd().decode(),
                     "tests": tests,
                     "binding": binding,
                 },
@@ -639,16 +722,34 @@ def review():
             decision = {k: decision[k] for k in ["verdict", "reason", "agent"]}
     else:
         require(diff and tests["exit_code"] == 0 and tests["blackbox"]["ok"], "fixture check incomplete")
-        decision = dict(
-            verdict="approve",
-            reason="隔离演练的规则审查已核对差异、锁定测试与黑盒报告。尚未使用独立模型。",
-        )
+        decision = {
+            "verdict": "approve",
+            "reason": "隔离演练的规则审查已核对差异、锁定测试与黑盒报告。尚未使用独立模型。",
+        }
     result = dict(**decision, **binding)
+    if native is not None:
+        # The worker owns this observation. Never ask the model to supply or echo it.
+        result["gitcode_check"] = native
     write(OUT / f"review-{ROUND}.json", result)
     return result
 
 
+def observe_tag(tag, commit, publish):
+    """Check one exact lightweight tag on both sides of the publication call."""
+    ref = "refs/tags/" + tag
+    expected = f"{commit}\t{ref}\n".encode()
+    existing = git("ls-remote", "origin", ref)
+    require(existing in (b"", expected), "existing tag changed or unexpected reference")
+    url = publish()
+    require(git("ls-remote", "origin", ref) == expected, "published tag mismatch")
+    return url, {
+        "schema": "gitfab.tag-probe.v1", "tag": tag, "sha": commit,
+        "before": "matching" if existing else "absent", "after": "matching",
+    }
+
+
 def release():
+    publication.validate_order(DEMO, ID, ROUND, TAG)
     tests, _ = validate_build()
     b = RUN["build"]
     require(
@@ -658,35 +759,16 @@ def release():
         "review not valid",
     )
     commit = b["sha"]
-    notes = (
-        f"# {DEMO} · {TAG}\n\n## 我做了什么\n\n{RUN['input']['request']}\n\n"
-        f"实现与测试基于提交 {commit}。Spec 摘要 {RUN['spec']['digest']}。\n\n"
-        f"测试报告 {b['report_digest']}。审查结论 {RUN['review']['reason']}\n\n"
-        f"## 运行\n\n通过同目录 install.sh 构建和运行容器。验证 /health 与 /version。\n"
-    )
-    write(OUT / "release.md", notes)
+    public = public_metadata(commit, b["report_digest"])
     archive = git("archive", "--format=tar.gz", "--prefix=source/", commit)
     digest = write(OUT / "release.tar.gz", archive)
-    install = (
-        """#!/bin/sh
-set -eu
-cd "$(dirname "$0")"
-verify() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -
-    else shasum -a 256 -c -
-    fi
-}
-echo 'DIGEST  release.tar.gz' | verify
-dir=$(mktemp -d)
-trap 'rm -rf "$dir"' EXIT
-tar xzf release.tar.gz -C "$dir"
-docker build -t gf-local/DEMO:TAG --build-arg GITFAB_RELEASE=TAG --build-arg GITFAB_COMMIT=COMMIT "$dir/source"
-docker run --rm --pull=never -p "127.0.0.1:${PORT:-8080}:8080" gf-local/DEMO:TAG
-""".replace("DIGEST", digest[7:])
-        .replace("DEMO", DEMO.lower())
-        .replace("TAG", TAG)
-        .replace("COMMIT=COMMIT", "COMMIT=" + commit)
+    write(
+        OUT / "release.md",
+        publication.private_report(
+            public, RUN["input"]["request"], RUN["review"]["reason"], digest, live=LIVE,
+        ),
     )
+    install = publication.installer(public, digest)
     write(OUT / "install.sh", install)
     (OUT / "install.sh").chmod(0o700)
     if LIVE:
@@ -704,17 +786,44 @@ docker run --rm --pull=never -p "127.0.0.1:${PORT:-8080}:8080" gf-local/DEMO:TAG
             and current["review"] != "changes_requested",
             "upstream status changed",
         )
-        ref = "refs/tags/" + TAG
+        if PRODUCTION:
+            require(
+                production_ready(latest["checks"], current["review"])
+                and latest["number"] == current["number"] == pull["number"],
+                "production checks not ready",
+            )
+            merge = checked_merge(forge, git, PROJECT, pull, commit, BRANCH, tests["project_ci"])
+            merge.update(
+                project=DEMO, baseline=PROJECT["baseline"], checks=latest["checks"],
+                review=current["review"], spec_digest=RUN["spec"]["digest"],
+                source_digest=tests["project_ci"]["source_digest"], report_digest=b["report_digest"],
+            )
         require(
             git("remote", "get-url", "origin").decode().strip() == UPSTREAM + ".git",
             "wrong release target",
         )
-        existing = git("ls-remote", "origin", ref).decode()
-        require(not existing or existing.split()[0] == commit, "existing tag points to another commit")
-        url = forge("release", "--tag", TAG, "--target", commit, "--notes-file", OUT / "release.md")[
-            "url"
-        ]
-        require(git("ls-remote", "origin", ref).decode().split()[0] == commit, "published tag mismatch")
+
+        def publish():
+            if PRODUCTION and BACKEND == "github":
+                merge["github_check"] = delivery_checks.confirm(
+                    PROJECT, pull["number"], BRANCH, commit, tests["project_ci"], merged=True
+                )
+            elif PRODUCTION and BACKEND == "gitcode":
+                native = gitcode_confirm(
+                    PROJECT, pull["number"], BRANCH, commit, tests["project_ci"], merged=True
+                )
+                verify_progress(RUN["review"].get("gitcode_check"), native)
+                merge["gitcode_check"] = native
+            # Only the validated public projection crosses the forge boundary.
+            with tempfile.TemporaryDirectory(dir=OUT) as stage:
+                notes = Path(stage) / "notes.md"
+                write(notes, public.release())
+                return forge("release", "--tag", TAG, "--target", commit, "--notes-file", notes)["url"]
+
+        url, observation = observe_tag(TAG, commit, publish)
+        if PRODUCTION:
+            # This file is hashed by the release and included in the signed bundle.
+            write(OUT / "integration.json", {**merge, "tagProbe": observation})
     else:
         existing = git("tag", "--list", TAG).strip()
         if not existing:
@@ -723,20 +832,57 @@ docker run --rm --pull=never -p "127.0.0.1:${PORT:-8080}:8080" gf-local/DEMO:TAG
         git("push", "origin", "refs/tags/" + TAG)
         url = link("release.tar.gz")
     names = ["release.md", "release.tar.gz", "install.sh"]
+    if PRODUCTION:
+        names.append("integration.json")
     for i in range(ROUND + 1):
         names.extend(
             [f"tests-{i}.json", f"review-{i}.json", f"changes-{i}.diff", f"comparison-{i}.json"]
         )
-    return dict(
-        tag=TAG,
-        sha=commit,
-        url=url,
-        archive_digest=digest,
-        files={name: sha((OUT / name).read_bytes()) for name in names},
+    return {
+        "tag": TAG,
+        "sha": commit,
+        "url": url,
+        "archive_digest": digest,
+        "files": {name: sha((OUT / name).read_bytes()) for name in names},
+    }
+
+
+def remote_deploy(rollback, *, restore=False):
+    tests, _ = validate_build()
+    release = RUN["release"]
+    require(
+        tests["passed"] and release["sha"] == tests["sha"]
+        and release["archive_digest"] == sha((OUT / "release.tar.gz").read_bytes())
+        and release["files"]["integration.json"] == sha((OUT / "integration.json").read_bytes()),
+        "release changed after approval",
     )
+    operation = "restore" if restore else "rollback" if rollback else "deploy"
+    request = runner_link.binding(RUN, operation, release["sha"], CI_IMAGE)
+    if rollback:
+        current = RUN["rollback"] if restore else RUN["deployment"]
+        request.update(receipt_id=current["receipt_id"], previous=current["previous"])
+        if restore:
+            require(current["previous"]==RUN["deployment"]["tag"],"wrong restore version")
+            request.update(target=RUN["deployment"]["receipt_id"],tested_image=tests["tested_image"])
+    else:
+        request.update(tested_image=tests["tested_image"], report=tests["linux_report_digest"])
+    check_lease()
+    result = runner_link.exchange(request)
+    with tempfile.TemporaryDirectory(dir=HOME) as temp:
+        directory = Path(temp)
+        deployment = runner_link.restore_evidence(directory, request, result)
+        sbom = next(directory.glob("*.spdx.json"))
+        run(BIN / "gitfab", "verify-sbom", "--keys", HOME / "keys", sbom)
+        for artifact in directory.iterdir():
+            write(OUT / artifact.name, artifact.read_bytes())
+    # The Rust supervisor verifies the signed receipt against the runner's pinned public key.
+    return deployment
 
 
-def deploy(rollback):
+def deploy(rollback, *, staged=None, restore=False):
+    require(not restore or rollback,"restore requires a verified rollback")
+    if PRODUCTION and os.environ.get("GITFAB_RUNNER_TRANSPORT") and staged is None:
+        return remote_deploy(rollback,restore=restore)
     receipts = HOME / "deployments" / DEMO
     receipts.mkdir(exist_ok=True, parents=True)
     file = receipts / "receipts.jsonl"
@@ -773,29 +919,34 @@ def deploy(rollback):
     history = good()
     latest = history[-1] if history else {}
     if rollback:
-        d = RUN["deployment"]
-        require(d and d["previous"] and latest, "no healthy target")
-        if latest["release_id"] == d["receipt_id"]:
-            require(len(history) >= 2 and history[-2]["tag"] == d["previous"], "rollback target changed")
+        original=RUN["deployment"]
+        prior=RUN["rollback"] if restore else None
+        source,_target,applied=recovery.plan(history,original,prior)
+        if not applied:
+            require(recovery.running_image(run,ENV["GITFAB_INSTANCE"],DEMO)==source["image_digest"],
+                    "unexpected active image before switching")
             run(BIN / "gitfab-runner", "rollback", *shared)
-        else:
-            require(
-                latest["rollback"].get("from_release_id") == d["receipt_id"], "newer deployment exists"
-            )
     else:
-        tests, _ = validate_build()
         release = RUN["release"]
-        require(
-            release["sha"] == tests["sha"]
-            and release["archive_digest"] == sha((OUT / "release.tar.gz").read_bytes()),
-            "release altered",
-        )
+        if staged is None:
+            tests, _ = validate_build()
+            require(
+                release["sha"] == tests["sha"]
+                and release["archive_digest"] == sha((OUT / "release.tar.gz").read_bytes()),
+                "release altered",
+            )
+        else:
+            tests, _ = staged
+            require(tests["passed"] and release["sha"] == tests["sha"], "unverified runner image")
         prior = next((r for r in history if r["task_id"] == ID and r["tag"] == TAG), None)
         if prior:
             require(latest == prior, "another release was deployed while recovering")
         else:
             with tempfile.TemporaryDirectory(dir=HOME) as folder:
-                materialize(Path(folder), release["sha"])
+                if staged is None:
+                    materialize(Path(folder), release["sha"])
+                else:
+                    folder = staged[1]
                 args = ["--registry", CFG["registry"]] if CFG.get("registry") else []
                 if "cargo" in tests:
                     args.extend(["--test-report", OUT / f"tests-{ROUND}.json"])
@@ -828,11 +979,7 @@ def deploy(rollback):
         "wrong version",
     )
     if rollback:
-        require(
-            d["rollback"]["result"] == "passed"
-            and d["rollback"]["from_release_id"] == RUN["deployment"]["receipt_id"],
-            "rollback mismatch",
-        )
+        require(recovery.plan(current,original,prior)[2],"missing switch confirmation")
     else:
         require(
             d["image_digest"] == tests["tested_image"]
@@ -841,26 +988,29 @@ def deploy(rollback):
             and d["task_id"] == ID,
             "wrong receipt",
         )
+    require(recovery.running_image(run,ENV["GITFAB_INSTANCE"],DEMO)==d["image_digest"],
+            "active image differs from receipt")
+    recovery.probe(PROJECT["port"],d)
     sbom = receipts / d["sbom_ref"]
     require(
         sbom.resolve().is_relative_to(receipts.resolve()) and sha(sbom.read_bytes()) == d["sbom_digest"],
         "SBOM mismatch",
     )
     run(BIN / "gitfab", "verify-sbom", "--keys", keys, sbom)
-    prefix = "rollback-" if rollback else ""
+    prefix = "restore-" if restore else "rollback-" if rollback else ""
     write(OUT / (prefix + "receipt.json"), d)
     for suffix in ("", ".sha256", ".sig"):
         shutil.copyfile(Path(str(sbom) + suffix), OUT / (prefix + sbom.name + suffix))
-    return dict(
-        tag=d["tag"],
-        sha=d["commit_sha"],
-        image=d["image_digest"],
-        image_ref=d["image_ref"],
-        sbom_digest=d["sbom_digest"],
-        receipt_id=d["release_id"],
-        healthy=True,
-        previous=current[-2]["tag"] if len(current) > 1 else None,
-    )
+    return {
+        "tag": d["tag"],
+        "sha": d["commit_sha"],
+        "image": d["image_digest"],
+        "image_ref": d["image_ref"],
+        "sbom_digest": d["sbom_digest"],
+        "receipt_id": d["release_id"],
+        "healthy": True,
+        "previous": current[-2]["tag"] if len(current) > 1 else None,
+    }
 
 
 def main():
@@ -882,6 +1032,23 @@ def main():
         require(os.environ.get("GITFAB_LIVE_WRITE") == "authorized", "external publication disabled")
     team = (CFG.get("hagency") or {}).get("agents")
     order = RUN.get("order")
+    if PRODUCTION:
+        require(
+            LIVE and CFG.get("platform") == "linux/amd64" and (CFG.get("hagency") or {}).get("space")
+            and order and not order["ui"] and team and RUN["input"]["matrix"]
+            and production.DIGEST.fullmatch(CI_IMAGE)
+            and spec["approval_event"].startswith("$")
+            and spec["approval_event"] != RUN["input"]["root"],
+            "production requires an approved managed order and an immutable runner",
+        )
+    if PRODUCTION and os.environ.get("GITFAB_DISPATCH") == "private":
+        import courier
+        result = courier.submit(HOME, CFG, RUN)
+        print(json.dumps(result, ensure_ascii=False))
+        return
+    if PRODUCTION:
+        require(sys.platform == "linux" or os.environ.get("GITFAB_RUNNER_TRANSPORT"),
+                "production requires a configured Linux delivery node")
     if (CFG.get("hagency") or {}).get("ui_only"):
         require(order and order["ui"] and not CFG["registry"], "UI-only profile")
     require(team == (order or {}).get("agents"), "configured team changed")
@@ -905,12 +1072,15 @@ def main():
         "releasing": release,
         "deploying": lambda: deploy(False),
         "rolling_back": lambda: deploy(True),
+        "restoring": lambda: deploy(True, restore=True),
     }[RUN["stage"]]()
     print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":
     try:
+        base = Path(sys.argv[1]).resolve()
+        configure(base, sys.argv[2], json.load(sys.stdin), json.loads((base / "config.json").read_bytes()))
         main()
     except OrderError as error:
         print(json.dumps({"order_error": str(error)}))

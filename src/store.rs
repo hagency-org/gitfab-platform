@@ -1,4 +1,7 @@
 //! SQLite is the transaction boundary. The signed Git journal and Hagency are projections.
+pub(crate) mod modules;
+mod monitor;
+pub(crate) mod signals;
 use crate::{
     Config, digest,
     domain::{Action, Change, Intake, Run, Stage},
@@ -22,6 +25,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
+
+type HistoryBatch = (u32, String, String, String);
 
 #[derive(Clone)]
 pub struct Store {
@@ -84,19 +89,30 @@ impl Store {
     }
 
     pub(crate) fn open_profile(home: &Path, preview_port: Option<u16>) -> Result<Self> {
+        Self::load(home, preview_port, preview_port.is_some())
+    }
+
+    /// A monitor may read the existing bound database and public trust anchor only.
+    pub(crate) fn monitor(home: &Path) -> Result<Self> {
+        Self::load(home, None, true)
+    }
+
+    fn load(home: &Path, preview_port: Option<u16>, read_only: bool) -> Result<Self> {
         let home = home.canonicalize()?;
         let mut config = Config::read(&home)?;
         let public_key = fs::read_to_string(home.join("keys/workshop.pub"))?
             .trim()
             .to_owned();
         let path = home.join("workshop.sqlite");
-        let (key, conn) = if let Some(port) = preview_port {
+        if let Some(port) = preview_port {
             ensure!(
                 config.mode == crate::Mode::Rehearsal && config.bind_port != port,
                 "use a separate preview port on a rehearsal profile"
             );
             config.bind_port = port;
             config.validate()?;
+        }
+        let (key, conn) = if read_only {
             let conn =
                 Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             conn.execute_batch("PRAGMA query_only=ON;")?;
@@ -282,6 +298,14 @@ impl Store {
         ensure!(run.version == version, "revision conflict");
         if matches!(action, Action::Start(_) | Action::Reported) {
             ensure!(!is_pending(&tx, id)?, "waiting for Hagency readback");
+            if run.module_plan.is_some() {
+                let parent: String =
+                    tx.query_row("SELECT board_id FROM runs WHERE id=?", [id], |r| r.get(0))?;
+                ensure!(
+                    self.read_modules(&tx, &run, &parent)?.is_some(),
+                    "missing verified child tasks"
+                );
+            }
             ensure!(
                 self.config.project(&run.project.id)? == &run.project,
                 "project baseline/configuration changed"
@@ -373,6 +397,9 @@ impl Store {
             "input_digest":input,"output_digest":output,"artifact_refs":links,"request_id":request,"signature":null,
             "round":if c.action=="reviewer_verdict" && run.stage==Stage::Queued {run.round-1} else {run.round},
             "modules":run.modules});
+        if run.module_plan.is_some() {
+            task["modules"] = json!(run.module_cards());
+        }
         if let Some(b) = build {
             task["commit_sha"] = json!(b.sha);
         }
@@ -503,23 +530,40 @@ impl Store {
     /// # Errors
     /// Rejects signature, identity, digest, revision and ledger mismatches.
     pub fn verify(&self, id: &str) -> Result<(Value, String, String)> {
-        let (run, batches) = {
-            let mut c = self.conn()?;
-            let tx = c.transaction()?;
-            let run = read_run(&tx, id)?;
-            let mut stmt=tx.prepare("SELECT revision,payload,batch,snapshot FROM history WHERE run=?1 ORDER BY revision")?;
-            let batches = stmt
-                .query_map([id], |row| {
-                    Ok((
-                        row.get::<_, u32>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            (run, batches)
+        self.verify_history(id, None)
+    }
+
+    fn history_batches(&self, id: &str, chosen: Option<&Run>) -> Result<(Run, Vec<HistoryBatch>)> {
+        let mut c = self.conn()?;
+        let tx = c.transaction()?;
+        let current = read_run(&tx, id)?;
+        let run = if let Some(earlier) = chosen {
+            ensure!(
+                earlier.version > 0
+                    && earlier.version <= current.version
+                    && earlier.id == current.id,
+                "unsupported replay"
+            );
+            earlier.clone()
+        } else {
+            current
         };
+        let mut stmt=tx.prepare("SELECT revision,payload,batch,snapshot FROM history WHERE run=?1 AND (?2 IS NULL OR revision<=?2) ORDER BY revision")?;
+        let batches = stmt
+            .query_map(params![id, chosen.map(|r| r.version)], |row| {
+                Ok((
+                    row.get::<_, u32>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((run, batches))
+    }
+
+    fn verify_history(&self, id: &str, chosen: Option<&Run>) -> Result<(Value, String, String)> {
+        let (run, batches) = self.history_batches(id, chosen)?;
         let mut ring = Keyring::default();
         ring.insert("workshop", &self.public_key)?;
         let mut all = vec![];
@@ -551,6 +595,12 @@ impl Store {
                     && batch[1]["event_id"] == format!("{id}-{n}-memory"),
                 "wrong event key"
             );
+            if n == run.version && run.module_plan.is_some() {
+                ensure!(
+                    batch[0]["modules"] == json!(run.module_cards()),
+                    "signed module state mismatch"
+                );
+            }
             let actor = batch[0]["actor_id"].as_str().context("actor missing")?;
             let role = if actor == run.input.sender {
                 "human"
@@ -759,7 +809,6 @@ impl Store {
         for line in events.lines() {
             let e: Value = serde_json::from_str(line)?;
             if e["schema_version"] == schema::MEMORY
-                && module.is_none_or(|v| e["module"] == v)
                 && spec.is_none_or(|v| e["spec"] == v)
                 && contributor.is_none_or(|v| e["contributor"] == v)
             {
@@ -776,7 +825,9 @@ impl Store {
                         .get(n.saturating_sub(1))
                         .context("missing decision")?,
                 )?;
-                found.push(json!({"event":e,"context":detail}));
+                if module.is_none_or(|name| modules::matches(name, &e, &detail["state"])) {
+                    found.push(json!({"event":e,"context":detail}));
+                }
             }
         }
         Ok(found)

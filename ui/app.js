@@ -54,6 +54,8 @@ const labels = {
   rollback_ready: "待回退",
   rolling_back: "回退验证",
   rolled_back: "已回退",
+  restore_ready: "待重新上线",
+  restoring: "重新上线并探活",
 };
 const actions = {
   task_created: "任务创建",
@@ -75,6 +77,9 @@ const actions = {
   rollback_requested: "申请回退",
   rollback: "开始回退",
   rollback_verified: "回退验证完成",
+  restore_requested: "申请重新上线",
+  restore: "恢复原部署",
+  restore_verified: "重新上线验证完成",
 };
 const stateClass = (stage) =>
   ({
@@ -104,6 +109,8 @@ const step = (stage) =>
     ui_reviewed: 4,
     rollback_ready: 5,
     rolling_back: 5,
+    restore_ready: 5,
+    restoring: 5,
     rolled_back: 7,
   })[stage] ?? 1;
 let model = null,
@@ -142,6 +149,7 @@ function nav() {
 async function api(path, data, token = key()) {
   const reply = await fetch(path, {
     cache: "no-store",
+    ...(path.startsWith("/api/state?monitor=1") ? { signal: AbortSignal.timeout(7000) } : {}),
     ...(data
       ? {
           method: "POST",
@@ -183,6 +191,7 @@ function stagesUI(r) {
           release: "releasing",
           deploy: "deploying",
           rollback: "rolling_back",
+          restore: "restoring",
         }[r.retry]
       : r.stage,
   );
@@ -201,6 +210,8 @@ function roleLabel() {
   $("role").textContent = key() ? "操作员 · 退出" : "只读 · 登录";
 }
 function status() {
+  if(view==="monitor" && revision) return '<span class="live off">历史回放</span>';
+  if(view==="monitor" && model.monitorOffline) return '<span class="live off">连接中断</span>';
   if (model.showcase)
     return '<div class="row chips"><span class="live">演练回执 · 只读</span><span class="live off">未连接派工</span></div>';
   const m = model.matrix;
@@ -233,7 +244,7 @@ function headline() {
           : btn("verify", "重新核验", "primary", "seal");
   const sub =
     view === "agents"
-      ? model.space ? "一个 Space 共用一支队伍。选择项目，在 Hagency 发起 UI 需求。" : "核对项目房间的执行队伍，按顺序准备五个项目的界面需求。"
+      ? productionProject() ? "选择业务项目，核对基线和提案，再从 Hagency 工作空间发起需求。" : model.space ? "一个 Space 共用一支队伍。选择项目，在 Hagency 发起 UI 需求。" : "核对项目房间的执行队伍，按顺序准备五个项目的界面需求。"
     : model.showcase
       ? model.native_demo
         ? `五个应用在 mini 原生运行。回执为历史演练记录。${sampleAccess() ? "可直接试用样例。" : "登录后可试用样例。"}`
@@ -344,11 +355,16 @@ function controls(s) {
     if (r.retry) actions.push(btn("recover", "人工恢复", "primary"));
     actions.push(btn("fail", "关闭任务"));
   }
-  if (r.stage === "complete" && r.deployment?.previous) actions.push(btn("rollback", "回退上一版本"));
+  const matrixSwitch = r.input.matrix && r.project.production && !r.restored &&
+    ((r.stage === "complete" && r.deployment?.previous) || r.stage === "rolled_back");
+  if (!matrixSwitch && !r.restored && r.stage === "complete" && r.deployment?.previous)
+    actions.push(btn("rollback", "回退上一版本"));
+  if (!matrixSwitch && r.stage === "rolled_back") actions.push(btn("restore", "重新上线已审版本"));
   if (r.stage === "complete" || r.stage === "rolled_back")
     actions.push(btn("audit", "查看证据", "primary", "seal"));
-  let tip =
-    r.stage === "awaiting_spec" && r.input.matrix
+  let tip = matrixSwitch
+      ? `请等验签附件写入看板后，由原需求人在 Hagency 回复最后一张部署结果卡，输入「${r.stage === "rolled_back" ? "确认重新上线" : "确认回退"} ${esc(r.id)} v${r.version}」。`
+      : r.stage === "awaiting_spec" && r.input.matrix
       ? "请指定确认人在 Hagency 原房间处理审批卡。"
       : r.stage === "needs_revision"
         ? "请修改 Spec，新版本需要重新确认。"
@@ -362,24 +378,24 @@ function controls(s) {
 function overview(s) {
   const r = s.run,
     b = r.build,
-    d = r.rollback || r.deployment;
+    d = r.restored || r.rollback || r.deployment;
   const lab = r.mode === "rehearsal";
   return `<div class="summary"><h3>原始需求</h3><p class="request">${esc(r.input.request)}</p>
  ${kv("提交人", esc(r.input.sender))}${kv("看板任务", esc(s.board_id || (r.input.matrix ? "待同步" : "仅本机")))}
  ${kv("Spec 版本", `v${r.spec.revision}　${r.spec.approved_by ? "已确认 " + esc(r.spec.approved_by) : "待确认"}`)}
  ${teamSummary(r)}
  ${checksSummary(r)}
- ${kv("任务拆解", r.modules.length ? r.modules.map((x) => tag(lab && x === "独立审查" ? "规则审查" : x)).join(" ") : "确认 Spec 后生成")}
+ ${r.module_plan ? moduleDetails(r,model.module_view) : kv("任务拆解", r.modules.length ? r.modules.map((x) => tag(lab && x === "独立审查" ? "规则审查" : x)).join(" ") : "确认 Spec 后生成")}
  ${r.order?.ui ? orderSummary(r) : kv("仓库", esc(r.project.repo) + "　" + tag(lab ? "本地 Git" : r.project.backend, "blue"))}
  ${b && !r.order?.ui ? kv("代码与测试", freshLink(b.commit_url, b.sha.slice(0, 10)) + "　" + freshLink(b.pr, lab ? "分支差异" : "PR") + "　" + freshLink(b.report, b.tests_passed ? "测试通过" : "测试失败")) : ""}
  ${b && !lab && !r.order?.ui ? kv("平台检查", esc({ none: "未配置", success: "通过", pending: "等待中", failure: "失败" }[b.checks] || b.checks) + " · 审查 " + esc(b.platform_review)) : ""}
  ${r.review?.agent && !r.order ? kv("审查模型", esc(r.review.agent.model)) : ""}
  ${r.review ? kv(lab ? "规则审查" : r.order && !r.review.agent ? "自动拦截" : "独立审查", tag(reviewStatus(r), r.review.verdict === "approve" ? "green" : "orange") + " " + esc(r.review.reason)) : ""}
- ${r.release ? kv(r.rollback ? "回退前版本" : "Release", freshLink(r.release.url, r.release.tag)) : ""}
+ ${r.release ? kv(r.rollback && !r.restored ? "回退前版本" : "Release", freshLink(r.release.url, r.release.tag)) : ""}
  ${
    d
      ? kv(
-         r.rollback ? "恢复到版本" : model.native_demo ? "历史容器回执" : "容器回执",
+         r.restored ? "重新上线版本" : r.rollback ? "回退到版本" : model.native_demo ? "历史容器回执" : "容器回执",
          tag(d.healthy ? "探活通过" : "失败", d.healthy ? "green" : "red") +
            " " +
            esc(d.tag) +
@@ -416,45 +432,6 @@ function detail(s) {
 function selectTask() {
   return `<select id="switch" aria-label="选择任务">${model.runs.map((r) => `<option value="${r.id}" ${current === r.id ? "selected" : ""}>${esc(r.project)} · ${r.id.slice(-8)} · ${esc(r.status)}</option>`).join("")}</select>`;
 }
-function monitor(s) {
-  if (!s) return detail(null);
-  const r = s.run,
-    d = r.rollback || r.deployment;
-  const agents = [
-    ["Coordinator", model.coordinator || "房间接入", model.matrix === "ready" ? "已连接" : "未接入"],
-    ["Supervisor", "任务编排", r.stage === "manual" ? "暂停" : ["ui_reviewed","complete","rolled_back"].includes(r.stage) ? "已结束" : "运行中"],
-    [
-      r.mode === "rehearsal" ? "Fixture" : "Implementer",
-      r.order?.agents.implementer || "实现与测试",
-      r.stage === "executing" ? "执行中" : r.build ? "已执行" : "等待",
-    ],
-    [
-      r.mode === "rehearsal" ? "Rules" : "Reviewer",
-      r.order?.agents.reviewer || (r.mode === "rehearsal" ? "规则审查" : "独立审查"),
-      r.stage === "reviewing" ? "审查中" : reviewStatus(r),
-    ],
-    r.order?.ui ? ["agent-spec", "界面提案 · 2.0", milestoneStatus()] : model.native_demo ? ["macOS", "mini 原生应用", "可探活"] : ["Linux Runner", "容器部署", d ? "已记录回执" : r.stage === "deploying" ? "部署中" : "等待"],
-  ];
-  let sum = 0;
-  const totals = s.events.map((e) => (sum += e.delta));
-  const max = Math.max(...totals, 1);
-  const points = totals.map((x, i) => [
-    10 + (i * 400) / Math.max(1, totals.length - 1),
-    96 - (x * 80) / max,
-  ]);
-  return `<div class="panel detail focusbox"><div class="between"><div class="row">${selectTask()}${chip(r.stage)}${revision ? btn("now", "回到最新") : ""}</div><small>${revision ? "回放 v" + revision : "更新于 " + time(model.now)}</small></div>
- <h2>${esc(orderTitle(r))}</h2>${stagesUI(r)}</div>
- <div class="monitor"><div class="panel slab"><h3>执行队伍</h3>${agents.map(([name, role, state]) => `<div class="agent"><span>${name[0]}</span><div><b>${esc(name)}</b><small>${esc(role)}</small></div>${tag(state, ["已连接","已结束","已执行","通过","自动检查通过","已记录回执"].includes(state) ? "green" : ["暂停","退回","检查未通过","证据待核对"].includes(state) ? "orange" : "")}</div>`).join("")}</div>
- <div class="panel slab"><div class="between"><h3>签名事件</h3>${tag(s.events.filter((e) => e.key_event).length + " 个关键事件", "blue")}</div>${timeline(s, 7)}</div>
- <div class="panel slab"><div class="between"><h3>Open Token</h3><strong>${r.tokens}</strong></div><svg class="chart" viewBox="0 0 420 110" role="img" aria-label="演示计量累计曲线"><path d="M10 16H410M10 56H410M10 96H410" stroke="#364356" stroke-dasharray="4 6"/><polyline points="${points.map((p) => p.join(",")).join(" ")}" stroke="#ff8658" stroke-width="3.5" fill="none"/>${points.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="4" fill="#ff8658"/>`).join("")}</svg>
- <div class="between"><h3>${r.order?.ui ? "界面提案" : model.native_demo ? "历史部署回执" : "部署回执"}</h3>${runtimeButton(r)}</div>${d ? kv("版本", esc(d.tag)) + kv("提交", short(d.sha, 13)) + kv("部署时探活", d.healthy ? tag("已通过", "green") : tag("失败", "red")) : r.order?.ui ? orderSummary(r) : `<p class="blank">等待部署</p>`}</div></div>
- <div class="projects">${model.projects
-   .map((p) => {
-     const task = model.runs.find((t) => t.project === p.id);
-     return `<button class="panel" ${task ? 'data-run="' + task.id + '"' : "disabled"}><small>${p.id}</small><b>${esc(p.title)}</b>${task ? chip(task.stage) : tag("未运行")}</button>`;
-   })
-   .join("")}</div>`;
-}
 function artifact(name, download = false) {
   return (
     "/api/artifact?" +
@@ -485,11 +462,13 @@ function audit(s) {
   const refs = obs
     ? `<p>独立成员已核对 ${obs.events.length} 对消息与看板评论，审批绑定 Spec v${r.spec.revision}。</p>`
     : "";
+  const moduleLabels = new Map((r.module_plan?.items || []).map((m) => ["card/" + m.key, m.title]));
+  const searchModules = { ...l.by_module, ...Object.fromEntries(moduleLabels) };
   const selector = (field, label, options) =>
     `<label>${label}<select id="search-${field}"><option value="">全部</option>${Object.keys(options)
       .map(
         (x) =>
-          `<option value="${esc(x)}" ${searchParams[field] === x ? "selected" : ""}>${esc(x)}</option>`,
+          `<option value="${esc(x)}" ${searchParams[field] === x ? "selected" : ""}>${esc(field === "module" && moduleLabels.has(x) ? "子任务 · " + moduleLabels.get(x) : x)}</option>`,
       )
       .join("")}</select></label>`;
   const download = evidence.bundle?.ok
@@ -523,7 +502,8 @@ function audit(s) {
  <div class="panel slab">${download}<div class="between"><h3>交付文件</h3><small>${files.length} 个文件</small></div>
  ${files.map((f) => `<div class="file">${icon("file")}<a href="${artifact(f)}" rel="noopener" target="_blank">${esc(f)}</a><a class="dl" href="${artifact(f, true)}" aria-label="下载 ${esc(f)}" download>${icon("down")}</a></div>`).join("")}</div></div>
  <section class="panel slab lookup"><div class="between"><h3>Git 记忆检索</h3><small>${findings ? findings.length + " 条匹配记录" : "按本次运行筛选"}</small></div>
- <div class="lookup-form">${selector("module", "模块", l.by_module)}${selector("spec", "Spec", l.by_spec)}${selector("contributor", "贡献者", l.by_contributor)}${btn("search", "检索", "primary", "list")}</div>
+ <div class="lookup-form">${selector("module", "模块", searchModules)}${selector("spec", "Spec", l.by_spec)}${selector("contributor", "贡献者", l.by_contributor)}${btn("search", "检索", "primary", "list")}</div>
+ ${searchParams.module?.startsWith("card/") ? "<p>同一轮实现与测试共用签名事件。跨子任务核对计量时请按事件编号去重。</p>" : ""}
  ${findings ? findings.map(({ event, context }) => `<details><summary>${esc(event.module)} · ${esc(actions[event.action] || event.action)} · ${esc(event.contributor)} <code>+${event.token_delta}</code></summary><pre>${esc(JSON.stringify({ event, operation: context.operation }, null, 2))}</pre></details>`).join("") || "<p>没有符合条件的记录。</p>" : ""}
  </section>`;
 }
@@ -541,9 +521,12 @@ function render() {
           ? audit(s)
           : studio();
 }
+let monitorFetch = 0;
 async function refresh() {
   const tick = ++seq;
+  if (view === "monitor") monitorFetch = tick;
   const q = new URLSearchParams();
+  if (view==="monitor") q.set("monitor","1");
   if (current && (!follow || revision)) q.set("run", current);
   if (revision) q.set("revision", revision);
   try {
@@ -583,10 +566,17 @@ async function refresh() {
     }
     if (tick === seq) {
       const { scrollLeft = 0, scrollTop = 0 } = $("items") || {};
+      const timeList = document.querySelector(".monitor .timeline");
+      const keepOffset = timeList?.dataset.version === [current, revision].join("/") ? timeList.scrollTop : 0;
       const focusedProject = document.activeElement?.dataset.project;
       const opened = [...document.querySelectorAll(".audit details")].map((e) => e.open);
       render();
       $("items")?.scrollTo(scrollLeft, scrollTop);
+      const history = document.querySelector(".monitor .timeline");
+      if (history) {
+        history.dataset.version = [current, revision].join("/");
+        if (keepOffset) history.scrollTop = keepOffset;
+      }
       if (focusedProject !== undefined) {
         for (const button of document.querySelectorAll(".project-picker button")) {
           if (button.dataset.project === focusedProject) button.focus({ preventScroll: true });
@@ -598,13 +588,20 @@ async function refresh() {
         });
     }
   } catch (error) {
-    if (!model && current) {
+    if (tick !== seq) return;
+    if (!model && current && view !== "monitor") {
       current = "";
       revision = null;
       nav();
       return refresh();
     }
+    if(tick===seq && view==="monitor" && model){
+      model.monitorOffline=true;
+      render();
+    }
     toast("无法获取任务状态，正在重试。");
+  } finally {
+    if (monitorFetch === tick) monitorFetch = 0;
   }
 }
 function dialog(title, content, submit, task, after) {
@@ -650,7 +647,7 @@ function login(after) {
 }
 function create() {
   const project = model.projects.find((p) => p.id === projectFilter) || model.projects[0];
-  if (model.ui_only) {
+  if (model.ui_only || project.production) {
     briefId = project.id;
     view = "agents";
     nav();
@@ -691,6 +688,7 @@ function change(op) {
     approve: ["确认并执行", "确认派工", "decide"],
     deny: ["退回修改", "确认退回", "decide"],
     rollback: ["回退到 " + r.deployment?.previous, "确认回退", "rollback"],
+    restore: ["重新上线 " + r.deployment?.tag, "确认重新上线", "restore"],
     recover: ["恢复中断的操作", "已复核，继续", "recover"],
     fail: ["关闭任务", "确认关闭", "fail"],
   }[op];
@@ -701,6 +699,8 @@ function change(op) {
         : `<label>Spec v${r.spec.revision + 1}<textarea rows="13" required name="body" maxlength="2000">${esc(r.spec.body)}</textarea></label>`
       : ["recover", "fail"].includes(op)
         ? `<p>${esc(r.reason)}</p><label>核对结果与原因<textarea rows="4" required name="note" maxlength="190"></textarea></label>`
+        : op === "restore"
+          ? `<p>将恢复先前已批准的镜像。目标提交 <code>${esc(r.deployment.sha)}</code>。系统会核对版本、探活和签名回执。</p>`
         : op === "rollback"
           ? `<p>将替换当前项目容器。回退到前一健康版本后，系统会核对版本和提交并生成签名回执。</p>`
           : `<pre>${esc(r.spec.body)}</pre><p>仅对当前 v${r.spec.revision} 生效 · ${short(r.spec.digest, 22)}</p>`;
@@ -894,7 +894,9 @@ function connect() {
     online = true;
     refresh();
   };
-  socket.onmessage = () => refresh();
+  socket.onmessage = () => {
+    if (view !== "monitor" || (!revision && !monitorFetch)) refresh();
+  };
   socket.onclose = () => {
     online = false;
     if (model) headline();
@@ -904,5 +906,9 @@ function connect() {
 refresh();
 connect();
 setInterval(() => {
-  if (!online) refresh();
+  if (!online && view !== "monitor") refresh();
 }, 5000);
+// Observations from a separate Matrix reader use their own database connection.
+setInterval(() => {
+  if (!document.hidden && view === "monitor" && !monitorFetch && (!revision || model?.monitorOffline)) refresh();
+}, 3000);

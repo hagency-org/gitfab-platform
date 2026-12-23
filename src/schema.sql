@@ -49,3 +49,26 @@ CREATE TABLE IF NOT EXISTS assignments(
  request_event TEXT UNIQUE, reply_event TEXT UNIQUE, response_digest TEXT,
  UNIQUE(run,version)
 );
+
+-- Sanitized observations made with the independent Matrix reader. Never decisions.
+CREATE TABLE IF NOT EXISTS assignment_observations(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  assignment TEXT NOT NULL REFERENCES assignments(id), event TEXT NOT NULL UNIQUE,
+  signed TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS assignment_trace ON assignment_observations(assignment,seq);
+CREATE TRIGGER IF NOT EXISTS assignment_observations_frozen BEFORE UPDATE ON assignment_observations
+BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TRIGGER IF NOT EXISTS assignment_observations_keep BEFORE DELETE ON assignment_observations
+BEGIN SELECT RAISE(ABORT,'append only'); END;
+
+-- Child cards mirror a single approved order. The signed mapping is retained
+-- across retries so a missing or unlinked child can never trigger a replacement.
+CREATE TABLE IF NOT EXISTS module_bindings(
+ run TEXT PRIMARY KEY REFERENCES runs(id),
+ binding TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS module_bindings_fixed BEFORE UPDATE ON module_bindings
+BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TRIGGER IF NOT EXISTS module_bindings_retained BEFORE DELETE ON module_bindings
+BEGIN SELECT RAISE(ABORT,'append only'); END;

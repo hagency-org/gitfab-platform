@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>项目运营大屏 · GitFab</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/charts.css" />
+    <link rel="stylesheet" href="/studio.css" />
+    <script defer src="/charts.js"></script>
+    <script defer src="/studio.js"></script>
+  </head>
+  <body class="studio">
+    <header class="mast">
+      <a class="brand" href="/" aria-label="返回 GitFab">
+        <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="#6ae3c2" />
+          <path d="M7.5 9.5H25M7.5 16H20M7.5 22.5H15" stroke="#102738" stroke-width="3.5" /></svg
+        >GitFab
+      </a>
+      <nav aria-label="工作台"><span aria-current="page">开源运营</span><!--workshop-link--></nav>
+      <div class="spacer"></div>
+      <button id="history" class="small" disabled>发布记录</button>
+      <a id="latest" class="small" href="/published" target="_blank" rel="noopener" hidden
+        >已发布大屏 ↗</a
+      >
+    </header>
+    <div class="workspace">
+      <aside class="builder" aria-label="大屏生成器">
+        <div class="builder-title">
+          <span class="mono label">开源运营</span><span id="state">正在读取</span>
+        </div>
+        <h1>项目运营大屏</h1>
+        <label for="goal">输入需求，或从下方选择仓库与指标</label>
+        <textarea id="goal" maxlength="300" rows="4" spellcheck="false"></textarea>
+        <div id="presets" class="examples" aria-label="需求示例"></div>
+        <details id="options">
+          <summary>数据源与指标 <span id="selection-count"></span></summary>
+          <fieldset>
+            <legend>已接入的公开仓库</legend>
+            <p class="source-hint">来源由管理员登记，勾选仅影响本次生成的页面。</p>
+            <div id="sources"></div>
+          </fieldset>
+          <fieldset>
+            <legend>展示指标</legend>
+            <div id="fields" class="checks"></div>
+          </fieldset>
+          <div class="settings">
+            <label
+              >趋势周期<select id="range">
+                <option>7</option>
+                <option>14</option>
+                <option>30</option>
+                <option>90</option>
+              </select></label
+            >
+            <label>停滞天数<input type="number" min="1" max="365" required id="threshold" /></label>
+            <label
+              >大屏配色<select id="theme">
+                <option value="dark">深色</option>
+                <option value="light">浅色</option>
+              </select></label
+            >
+          </div>
+          <p class="source-hint">选项会自动更新上方需求。星标、派生和开放单据取自平台，贡献者与提交量来自默认分支。不同平台分别统计。</p>
+        </details>
+        <button id="generate" class="primary" disabled>生成预览 →</button>
+        <p class="notice" role="status" id="note">正在验证采集签名…</p>
+        <div id="draft"></div>
+        <div class="approval">
+          <button id="confirm" class="primary" disabled>确认 Spec 并发布</button>
+          <p>确认后可在当前工坊打开大屏，或下载独立网页。</p>
+        </div>
+      </aside>
+      <main>
+        <div class="preview-bar">
+          <span class="signal"></span><span id="caption">实时预览</span>
+          <div class="spacer"></div>
+          <button class="small" id="refresh" disabled>刷新数据</button>
+          <button class="small" id="expand" aria-expanded="false">放大预览</button>
+        </div>
+        <div class="report" id="report" aria-busy="true"></div>
+      </main>
+    </div>
+    <dialog id="modal">
+      <div class="modal-top">
+        <h2 id="dialog-title"></h2>
+        <button class="small" id="close">关闭</button>
+      </div>
+      <div id="dialog-body"></div>
+    </dialog>
+  </body>
+</html>

@@ -140,10 +140,14 @@ impl Bridge {
     /// # Errors
     /// Returns an error if the task has changed, any record is missing, or the readers disagree.
     pub fn anchors(&mut self, id: &str) -> Result<Value> {
-        if self.h.space.is_some() {
+        if let Some(space) = self.h.space.clone() {
             let room = self.store.run(id)?.input.room;
-            return self.authorized_origin(&room)?.anchors(id);
+            return self.authorized_origin(&room)?.anchors_for(id, Some(&space));
         }
+        self.anchors_for(id, None)
+    }
+
+    fn anchors_for(&mut self, id: &str, space: Option<&str>) -> Result<Value> {
         self.check()?;
         let state = self.store.snapshot(id)?;
         let run = &state.run;
@@ -155,13 +159,7 @@ impl Bridge {
             "expected a published task in this room"
         );
         let board = state.board_id.context("no task card")?;
-        ensure!(
-            board.starts_with("tsk_")
-                && board
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-            "invalid task id"
-        );
+        ensure!(super::child_id(&board), "invalid task id");
         let path = format!("/tasks/{board}");
         let detail = self.board(true, &path, None)?;
         ensure!(
@@ -196,7 +194,7 @@ impl Bridge {
             let expected = card(&saved, &board, &body)?;
             ensure!(
                 linked["author"] == self.h.coordinator
-                    && linked["body"] == body.trim()
+                    && linked["body"] == super::board_comment(&saved, &body).trim()
                     && content["body"] == body
                     && content["io.gitfab.task.v1"] == expected["io.gitfab.task.v1"]
                     && content["m.relates_to"]["rel_type"] == "m.thread"
@@ -222,10 +220,20 @@ impl Bridge {
             matched && self.store.run(id)?.version == run.version,
             "approval absent or task changed during audit"
         );
-        let observation=self.store.sign_manifest(&json!({"schema_version":"gitfab.anchors.v1","run":id,"revision":run.version,
+        let mut evidence = json!({"schema_version":"gitfab.anchors.v1","run":id,"revision":run.version,
             "mode":run.mode,"project":run.project.id,"room":self.h.room,"board_id":board,"root":root,
             "coordinator":self.h.coordinator,"approval":approval,"request_event_id":source,"spec":run.spec.digest,
-            "events":events,"attachment":record["attachment"],"bundle_digest":record["index"]["bundle_digest"]}))?;
+            "events":events,"attachment":record["attachment"],"bundle_digest":record["index"]["bundle_digest"]});
+        if run.project.production.is_some() {
+            evidence["origin"] = json!({"base":self.h.base,"project":self.h.project,
+                 "space":space.context("production requires a verified Space origin")?});
+        }
+        if let Some(plan) = &run.module_plan {
+            let ids = self.verify_modules(run, &board)?;
+            evidence["module_plan"] = json!(crate::digest(plan)?);
+            evidence["subtasks"] = json!(ids);
+        }
+        let observation = self.store.sign_manifest(&evidence)?;
         handoff::validate_anchors(
             &observation,
             &record["index"],

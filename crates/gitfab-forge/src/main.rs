@@ -60,6 +60,8 @@ enum Command {
         #[arg(long)]
         body_file: Option<std::path::PathBuf>,
     },
+    /// Read source, target and merge state without changing a pull request.
+    Integration { repo: String, number: u64 },
     /// Test state of a Pull Request (exit 1 unless it passed).
     Checks { repo: String, number: u64 },
     /// Review state of a Pull Request on the platform: none, pending, approved or changes_requested.
@@ -252,6 +254,9 @@ async fn run(cli: Cli) -> Result<Value, Failure> {
                 .upsert_pull(&repo(&name)?, &head, &base, &title, &body)
                 .await?;
             json!({"number": pull.number, "url": pull.url, "headSha": pull.head_sha})
+        }
+        Command::Integration { repo: name, number } => {
+            forge.integration(&repo(&name)?, number).await?
         }
         Command::Checks { repo: name, number } => {
             let repo = repo(&name)?;

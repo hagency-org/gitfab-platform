@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>工坊监控 · GitFab</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/delivery.css" />
+    <link rel="stylesheet" href="/monitor.css" />
+    <script defer src="/signals.js"></script>
+    <script defer src="/monitor.js"></script>
+  </head>
+  <body class="monitor">
+    <a class="skip" href="#work">跳到任务进度</a>
+    <!--workshop-header-->
+    <main class="frame">
+      <div class="lead">
+        <div>
+          <h1>工坊监控</h1>
+          <p id="source" role="status">正在核对工作空间和项目清单…</p>
+        </div>
+        <div class="overview" id="summary" hidden>
+          <div><span>运行版本一致</span><strong id="running">—</strong></div>
+          <div><span>基线已合入</span><strong id="integrated">—</strong></div>
+          <div><span>新回执已归档</span><strong id="archived">—</strong></div>
+        </div>
+      </div>
+      <div id="error" role="alert" hidden></div>
+      <nav id="projects" aria-label="切换项目"></nav>
+      <section id="focus" hidden>
+        <div class="project-heading">
+          <h2 id="selected"></h2>
+          <div id="jump"></div>
+        </div>
+        <div id="versions"></div>
+        <div id="work" tabindex="-1">
+          <div id="state" role="status"></div>
+          <div id="report"></div>
+        </div>
+      </section>
+    </main>
+    <footer class="frame">
+      <span>只读监控 · 发起需求和确认 Spec 请前往 Hagency</span>
+      <a href="/insights">查看开源项目运营数据 →</a>
+    </footer>
+  </body>
+</html>

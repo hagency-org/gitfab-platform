@@ -1,0 +1,156 @@
+//! `GitCode`'s v5 aggregate and v8 workflow observations refer to the same pull.
+//! No provider payload, actor information or logs are copied into this record.
+use super::checks::receipt_digest;
+use crate::{domain::Build, is_digest, is_sha};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct DeliveryRun {
+    workflow_id: String,
+    workflow_run_id: String,
+    run_number: u64,
+    event: String,
+    file_path: String,
+    status: String,
+    head_sha: String,
+    head_branch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GitCodeCheck {
+    schema: String,
+    repo: String,
+    number: u64,
+    base: String,
+    receipt_digest: String,
+    pipeline_status: String,
+    run: DeliveryRun,
+}
+
+fn identifier(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+impl DeliveryRun {
+    fn matches(&self, sha: &str, branch: &str) -> bool {
+        self.head_sha == sha
+            && self.head_branch == branch
+            && self.file_path == ".gitcode/workflows/delivery.yml"
+            && self.event == "MR"
+            && identifier(&self.workflow_id)
+            && identifier(&self.workflow_run_id)
+            && (1..=i64::MAX as u64).contains(&self.run_number)
+    }
+}
+
+impl GitCodeCheck {
+    fn identity(&self, repo: &str, number: u64, sha: &str, head: &str, base: &str) -> Result<()> {
+        ensure!(
+            self.schema == "gitfab.gitcode-check.v1"
+                && self.repo == repo
+                && self.number == number
+                && number > 0
+                && !head.is_empty()
+                && head != base
+                && !base.is_empty()
+                && self.base == base
+                && matches!(self.pipeline_status.as_str(), "passed" | "success")
+                && is_digest(&self.receipt_digest)
+                && is_sha(sha)
+                && self.run.matches(sha, head)
+                && self.run.status == "COMPLETED",
+            "GitCode check is not for this delivery"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn reviewed(&self, repo: &str, base: &str, build: &Build) -> Result<()> {
+        self.identity(repo, self.number, &build.sha, &build.branch, base)?;
+        ensure!(
+            build.pr == format!("https://gitcode.com/{repo}/merge_requests/{}", self.number),
+            "GitCode review PR mismatch"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn bind_receipt(&self, receipt: &Value) -> Result<()> {
+        ensure!(
+            receipt["verified"] == true
+                && receipt["exit_code"] == 0
+                && receipt["repo"] == self.repo
+                && receipt["sha"] == self.run.head_sha
+                && self.receipt_digest == receipt_digest(receipt)?,
+            "GitCode check refers to a different project receipt"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn released(&self, value: &Value, number: u64, receipt: &Value) -> Result<()> {
+        self.bind_receipt(receipt)?;
+        let release: Self = serde_json::from_value(value.clone())?;
+        release.identity(
+            &self.repo,
+            number,
+            &self.run.head_sha,
+            &self.run.head_branch,
+            &self.base,
+        )?;
+        let later = &release.run;
+        ensure!(
+            self.number == number
+                && self.run.workflow_id == later.workflow_id
+                && (self.run == *later
+                    || (self.run.run_number < later.run_number
+                        && self.run.workflow_run_id != later.workflow_run_id))
+                && self.receipt_digest == release.receipt_digest,
+            "GitCode check regressed or refers to a different receipt"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn observed(
+        &self,
+        observation: &Value,
+        receipt: &Value,
+        rows: &[Value],
+    ) -> Result<()> {
+        let head = observation["head"].as_str().unwrap_or_default();
+        let sha = receipt["sha"].as_str().unwrap_or_default();
+        self.identity(
+            receipt["repo"].as_str().unwrap_or_default(),
+            observation["pr"].as_u64().unwrap_or(0),
+            sha,
+            head,
+            "main",
+        )?;
+        ensure!(
+            self.pipeline_status == observation["pipeline_status"]
+                && self.receipt_digest == receipt_digest(receipt)?,
+            "GitCode observation does not match the PR and Linux receipt"
+        );
+        let mut numbers = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        let mut found = false;
+        for row in rows {
+            let run: DeliveryRun = serde_json::from_value(row.clone())?;
+            ensure!(
+                run.matches(sha, head)
+                    && run.workflow_id == self.run.workflow_id
+                    && run.run_number <= self.run.run_number
+                    && numbers.insert(run.run_number)
+                    && ids.insert(run.workflow_run_id.clone()),
+                "ambiguous GitCode observations"
+            );
+            found |= run == self.run;
+        }
+        ensure!(found, "missing GitCode observation");
+        Ok(())
+    }
+}

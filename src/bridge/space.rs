@@ -1,6 +1,6 @@
 //! A workspace owns a single Matrix cursor and one queue. A room is only a
 //! verified source/return address. The persisted binding never contains a room.
-use super::{Bridge, Method, Value, encode, json, process, txt};
+use super::{Bridge, Method, Value, encode, json, receive, txt};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -50,7 +50,7 @@ fn joined(rooms: &Value, project: &str, space: &str) -> Result<BTreeSet<String>>
     }
     Ok(result)
 }
-fn eligible(state: &[Value], owner: &str, coordinator: &str) -> bool {
+pub(super) fn eligible(state: &[Value], owner: &str, coordinator: &str) -> bool {
     [owner, coordinator].iter().all(|id| {
         state.iter().any(|e| {
             e["type"] == "m.room.member"
@@ -82,7 +82,7 @@ impl Bridge {
 
     // Only for a source from space_rooms(). Scope a copy to one operation; do not
     // modify the shared config, open another database or change its binding.
-    fn scoped(&self, room: &str) -> Result<Self> {
+    pub(super) fn scoped(&self, room: &str) -> Result<Self> {
         let mut child = self.store.clone();
         let h = Arc::make_mut(&mut child.config)
             .hagency
@@ -102,7 +102,7 @@ impl Bridge {
             reader: self.reader.clone(),
         })
     }
-    fn origin_ready(&mut self, room: &str) -> Result<bool> {
+    pub(super) fn room_state(&mut self, room: &str) -> Result<Option<Vec<Value>>> {
         let id = encode(room);
         let status = self.board(false, &format!("/rooms/{id}/service-state"), None)?;
         ensure!(
@@ -110,14 +110,18 @@ impl Bridge {
             "room changed project"
         );
         if status["servicePaused"] != false {
-            return Ok(false);
+            return Ok(None);
         }
         let state = self.mx(Method::GET, &format!("/rooms/{id}/state"), None)?;
-        Ok(eligible(
-            state.as_array().context("missing room state")?,
-            &self.store.config.owner,
-            &self.h.coordinator,
-        ))
+        let Value::Array(events) = state else {
+            anyhow::bail!("missing room state")
+        };
+        Ok(Some(events))
+    }
+    fn origin_ready(&mut self, room: &str) -> Result<bool> {
+        Ok(self
+            .room_state(room)?
+            .is_some_and(|state| eligible(&state, &self.store.config.owner, &self.h.coordinator)))
     }
     // Membership can change while an Agent works. Revalidate before dispatch,
     // publication and independent evidence reads, never default to another room.
@@ -178,6 +182,41 @@ impl Bridge {
         Ok(result)
     }
 
+    fn notify_invalid(&self, event_id: &str, reason: &crate::domain::InvalidText) -> Result<()> {
+        use crate::domain::{InvalidText, PRODUCTION_SPEC_BYTES};
+        // No free-form input, excerpts, links, role mentions or approval actions.
+        let help = match reason {
+            InvalidText::Limit(PRODUCTION_SPEC_BYTES) => format!(
+                "合成后的 Spec 超过 {PRODUCTION_SPEC_BYTES} 个 UTF-8 字节。请精简需求，必要时请项目维护者缩短提案。"
+            ),
+            InvalidText::Limit(max) => format!(
+                "需求正文最多 {max} 个 UTF-8 字节，约可输入 {} 个常用汉字。请精简内容。",
+                max / 3
+            ),
+            InvalidText::Empty => "请在项目编号后填写有效的需求正文。".to_string(),
+            InvalidText::Credential => {
+                "检测到疑似凭据。请移除敏感信息，若已泄露请及时撤销。".to_string()
+            }
+        };
+        let room = &self.h.room;
+        let key = crate::digest(&("invalid-intake-v1", room, event_id))?;
+        let path = format!(
+            "/rooms/{}/send/m.room.message/gitfab-invalid-{}",
+            encode(room),
+            &key[7..]
+        );
+        let message = json!({"msgtype":"m.notice","body":format!("未创建任务。{help}修改后请另发新消息。"),
+            "m.mentions":{"user_ids":[]},
+            "m.relates_to":{"rel_type":"m.thread","event_id":event_id,"is_falling_back":true,
+                "m.in_reply_to":{"event_id":event_id}}});
+        let sent = self.mx(Method::PUT, &path, Some(message))?;
+        ensure!(
+            txt(&sent, "event_id")?.starts_with('$'),
+            "missing rejection notice receipt"
+        );
+        Ok(())
+    }
+
     pub(super) fn poll_space(&mut self, timeout_ms: u32) -> Result<usize> {
         let rooms = self.space_rooms()?;
         let key = "matrix_space_checkpoint";
@@ -224,7 +263,9 @@ impl Bridge {
                 }
                 let origin = self.scoped(id)?;
                 for event in events {
-                    if process(&origin.store, id, &event)? {
+                    if receive(&origin.store, id, &event, |root, issue| {
+                        origin.notify_invalid(root, issue)
+                    })? {
                         count += 1;
                     }
                 }

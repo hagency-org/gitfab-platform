@@ -39,28 +39,6 @@ pub(crate) fn root() -> Result<PathBuf> {
         .map(Path::to_path_buf)
         .context("set GITFAB_ROOT to the installed workshop directory")
 }
-fn read_result(path: &Path, expected: &Deployment, store: &Store) -> Result<()> {
-    let receipt: Value = serde_json::from_slice(&fs::read(path)?)?;
-    let mut keys = Keyring::default();
-    keys.insert(
-        "runner",
-        fs::read_to_string(store.home.join("keys/runner.pub"))?.trim(),
-    )?;
-    gitfab_events::schema::validate(&receipt)?;
-    keys.verify(&receipt)?;
-    ensure!(
-        receipt["release_id"] == expected.receipt_id
-            && receipt["tag"] == expected.tag
-            && receipt["commit_sha"] == expected.sha
-            && receipt["sbom_digest"] == expected.sbom_digest
-            && receipt["image_digest"] == expected.image
-            && receipt["image_ref"] == expected.image_ref
-            && receipt["healthcheck"]["result"] == "passed"
-            && receipt["healthcheck"]["git_sha"] == expected.sha,
-        "receipt mismatch"
-    );
-    Ok(())
-}
 fn parse_result(store: &Store, run: &Run, job: Job, bytes: &[u8]) -> Result<Action> {
     let dir = store.home.join("artifacts").join(&run.id);
     Ok(match job {
@@ -84,7 +62,23 @@ fn parse_result(store: &Store, run: &Run, job: Job, bytes: &[u8]) -> Result<Acti
             }
             Action::Built(b)
         }
-        Job::Review => Action::Reviewed(serde_json::from_slice(bytes)?),
+        Job::Review => {
+            let review: crate::domain::Review = serde_json::from_slice(bytes)?;
+            if let Some(check) = &review.gitcode_check {
+                ensure!(
+                    run.project.production.is_some() && run.project.backend == "gitcode",
+                    "unexpected GitCode evidence"
+                );
+                let report = fs::read(dir.join(format!("tests-{}.json", run.round)))?;
+                ensure!(
+                    sha256(&report) == review.report_digest,
+                    "reviewed report changed"
+                );
+                let tests: Value = serde_json::from_slice(&report)?;
+                check.bind_receipt(&tests["project_ci"])?;
+            }
+            Action::Reviewed(review)
+        }
         Job::Release => {
             let r: crate::domain::Release = serde_json::from_slice(bytes)?;
             ensure!(
@@ -104,20 +98,39 @@ fn parse_result(store: &Store, run: &Run, job: Job, bytes: &[u8]) -> Result<Acti
                     "release file changed"
                 );
             }
+            if run.project.production.is_some() {
+                let report = fs::read(dir.join(format!("tests-{}.json", run.round)))?;
+                let build = run.build.as_ref().context("missing reviewed build")?;
+                ensure!(
+                    sha256(&report) == build.report_digest,
+                    "reviewed report changed"
+                );
+                let tests = serde_json::from_slice(&report)?;
+                let pr = serde_json::from_slice(&fs::read(
+                    dir.join(format!("comparison-{}.json", run.round)),
+                )?)?;
+                let integration = serde_json::from_slice(&fs::read(dir.join("integration.json"))?)?;
+                run.check_integration(&pr, &integration, &tests)?;
+                crate::bundle::check_source(&fs::read(dir.join("release.tar.gz"))?, run, &tests)?;
+            }
             Action::Released(r)
         }
-        Job::Deploy | Job::Rollback => {
+        Job::Deploy | Job::Rollback | Job::Restore => {
             let d: Deployment = serde_json::from_slice(bytes)?;
-            let path = dir.join(if job == Job::Deploy {
-                "receipt.json"
-            } else {
-                "rollback-receipt.json"
-            });
-            read_result(&path, &d, store)?;
-            if job == Job::Deploy {
-                Action::Deployed(d)
-            } else {
-                Action::Reverted(d)
+            let mut keys = Keyring::default();
+            keys.insert(
+                "runner",
+                fs::read_to_string(store.home.join("keys/runner.pub"))?.trim(),
+            )?;
+            crate::receipt::verify(run, job, &d, &keys, |name| {
+                Ok(serde_json::from_slice(&crate::bundle::bytes(
+                    &dir.join(name),
+                )?)?)
+            })?;
+            match job {
+                Job::Restore => Action::Restored(d),
+                Job::Rollback => Action::Reverted(d),
+                _ => Action::Deployed(d),
             }
         }
     })
@@ -157,6 +170,8 @@ fn run_adapter(store: &Store, run: &Run, job: Job) -> Result<Action> {
         && let Some(code) = failure["order_error"].as_str()
     {
         let message = match code {
+            "delivery_offline" => "交付节点超时，请检查连接后在原讨论串恢复任务",
+            "delivery_interrupted" => "远端交付中断，请核对执行节点日志与当前版本后恢复",
             "agent_spec_missing" => "执行端缺少 agent-spec 2.0.0，检查 AGENT_SPEC_BIN",
             "agent_spec_failed" => "Spec 验证器不可用或证据不完整",
             "room_timeout" => "等待 Agent 回复超时，请检查 Hagency 执行端、额度和授权",
@@ -254,75 +269,105 @@ fn actor(job: Job, mode: Mode) -> &'static str {
     }
 }
 
-/// Execute at most one authorized step of the serial workflow.
-///
-/// # Errors
-/// Returns an error when the next step cannot be selected, started or persisted.
-pub fn work_one(store: &Store) -> Result<Option<Value>> {
+/// A changed binding holds just its own order. Leave its revision untouched
+/// and check the next eligible project before reporting an idle queue error.
+pub(crate) fn next_ready(store: &Store) -> Result<Option<Run>> {
+    let mut blocked = None;
     for r in store.runs()?.into_iter().rev() {
         if store.pending(&r.id)? {
             continue;
         }
         if r.stage == Stage::Reporting {
-            store.sync_git(&r.id)?;
-            let done = store.apply(
-                &r.id,
-                r.version,
-                "supervisor",
-                &format!("{}-reported-{}", r.id, r.version),
-                Action::Reported,
-            )?;
-            store.sync_git(&r.id)?;
-            return Ok(Some(json!({"run":done.id,"stage":done.stage})));
+            return Ok(Some(r));
         }
-        let Some(job) = r.stage.job() else { continue };
+        let Some(job) = r.stage.job() else {
+            continue;
+        };
+        if r.project.production.is_some()
+            && matches!(job, Job::Execute | Job::Review | Job::Release | Job::Deploy)
+        {
+            let check = crate::bridge::Bridge::new(store.clone())
+                .and_then(|mut source| source.before_work(&r, job));
+            store.mark_module_hold(&r, check.is_err())?;
+            if let Err(error) = check {
+                blocked = Some(error.context("工坊启动前核对未通过"));
+                continue;
+            }
+        }
+        return Ok(Some(r));
+    }
+    if let Some(error) = blocked {
+        return Err(error);
+    }
+    Ok(None)
+}
+
+/// Execute at most one authorized step of the serial workflow.
+///
+/// # Errors
+/// Returns an error when the next step cannot be selected, started or persisted.
+pub fn work_one(store: &Store) -> Result<Option<Value>> {
+    let Some(r) = next_ready(store)? else {
+        return Ok(None);
+    };
+    if r.stage == Stage::Reporting {
         store.sync_git(&r.id)?;
-        let active = store.apply(
+        let done = store.apply(
             &r.id,
             r.version,
             "supervisor",
-            &format!("{}-start-{}", r.id, r.version),
-            Action::Start(job),
+            &format!("{}-reported-{}", r.id, r.version),
+            Action::Reported,
         )?;
         store.sync_git(&r.id)?;
-        let result = run_adapter(store, &active, job).and_then(|a| {
-            let attribution = match &a {
-                Action::Built(b) => b.agent.as_deref(),
-                Action::Reviewed(v) => v.agent.as_ref(),
-                _ => None,
-            };
-            let agent = attribution
-                .and_then(|a| a.room.as_ref())
-                .map(|receipt| format!("agent/{}", receipt.mxid));
-            let who = if active.order.is_some() && job == Job::Review && agent.is_none() {
-                "supervisor"
-            } else {
-                agent.as_deref().unwrap_or_else(|| actor(job, r.mode))
-            };
-            store.apply(
-                &r.id,
-                active.version,
-                who,
-                &format!("{}-result-{}", r.id, active.version),
-                a,
-            )
-        });
-        let next = match result {
-            Ok(run) => run,
-            Err(error) => store.apply(
-                &r.id,
-                active.version,
-                "supervisor",
-                &format!("{}-stop-{}", r.id, active.version),
-                Action::Interrupted {
-                    reason: error.to_string(),
-                },
-            )?,
-        };
-        store.sync_git(&next.id)?;
-        return Ok(Some(
-            json!({"run":next.id,"stage":next.stage,"reason":next.reason}),
-        ));
+        return Ok(Some(json!({"run":done.id,"stage":done.stage})));
     }
-    Ok(None)
+    let job = r.stage.job().context("invalid ready stage")?;
+    store.sync_git(&r.id)?;
+    let active = store.apply(
+        &r.id,
+        r.version,
+        "supervisor",
+        &format!("{}-start-{}", r.id, r.version),
+        Action::Start(job),
+    )?;
+    store.sync_git(&r.id)?;
+    let result = run_adapter(store, &active, job).and_then(|a| {
+        let attribution = match &a {
+            Action::Built(b) => b.agent.as_deref(),
+            Action::Reviewed(v) => v.agent.as_ref(),
+            _ => None,
+        };
+        let agent = attribution
+            .and_then(|a| a.room.as_ref())
+            .map(|receipt| format!("agent/{}", receipt.mxid));
+        let who = if active.order.is_some() && job == Job::Review && agent.is_none() {
+            "supervisor"
+        } else {
+            agent.as_deref().unwrap_or_else(|| actor(job, r.mode))
+        };
+        store.apply(
+            &r.id,
+            active.version,
+            who,
+            &format!("{}-result-{}", r.id, active.version),
+            a,
+        )
+    });
+    let next = match result {
+        Ok(run) => run,
+        Err(error) => store.apply(
+            &r.id,
+            active.version,
+            "supervisor",
+            &format!("{}-stop-{}", r.id, active.version),
+            Action::Interrupted {
+                reason: error.to_string(),
+            },
+        )?,
+    };
+    store.sync_git(&next.id)?;
+    Ok(Some(
+        json!({"run":next.id,"stage":next.stage,"reason":next.reason}),
+    ))
 }

@@ -281,6 +281,9 @@ async fn dashboard(cx: &Cx) -> Result<impl View> {
           <script>(Unescaped::new_unchecked(include_str!("../ui/checklist.js")))</script>
           <script>(Unescaped::new_unchecked(include_str!("../ui/runtime.js")))</script>
           <script>(Unescaped::new_unchecked(include_str!("../ui/agents.js")))</script>
+          <script>(Unescaped::new_unchecked(include_str!("../ui/modules.js")))</script>
+          <script>(Unescaped::new_unchecked(include_str!("../ui/monitor-signals.js")))</script>
+          <script>(Unescaped::new_unchecked(include_str!("../ui/monitor.js")))</script>
           <script>(Unescaped::new_unchecked(include_str!("../ui/app.js")))</script>
         </body>
       </html>
@@ -430,7 +433,11 @@ async fn application_asset(cx: &Cx) -> Result<Response> {
 async fn state(cx: &Cx) -> Result<Json<Value>> {
     let store = app(cx)?.store;
     let selected = query(cx, "run");
-    let revision = query(cx, "revision").and_then(|s| s.parse::<u32>().ok());
+    let monitor = query(cx, "monitor").as_deref() == Some("1");
+    let revision = query(cx, "revision")
+        .map(|s| s.parse::<u32>())
+        .transpose()
+        .map_err(|_| bad_request("bad revision"))?;
     perform(move||{
         let all=store.runs()?;
         let mut list=Vec::new();
@@ -445,19 +452,47 @@ async fn state(cx: &Cx) -> Result<Json<Value>> {
             if let Some(version)=revision{
                 s.run=store.view_at(id,version)?;
                 s.events.truncate(version as usize);
+
             }
             Some(s)
         }else{None};
-        let checks=detail.as_ref().map(|s|delivery_checks(&store.home,&s.run)
+        let replay=revision.is_some() && monitor;
+        let activity=detail.as_ref().filter(|_|monitor).map(|s|
+            store.monitoring(s).unwrap_or_else(|_|json!({"verified":false,"records":[]})));
+        let module_view=detail.as_ref().map(|s|store.module_view(s,revision.is_some(),activity.as_ref())
+            .unwrap_or_else(|_|json!({"verified":false})));
+        let nodes=if monitor {store.nodes(replay)}else{Value::Null};
+        if replay && let Some(s)=&detail{
+            let r=&s.run;
+            list=vec![json!({"id":r.id,"project":r.project.id,"title":r.project.title,
+                "stage":r.stage,"version":r.version,"status":r.stage.title(),"mode":r.mode,
+                "round":r.round,"ui":r.ui_order(),"updated":r.updated_ms,"tokens":r.tokens,
+                "input":r.input.request.chars().take(100).collect::<String>()})];
+        }
+        let checks=detail.as_ref().filter(|_|!replay).map(|s|delivery_checks(&store.home,&s.run)
             .map_or_else(|_|json!({"unavailable":true}),|c|c.summary));
+        // Board comments, pending work and delivery status belong to the current
+        // projection and are not evidence for an earlier task revision.
+        let selected=if replay{
+            detail.as_ref().map(|s| {
+                let mut events=s.events.clone();
+                for event in &mut events {
+                    if let Some(fields)=event.as_object_mut() {
+                        fields.remove("thread");
+                        fields.remove("comment");
+                    }
+                }
+                json!({"run":s.run,"events":events})
+            })
+        } else {detail.as_ref().map(|s|json!(s))};
         let h=store.config.hagency.as_ref();
-        Ok(json!({"projects":store.config.projects,"mode":store.config.mode,"owner":store.config.owner,"worker":store.setting("worker")?,
-            "matrix":if h.is_some(){store.setting("matrix")?}else{None},"coordinator":h.map(|c|&c.coordinator),
+        Ok(json!({"module_view":module_view,"activity":activity,"nodes":nodes,"projects":store.config.projects,"mode":store.config.mode,"owner":store.config.owner,"worker":if replay{None}else{store.setting("worker")?},
+            "matrix":if h.is_some()&&!replay{store.setting("matrix")?}else{None},"coordinator":h.map(|c|&c.coordinator),
             "agents":store.config.agents(),"ui_only":store.config.ui_only(),"orders":crate::orders::briefs()?,
             "delivery_checks":checks,"showcase":store.observer(),
             "native_demo":store.config.mode==crate::Mode::Rehearsal && std::env::var("GITFAB_NATIVE_DEMO").as_deref()==Ok("1"),
             "space":h.and_then(|c|c.space.as_ref()),"hagency_project":h.map(|c| &c.project),
-            "room":h.filter(|c| c.space.is_none()).map(|c|&c.room),"runs":list,"selected":detail,"now":crate::now_ms()}))
+            "room":h.filter(|c| c.space.is_none()).map(|c|&c.room),"runs":list,"selected":selected,"now":crate::now_ms()}))
     }).await
 }
 #[route(POST "./api/agents/check")]

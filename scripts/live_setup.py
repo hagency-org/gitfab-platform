@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
@@ -141,7 +142,20 @@ def render(args):
         fixtures = REPO / "acceptance/fixtures" / ident
         require(
             target["title"] == PROJECTS[int(ident[-1]) - 1][0]
-            and target["prd_digest"] == sha((fixtures / f"PRD-{ident}-v1.md").read_bytes())
+            and (
+                target["prd_digest"] == sha((fixtures / f"PRD-{ident}-v1.md").read_bytes())
+                if target.get("production") is None
+                else (
+                    "agents" in h and "space" in h and config["platform"] == "linux/amd64"
+                    and re.fullmatch("sha256:[0-9a-f]{64}", target["prd_digest"])
+                    and any(
+                        entry.get("id") == ident and entry.get("baseline") == target["baseline"]
+                        and entry.get("prd") == "matches" and entry.get("readme_only") is False
+                        and entry.get("scaffold") == "compatible" and entry.get("checkout") is False
+                        for entry in baseline.get("trees", [])
+                    )
+                )
+            )
             and target["tests_digest"] == fixture_digest(fixtures),
             "PRD or tests changed, check the baseline",
         )
@@ -149,6 +163,11 @@ def render(args):
             target["backend"] in ("github", "gitcode")
             and re.fullmatch("[0-9a-f]{40}", target["baseline"]),
             "bad forge reference",
+        )
+    if any(p.get("production") is not None for p in baseline["verified"]):
+        require(
+            all(p.get("production") is not None for p in baseline["verified"]),
+            "use separate profiles for production and legacy baselines",
         )
     config["projects"] = baseline["verified"]
     return config, models
@@ -159,7 +178,18 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--home", type=Path, required=True)
     p.add_argument("--config", type=Path, required=True)
-    p.add_argument(
+    discovery = p.add_mutually_exclusive_group()
+    discovery.add_argument(
+        "--access",
+        action="store_true",
+        help="return only verified Space access counts from a disposable profile and exit",
+    )
+    discovery.add_argument(
+        "--mcp",
+        action="store_true",
+        help="serve read-only Space queries over stdio from a disposable profile",
+    )
+    discovery.add_argument(
         "--list-agents",
         action="store_true",
         help="list visible workspace or legacy room members using a disposable profile and exit",
@@ -167,6 +197,7 @@ def main():
     p.add_argument("--baseline", type=Path, help="verified service baseline (not used for UI-only)")
     p.add_argument("--source-commit", help="GitFab HEAD for an exported UI-only source tree")
     p.add_argument("--bin-dir", type=Path, default=REPO / "target/debug")
+    p.add_argument("--runner-public-key", type=Path, help="pin an independently provisioned Linux Runner .pub")
     args = p.parse_args()
     home = args.home.resolve()
     require(
@@ -177,11 +208,21 @@ def main():
     home.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=home.parent) as name:
         folder = Path(name)
-        initialize_keys(folder, bins)
+        if args.runner_public_key:
+            require(all(p.get("production") for p in config["projects"]), "separate runner needs production")
+        initialize_keys(folder, bins, runner_public_key=args.runner_public_key)
         (folder / "config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
-        if args.list_agents:
+        if args.mcp:
+            base = [bins / "gitfab-platform", "--home", folder]
+            subprocess.run(base + ["status"], check=True, stdout=subprocess.DEVNULL, timeout=30)
+            for path in (folder / "keys").glob("*.key"):
+                path.unlink()
+            subprocess.run(base + ["mcp"], check=True)
+            return
+        if args.list_agents or args.access:
+            command = ["access"] if args.access else ["roster", "--all"]
             subprocess.run(
-                [bins / "gitfab-platform", "--home", folder, "roster", "--all"],
+                [bins / "gitfab-platform", "--home", folder, *command],
                 check=True,
                 timeout=150,
             )
@@ -213,4 +254,6 @@ if __name__ == "__main__":
     try:
         main()
     except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError) as e:
+        if "--mcp" in sys.argv:
+            raise SystemExit("Matrix monitor unavailable") from None
         raise SystemExit(f"setup stopped: {e}")

@@ -250,7 +250,7 @@ async fn gitcode_checks_read_the_pipeline_state() {
     let pull = PullRequest {
         number: 9,
         url: String::new(),
-        head_sha: String::new(),
+        head_sha: "current".into(),
     };
     for (state, want) in [
         (json!("success"), Checks::Success),
@@ -262,7 +262,7 @@ async fn gitcode_checks_read_the_pipeline_state() {
             "GET",
             "/repos/octo/demo/pulls?state=all&per_page=100",
             200,
-            json!([{"number": 9, "pipeline_status": state}]),
+            json!([{"number": 9, "head":{"sha":"current"}, "pipeline_status": state}]),
         );
         assert_eq!(
             Forge::new(Backend::GitCode, &fake)

@@ -20,11 +20,19 @@ def require(flag):
 
 
 def validate(action, text):
-    require(isinstance(action, dict) and not set(action) - {"op", "session", "id"})
+    require(
+        isinstance(action, dict) and not set(action) - {"op", "session", "id", "filter"}
+    )
     op = action.get("op")
     session = action.get("session")
     item = action.get("id")
-    require(op in ("start", "list", "add", "get", "complete", "delete", "close"))
+    require(
+        op in ("start", "list", "add", "get", "complete", "delete", "close", "view")
+    )
+    if op == "view":
+        require(action.get("filter") in ("all", "open", "done"))
+    else:
+        require("filter" not in action)
     if op == "start":
         require(session is None)
     else:
@@ -101,6 +109,22 @@ def apply(req, port, action, title):
     op = action["op"]
     before = req(port, "/tasks")
     require(isinstance(before, list) and len(before) <= MAX_TASKS)
+    if op == "view":
+        scope = action["filter"]
+        require(scope in ("all", "open", "done"))
+        require(all(type(t["completed"]) is bool for t in before))
+        done = sum(t["completed"] for t in before)
+        counts = {"all": len(before), "open": len(before) - done, "done": done}
+        expected = [
+            t for t in before if scope == "all" or t["completed"] == (scope == "done")
+        ]
+        view = req(port, "/tasks/view/" + scope)
+        require(
+            view == {"items": expected, "counts": counts}
+            and all(type(n) is int for n in view["counts"].values())
+            and req(port, "/tasks") == before
+        )
+        return dict(view, filter=scope)
     if op in ("list", "start"):
         require(op != "start" or not before)
         return {"items": before}
@@ -140,7 +164,11 @@ def run_session(task, docker, req):
     new = action["op"] == "start"
     session = secrets.token_hex(16) if new else action["session"]
     context = [task[k] for k in ("run", "revision", "image", "sha", "tag")]
-    label = LABEL + "=" + hashlib.sha256(json.dumps([*context, session]).encode()).hexdigest()
+    label = (
+        LABEL
+        + "="
+        + hashlib.sha256(json.dumps([*context, session]).encode()).hexdigest()
+    )
     if new:
         cid = start(docker, task["image"], label)
     else:
@@ -160,7 +188,9 @@ def run_session(task, docker, req):
         if action["op"] == "close":
             close(docker, cid)
             return {"closed": True}
-        port = connect(docker, req, cid, {"git_sha": task["sha"], "version": task["tag"]}, new)
+        port = connect(
+            docker, req, cid, {"git_sha": task["sha"], "version": task["tag"]}, new
+        )
         result = apply(req, port, action, text)
         if new:
             result.update(session=session, lifetime_secs=LIFETIME)
