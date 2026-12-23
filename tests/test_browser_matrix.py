@@ -36,12 +36,31 @@ def fixture():
     }
 
 
-def data(inputs=None):
+def deployed_bytes(path):
+    # Model the portal response, independently of the comparison logic.
+    ui = b.ROOT / "ui"
+    raw = (ui / b.ASSETS[path]).read_bytes()
+    if path == "/":
+        header = (ui / "delivery/header.html").read_bytes()
+        return raw.replace(
+            b"<!--workshop-header-->",
+            header.replace(b'data-section="delivery"', b'aria-current="page"'),
+        )
+    if path == "/delivery.js":
+        return (ui / "delivery/shared.js").read_bytes() + b"\n" + raw
+    if path == "/insights":
+        return raw.replace(b"<!--workshop-link-->", '<a href="/">软件工坊</a>'.encode())
+    return raw
+
+
+def data(inputs=None, override=None):
     values = inputs or fixture()
 
     def read(path, op):
         if op is None:
-            return (b.ROOT / "ui" / b.ASSETS[path]).read_bytes()
+            if override and path in override:
+                return override[path]
+            return deployed_bytes(path)
         return b.encode(values[op])
 
     return b.Data(17912, read)
@@ -69,6 +88,16 @@ def checked():
 
 class Source(unittest.TestCase):
     def test_rejects_nonlocal_inputs_and_unmatched_projects(self):
+        snapshot = data()
+        for path in ("/", "/delivery.js", "/insights"):
+            expected = deployed_bytes(path)
+            self.assertEqual(snapshot.assets[path][1], expected)
+            self.assertEqual(snapshot.meta["fingerprints"][path], b.digest(expected))
+            for wrong in [(b.ROOT / "ui" / b.ASSETS[path]).read_bytes(), expected + b"!"]:
+                with self.subTest(path=path, size=len(wrong)):
+                    with self.assertRaisesRegex(ValueError, "different deployed asset"):
+                        data(override={path: wrong})
+
         for port in (
             -1,
             True,
@@ -96,6 +125,11 @@ class Source(unittest.TestCase):
 class Isolation(unittest.TestCase):
     def test_only_same_origin_session_may_read_the_frozen_inputs(self):
         with b.Local(data()) as server:
+            raw = deployed_bytes("/delivery.js")
+            self.assertEqual(server.snapshot.assets["/delivery.js"][1], raw)
+            self.assertIn(b'credentials: "omit"', server.delivery_script)
+            self.assertIn(b'fetch("./api/" + endpoint,', server.delivery_script)
+            self.assertEqual(server.delivery_script.replace(b'fetch("./api/', b'fetch("/api/'), raw)
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
