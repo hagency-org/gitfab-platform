@@ -93,8 +93,12 @@ impl Store {
         Self::load(home, preview_port, preview_port.is_some())
     }
 
-    /// A monitor may read the existing bound database and public trust anchor only.
-    pub(crate) fn monitor(home: &Path) -> Result<Self> {
+    /// Open an existing journal with SQLite in read-only mode and a public trust anchor.
+    /// This mode never loads the workshop signing key or initializes the database.
+    ///
+    /// # Errors
+    /// Rejects missing records, invalid configuration and a mismatched identity binding.
+    pub fn open_read_only(home: &Path) -> Result<Self> {
         Self::load(home, None, true)
     }
 

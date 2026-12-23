@@ -287,6 +287,8 @@ agent-spec verify timing
 
 ## 私有团队记忆与提交原因
 
+在受控的核验主机上，`gitfab-platform --home "$COPY" verify "$TASK"` 和 `gitfab-platform --home "$COPY" search "$TASK" --module "$MODULE"` 可直接读取已绑定的数据库副本、工作空间配置和 `keys/workshop.pub`。检索还需要同一时点的 `memory/` Git 历史与工作树。可分别换用 `--spec` 和 `--contributor`。二者不需要私钥，不创建数据库、索引或服务锁。导出前应使用 SQLite 一致性备份，对照 Git 版本。接收者必须有权阅读这些任务的全部上下文，不能把原始数据库放入公共报告。
+
 每个任务在私有 Git 目录保存事件、上下文和 `decisions.jsonl`。首次交付、Spec 批改、人工确认、派工、实现、返工、复审、发布、回退都能按发生顺序读取。工坊签署每条记录，关联上一条摘要和已核实的原事件。工坊只记录实际观察到的工具步骤、输入输出摘要和房间回执，不收集模型内部过程。新任务的实现者须提供一句可对团队公开的方案说明。历史提交只有当时实际留下的依据。
 
 在运行环境检索一次提交。`--through` 采用任务版本号，`--module` 也接受 `card/behavior` 或 `card/checks`。查询结果中的 `pin` 将任务、项目、工作空间和选定版本的末条摘要固定下来。旧任务需要在维护窗口停止工作进程后使用 `memory "$RUN" --index` 首次生成索引，正式环境沿用原写入授权。索引不会修改原始事件。

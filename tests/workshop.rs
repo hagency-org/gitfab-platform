@@ -1036,3 +1036,58 @@ fn replay_private_decisions_with_a_pinned_scope_and_commit() {
     assert!(store.decisions(&r.id, &filter).is_err());
     assert!(store.sync_git(&r.id).is_err());
 }
+
+// @spec: coordination/readonly
+#[test]
+fn inspect_signed_journal_without_a_signing_key_or_any_service_lock() {
+    use std::process::Command;
+    let (home, store, _, run) = decisions_after_rework();
+    let values = store.search(&run.id, None, None, None).unwrap();
+    drop(store);
+    for id in ["runner", "workshop"] {
+        fs::remove_file(home.path().join(format!("keys/{id}.key"))).unwrap();
+    }
+    let inspect = |cmd: &str, filters: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gitfab-platform"))
+            .arg("--home")
+            .arg(home.path())
+            .arg(cmd)
+            .arg(&run.id)
+            .args(filters)
+            .output()
+            .unwrap()
+    };
+    let verified = inspect("verify", &[]);
+    assert!(
+        verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    for name in ["module", "spec", "contributor"] {
+        let field = values[0]["event"][name].as_str().unwrap();
+        let got = inspect("search", &[&format!("--{name}"), field]);
+        assert!(
+            got.status.success(),
+            "{}",
+            String::from_utf8_lossy(&got.stderr)
+        );
+        let rows: Vec<Value> = serde_json::from_slice(&got.stdout).unwrap();
+        assert!(rows.contains(&values[0]));
+        assert!(rows.iter().all(|row| row["event"][name] == field));
+    }
+    assert!(!home.path().join("service.lock").exists());
+    assert!(!inspect("memory", &["--index"]).status.success());
+    let events = home
+        .path()
+        .join("memory")
+        .join(&run.id)
+        .join("events.jsonl");
+    fs::write(&events, "{}\n").unwrap();
+    assert!(!inspect("search", &[]).status.success());
+    let pk = home.path().join("keys/workshop.pub");
+    fs::write(pk, Key::generate("workshop").unwrap().public_base64()).unwrap();
+    assert!(!inspect("verify", &[]).status.success());
+    fs::remove_file(home.path().join("workshop.sqlite")).unwrap();
+    assert!(!inspect("verify", &[]).status.success());
+    assert!(!home.path().join("workshop.sqlite").exists());
+}

@@ -360,7 +360,7 @@ fn monitor_rechecks_the_bound_order_without_signed_side_effects() {
     let (store, mut bridge) = peer.connect();
     assert_eq!(bridge.poll(0).unwrap(), 0);
     let r = peer.submit(&store, &mut bridge, 1);
-    let mut monitor = Store::monitor(peer.home.path()).unwrap();
+    let mut monitor = Store::open_read_only(peer.home.path()).unwrap();
     assert!(monitor.observer());
     assert!(
         monitor

@@ -248,8 +248,13 @@ fn service_lock(store: &Store, command: &Cmd) -> Result<std::fs::File> {
 }
 
 fn workshop(args: Args) -> Result<()> {
-    let store = Store::open(&args.home)?;
-    let _lock = service_lock(&store, &args.command)?;
+    let (store, _lock) = if matches!(&args.command, Cmd::Search { .. } | Cmd::Verify { .. }) {
+        (Store::open_read_only(&args.home)?, None)
+    } else {
+        let store = Store::open(&args.home)?;
+        let lock = service_lock(&store, &args.command)?;
+        (store, Some(lock))
+    };
     let response = match args.command {
         Cmd::Access => Bridge::new(store.clone())?.access()?,
         Cmd::Roster { all } => {

@@ -34,7 +34,7 @@ fn binding(home: &Path) -> Result<String> {
 impl Monitor {
     fn open(home: &Path, run: Option<String>) -> Result<Self> {
         let pinned = binding(home)?;
-        let store = Store::monitor(home)?;
+        let store = Store::open_read_only(home)?;
         let config = &store.config;
         ensure!(
             config.mode == Mode::Live

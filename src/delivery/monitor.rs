@@ -62,7 +62,7 @@ impl Reader {
         let profile = profile.canonicalize()?;
         let before = binding(home, &profile)?;
         let image = promotion::monitor_binding(home, board, &profile)?;
-        let store = Store::monitor(&profile)?;
+        let store = Store::open_read_only(&profile)?;
         ensure!(
             store.observer() && before == binding(home, &profile)?,
             "profile changed"
