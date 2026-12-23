@@ -135,6 +135,23 @@ fn turns_an_operator_request_into_a_reviewable_program() {
     assert!(!p.dark);
     assert_eq!(p.fields, ["stars", "prs", "contributors"]);
     assert_eq!(p.threshold, 12);
+    // Keep both operator guide examples valid without relying on a saved draft.
+    for prompt in [
+        "比较 openJiuwen 在 GitHub 和 AtomGit 近 90 天的贡献者增长，连续 14 天没有提交标红",
+        "对比 openJiuwen 在 GitHub 和 AtomGit 的贡献者曲线，近 90 天，连续 14 天无提交标红。",
+    ] {
+        let comparison = plan::parse(prompt, &scope).unwrap();
+        assert_eq!(
+            comparison
+                .sources
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            ["jiuwen-gh", "jiuwen-atom"]
+        );
+        assert_eq!(comparison.fields, ["contributors"]);
+        assert_eq!((comparison.window, comparison.threshold), (90, 14));
+    }
     let custom = plan::parse("生成 isulad-gitee 看板，最近一周，停滞阈值 30 天", &scope).unwrap();
     assert_eq!(custom.sources.len(), 1);
     assert_eq!(custom.window, 7);
