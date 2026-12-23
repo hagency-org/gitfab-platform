@@ -207,7 +207,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertNotIn("release", w.calls)
 
 
-class Observation(production_case.Checkout):
+class ObservationCase(production_case.Checkout):
     def setUp(self):
         super().setUp()
         import check_observation
@@ -271,6 +271,8 @@ class Observation(production_case.Checkout):
             fetch=self.fetch,
         )
 
+
+class Observation(ObservationCase):
     def test_no_native_result_and_other_heads_stay_separate(self):
         report = self.collect("gitcode")
         self.assertEqual(report["ci"], [])
@@ -323,6 +325,248 @@ class Observation(production_case.Checkout):
         self.assertEqual(
             self.collect("github")["external"], [[checks.CONTEXT, "success"]]
         )
+
+
+def delivery_run(commit, **overrides):
+    return dict(
+        {
+            "file_path": ".gitcode/workflows/delivery.yml",
+            "workflow_id": "run-workflow-13",
+            "workflow_run_id": "job-8",
+            "run_number": 8,
+            "event": "MR",
+            "status": "COMPLETED",
+            "head_sha": commit,
+            "head_branch": "gitfab/test",
+        },
+        **overrides,
+    )
+
+
+class GitCodeObservation(ObservationCase):
+    def setUp(self):
+        super().setUp()
+        self.listing["pipeline_status"] = "passed"
+        self.good = delivery_run(self.sha)
+        self.set_runs(self.good)
+
+    def set_runs(self, *rows):
+        self.runs.update(total_count=len(rows), workflow_runs=list(rows))
+
+    def test_only_the_delivery_run_and_receipt_are_projected(self):
+        self.set_runs(
+            dict(self.good, actor="private", title="confidential"),
+            dict(self.good, run_number=7, workflow_run_id="job-7", status="FAILED"),
+            dict(self.good, run_number=12, workflow_run_id="job-12", head_sha="1" * 40),
+        )
+        result = self.collect("gitcode")
+        self.assertNotIn("private", json.dumps(result))
+        self.assertNotIn("confidential", json.dumps(result))
+        proof = result["gitcode_check"]
+        self.assertEqual(
+            proof,
+            {
+                "schema": "gitfab.gitcode-check.v1",
+                "repo": self.slug,
+                "number": 3,
+                "base": "main",
+                "receipt_digest": checks._status(self.ci, "success")[0],
+                "pipeline_status": "passed",
+                "run": self.good,
+            },
+        )
+        self.assertIn("/actions/runs?pull_request_id=3&per_page=100", self.calls)
+        self.assertEqual(self.calls.count("/pulls/3"), 2)
+
+    def test_no_green_from_incomplete_unrelated_or_ambiguous_ci(self):
+        for change in (
+            {"event": "Push"},
+            {"event": "Manual"},
+            {"file_path": ".gitcode/workflows/lint.yml"},
+            {"head_branch": "another"},
+            {"head_sha": "1" * 40},
+            {"workflow_id": ""},
+            {"workflow_run_id": "bad/key"},
+            {"run_number": True},
+            {"run_number": -1},
+            {"status": "SUSPEND"},
+            {"status": "IGNORED"},
+            {"status": "PAUSED"},
+            {"status": "CANCELED"},
+            {"status": "RUNNING"},
+            {"status": "FAILED"},
+        ):
+            with self.subTest(change=change):
+                self.set_runs(dict(self.good, **change))
+                self.assertNotIn("gitcode_check", self.collect("gitcode"))
+        for change in (
+            {"run_number": 9, "status": "RUNNING"},
+            {"run_number": 9, "status": "FAILED"},
+            {"run_number": 8},
+            {"run_number": 9, "workflow_id": "other-workflow"},
+        ):
+            self.set_runs(dict(self.good, workflow_run_id="job-9", **change), self.good)
+            self.assertNotIn("gitcode_check", self.collect("gitcode"))
+        self.set_runs(self.good)
+        for value in ("", None, "checking", "failed", "error"):
+            self.listing["pipeline_status"] = value
+            self.assertNotIn("gitcode_check", self.collect("gitcode"))
+        self.listing["pipeline_status"] = "success"
+        self.assertEqual(
+            self.collect("gitcode")["gitcode_check"]["pipeline_status"], "success"
+        )
+
+    def test_open_and_merged_are_not_interchangeable(self):
+        from check_observation import gitcode_confirm
+
+        self.project.update(backend="gitcode", branch="main", baseline="a" * 40)
+
+        def read(merged):
+            return gitcode_confirm(
+                self.project,
+                3,
+                self.head,
+                self.sha,
+                self.ci,
+                merged=merged,
+                fetch=self.fetch,
+            )
+
+        self.assertEqual(read(False)["run"], self.good)
+        with self.assertRaises(ValueError):
+            read(True)
+        self.pull.update(state="merged", merged_at="2026-10-10T01:02:03Z")
+        self.assertEqual(read(True)["run"], self.good)
+        with self.assertRaises(ValueError):
+            read(False)
+        self.set_runs()
+        self.assertIsNone(read(True))
+        self.set_runs(self.good)
+        for changes in (
+            {"sha": "b" * 40},
+            {"project": "DEMO-05"},
+            {"repo": "wrong/repo"},
+            {"verified": False},
+            {"exit_code": True},
+        ):
+            with (
+                self.subTest(changes=changes),
+                patch.dict(self.ci, changes),
+                self.assertRaises(ValueError),
+            ):
+                read(True)
+        for row, change in [
+            (self.pull["base"], {"ref": "other"}),
+            (self.pull["head"], {"ref": "other"}),
+            (self.pull["head"]["repo"], {"full_name": "elsewhere/repo"}),
+            (self.pull, {"number": True}),
+        ]:
+            with patch.dict(row, change), self.assertRaises(ValueError):
+                read(True)
+
+
+class GitCodeLifecycle(unittest.TestCase):
+    def test_summary_alone_never_calls_a_reviewer_or_creates_a_release(self):
+        with worker(1, backend="gitcode") as w:
+            build(w)
+            with (
+                patch.object(
+                    job, "gitcode_confirm", return_value=None, create=True
+                ) as verify,
+                patch.object(
+                    job,
+                    "adapter",
+                    side_effect=AssertionError("unexpected reviewer request"),
+                ),
+            ):
+                blocked = job.review()
+                self.assertEqual(blocked["verdict"], "blocked")
+                self.assertEqual(blocked["checks"], "pending")
+                self.assertNotIn("agent", blocked)
+                self.assertEqual(verify.call_args.kwargs, {"merged": False})
+                self.assertEqual(
+                    verify.call_args.args[:4], (job.PROJECT, 3, job.BRANCH, COMMIT)
+                )
+                self.assertNotIn("release", w.calls)
+
+    def test_separate_observations_for_review_and_publication(self):
+        with worker(3, backend="gitcode") as w:
+            build(w)
+            old = {
+                "pipeline_status": "passed",
+                "run": delivery_run(COMMIT, head_branch=job.BRANCH),
+                "receipt_digest": sha(b"report"),
+            }
+            fresh = dict(
+                old,
+                run=dict(old["run"], run_number=9, workflow_run_id="job-9"),
+                pipeline_status="success",
+            )
+
+            def agent(role, info, temp):
+                self.assertEqual(role, "reviewer")
+                self.assertNotIn("gitcode_check", info["binding"])
+                return dict(
+                    info["binding"],
+                    verdict="approve",
+                    reason="ok",
+                    agent={"role": "reviewer"},
+                )
+
+            with (
+                patch.object(
+                    job, "gitcode_confirm", side_effect=[old, fresh], create=True
+                ) as check,
+                patch.object(job, "adapter", side_effect=agent),
+            ):
+                w.run["review"] = job.review()
+                self.assertEqual(w.run["review"]["gitcode_check"], old)
+                job.release()
+                self.assertEqual(
+                    [v.kwargs["merged"] for v in check.call_args_list], [False, True]
+                )
+                self.assertEqual(
+                    check.call_args_list[0].args, check.call_args_list[1].args
+                )
+                self.assertEqual(
+                    json.loads((w.root / "integration.json").read_text())[
+                        "gitcode_check"
+                    ],
+                    fresh,
+                )
+
+    def test_disappeared_or_changed_evidence_stops_before_any_publication(self):
+        old = {
+            "run": delivery_run(COMMIT),
+            "receipt_digest": sha(b"report"),
+            "pipeline_status": "passed",
+        }
+        for new in (
+            None,
+            dict(old, run=dict(old["run"], workflow_id="new")),
+            dict(old, run=dict(old["run"], run_number=4)),
+            dict(old, run=dict(old["run"], workflow_run_id="duplicate")),
+            dict(
+                old,
+                run=dict(
+                    old["run"], run_number=9, workflow_run_id="job-9", head_sha="1" * 40
+                ),
+            ),
+            dict(old, pipeline_status="failed"),
+            dict(old, number=4),
+            dict(old, receipt_digest=sha(b"other")),
+        ):
+            with self.subTest(new=new), worker(1, backend="gitcode") as w:
+                build(w)
+                w.run["review"].update(gitcode_check=old)
+                job.write(w.root / "review-0.json", w.run["review"])
+                with (
+                    patch.object(job, "gitcode_confirm", return_value=new, create=True),
+                    self.assertRaises(ValueError),
+                ):
+                    job.release()
+                self.assertNotIn("release", w.calls)
+                self.assertFalse((w.root / "integration.json").exists())
 
 
 if __name__ == "__main__":

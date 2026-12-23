@@ -221,6 +221,8 @@ impl ModelCall {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Review {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gitcode_check: Option<Box<crate::production::GitCodeCheck>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<ModelCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<String>,

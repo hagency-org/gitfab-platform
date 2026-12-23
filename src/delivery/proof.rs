@@ -243,6 +243,8 @@ fn foundation(p: &Project, ci: &Value, tool: &str, obs: &Value) -> Result<Value>
             && obs["slug"] == *repo
             && obs["url"] == link
             && obs["target"] == "main"
+            && (obs.get("gitcode_check").is_none()
+                || (p.backend == "gitcode" && obs["head"] == p.branch))
             && obs["head_confirmed"] == true
             && obs["sha"] == p.baseline
             && obs["merged"].is_boolean()
@@ -256,15 +258,19 @@ fn foundation(p: &Project, ci: &Value, tool: &str, obs: &Value) -> Result<Value>
     } else {
         "closed"
     };
-    let host = hosted(obs, &p.baseline, &p.backend);
+    let host = hosted(obs, ci, &p.backend);
     let external = (p.backend == "github")
         .then(|| external_check(obs, number, ci))
         .flatten();
     let bound = if external == Some("success") {
         obs["github_check"]["receipt_digest"].as_str()
+    } else if p.backend == "gitcode" && host == "passed" {
+        obs["gitcode_check"]["receipt_digest"].as_str()
     } else {
         None
     };
+    let workflow =
+        (p.backend == "gitcode" && host == "passed").then_some(&obs["gitcode_check"]["run"]);
     let name = contract
         .proposal
         .lines()
@@ -274,7 +280,7 @@ fn foundation(p: &Project, ci: &Value, tool: &str, obs: &Value) -> Result<Value>
         .1;
     Ok(
         json!({"pr":number,"url":link,"sha":p.baseline,"state":state,"native":host,"external":external,
-        "checkReceipt":bound,"read":field(obs,"last_read")?,"source":ci["source_digest"],"tests":ci["reports"]["delivery"]["items"],
+        "checkReceipt":bound,"workflow":workflow,"read":field(obs,"last_read")?,"source":ci["source_digest"],"tests":ci["reports"]["delivery"]["items"],
         "agentSpec":ci["agent_spec"],"proposal":contract.proposal,"title":name,
         "digest":contract.proposal_digest,"prd":p.prd_digest,"protected":contract.protected_digest,
         "cases":p.tests_digest,"port":p.port}),
@@ -304,28 +310,32 @@ fn external_check(obs: &Value, number: u64, ci: &Value) -> Option<&'static str> 
     })
 }
 
-fn hosted(obs: &Value, sha: &str, backend: &str) -> &'static str {
+fn hosted(obs: &Value, receipt: &Value, backend: &str) -> &'static str {
     let Some(rows) = obs["ci"].as_array().filter(|rows| !rows.is_empty()) else {
         return "missing";
     };
-    if rows.iter().any(|r| r["head_sha"] != sha) {
+    if rows.iter().any(|r| r["head_sha"] != receipt["sha"]) {
         return "unbound";
     }
     if backend == "gitcode" {
-        if rows
-            .iter()
-            .any(|r| matches!(r["status"].as_str(), Some("FAILED" | "CANCELED")))
-        {
+        if obs["same_sha"] != true {
+            return "unknown";
+        }
+        if let Some(record) = obs.get("gitcode_check") {
+            return if rows.len() <= 100
+                && serde_json::from_value::<crate::production::GitCodeCheck>(record.clone())
+                    .is_ok_and(|check| check.observed(obs, receipt, rows).is_ok())
+            {
+                "passed"
+            } else {
+                "unbound"
+            };
+        }
+        let latest = rows.iter().max_by_key(|r| r["run_number"].as_u64());
+        if latest.is_some_and(|r| matches!(r["status"].as_str(), Some("FAILED" | "CANCELED"))) {
             return "failed";
         }
-        return if rows.iter().all(|r| r["status"] == "COMPLETED")
-            && obs["same_sha"] == true
-            && matches!(obs["pipeline_status"].as_str(), Some("success" | "passed"))
-        {
-            "passed"
-        } else {
-            "unknown"
-        };
+        return "unknown";
     }
     if rows.iter().any(|r| {
         matches!(
@@ -437,16 +447,42 @@ mod forge_observations {
     #[test]
     fn gitcode_needs_a_run_and_consistent_pr_state_at_the_current_commit() {
         let sha = "a".repeat(40);
-        let mut v = json!({"ci":[],"pipeline_status":"passed","same_sha":true});
-        assert_eq!(hosted(&v, &sha, "gitcode"), "missing");
+        let ci = json!({"repo":"org/app","sha":sha});
+        let mut v =
+            json!({"ci":[],"pipeline_status":"passed","same_sha":true,"pr":4,"head":"gitfab/test"});
+        assert_eq!(hosted(&v, &ci, "gitcode"), "missing");
         v["ci"] = json!([{"head_sha":sha,"status":"COMPLETED"}]);
-        assert_eq!(hosted(&v, &sha, "gitcode"), "passed");
-        assert_eq!(hosted(&v, &"b".repeat(40), "gitcode"), "unbound");
+        assert_eq!(hosted(&v, &ci, "gitcode"), "unknown");
+        assert_eq!(
+            hosted(&v, &json!({"sha":"b".repeat(40)}), "gitcode"),
+            "unbound"
+        );
+        let run = json!({"workflow_id":"ci","workflow_run_id":"r8","run_number":8,
+             "event":"MR","file_path":".gitcode/workflows/delivery.yml","status":"COMPLETED",
+             "head_sha":sha,"head_branch":"gitfab/test"});
+        v["ci"] = json!([run]);
+        v["gitcode_check"] = json!({"schema":"gitfab.gitcode-check.v1","number":4,
+            "base":"main","repo":"org/app","run":run,"pipeline_status":"passed",
+            "receipt_digest":crate::production::checks::receipt_digest(&ci).unwrap()});
+        assert_eq!(hosted(&v, &ci, "gitcode"), "passed");
+        let mut changed = v.clone();
+        changed["ci"] = json!([run, run]);
+        assert_eq!(hosted(&changed, &ci, "gitcode"), "unbound");
+        changed["ci"][1]["run_number"] = json!(9);
+        changed["ci"][1]["workflow_run_id"] = json!("r9");
+        changed["ci"][1]["status"] = json!("RUNNING");
+        assert_eq!(hosted(&changed, &ci, "gitcode"), "unbound");
+        changed["ci"][1]["run_number"] = json!(7);
+        changed["ci"][1]["status"] = json!("FAILED");
+        assert_eq!(hosted(&changed, &ci, "gitcode"), "passed");
+        changed["gitcode_check"]["receipt_digest"] = json!(crate::digest(&"other").unwrap());
+        assert_eq!(hosted(&changed, &ci, "gitcode"), "unbound");
         v["same_sha"] = json!(false);
-        assert_eq!(hosted(&v, &sha, "gitcode"), "unknown");
+        assert_eq!(hosted(&v, &ci, "gitcode"), "unknown");
         v["same_sha"] = json!(true);
+        v.as_object_mut().unwrap().remove("gitcode_check");
         v["pipeline_status"] = json!(null);
-        assert_eq!(hosted(&v, &sha, "gitcode"), "unknown");
+        assert_eq!(hosted(&v, &ci, "gitcode"), "unknown");
         for (value, expected) in [
             ("FAILED", "failed"),
             ("CANCELED", "failed"),
@@ -454,7 +490,7 @@ mod forge_observations {
             ("RUNNING", "unknown"),
         ] {
             v["ci"][0]["status"] = json!(value);
-            assert_eq!(hosted(&v, &sha, "gitcode"), expected);
+            assert_eq!(hosted(&v, &ci, "gitcode"), expected);
         }
     }
 }

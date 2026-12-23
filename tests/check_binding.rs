@@ -31,3 +31,15 @@ fn rechecks_before_a_review_and_before_publishing() {
 fn reads_only_matching_pr_and_complete_workflow_records() {
     run_class("Observation");
 }
+
+// @spec: check-binding/gitcode
+#[test]
+fn gitcode_needs_the_latest_delivery_run_on_the_exact_pr() {
+    run_class("GitCodeObservation");
+}
+
+// @spec: check-binding/gate
+#[test]
+fn gitcode_verifies_the_run_before_each_independent_action() {
+    run_class("GitCodeLifecycle");
+}

@@ -138,9 +138,13 @@ def _pull(project, number, commit, call):
     return pull
 
 
-def _status(receipt, state):
+def receipt_digest(receipt):
     # The public status has used sorted, ASCII-escaped JSON from its first version.
-    digest = sha(json.dumps(receipt, separators=(",", ":"), sort_keys=True, allow_nan=False).encode())
+    return sha(json.dumps(receipt, separators=(",", ":"), sort_keys=True, allow_nan=False).encode())
+
+
+def _status(receipt, state):
+    digest = receipt_digest(receipt)
     return digest, {
         "context": CONTEXT,
         "state": state,

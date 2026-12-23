@@ -23,7 +23,7 @@ const native = {
   passed: "原生 CI 通过",
   missing: "原生 CI 未回报",
   failed: "原生 CI 失败",
-  unbound: "CI 提交未匹配",
+  unbound: "CI 证据未匹配",
   unknown: "原生 CI 未确定",
 };
 const externalCheck = {
@@ -489,6 +489,12 @@ function proofView(p) {
       ["候选提交", code(c.sha)],
       ["平台快照", time(c.read)],
       ["平台 CI", native[c.native]],
+      ...(c.workflow
+        ? [
+            ["交付流水线", code("delivery.yml · #" + c.workflow.run_number)],
+            ["运行 ID", code(c.workflow.workflow_run_id)],
+          ]
+        : []),
       ...(p.backend === "github" ? [["外部检查", externalCheck[c.external] || "未回报"]] : []),
       ...(c.checkReceipt ? [["回执摘要", code(c.checkReceipt)]] : []),
       ["环境", "Linux x86_64 · agent-spec " + c.agentSpec],
@@ -496,6 +502,11 @@ function proofView(p) {
       ["原始 PRD", code(c.prd)],
     ]),
   );
+  if (p.backend === "gitcode" && !c.workflow) {
+    right.append(
+      note("请在 GitCode 的 PR 中核对当前提交的 delivery.yml 运行记录。只有这次检查和 PR 流水线都通过，才能进入正式审查。"),
+    );
+  }
   if (c.before) {
     right.append(
       note("新增行为对照 · 已在相同基线复现 2 项未实现的行为。"),

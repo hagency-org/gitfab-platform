@@ -111,7 +111,12 @@ async function main() {
       await click(p, "核验证据");
       assert.ok((await p.locator("#detail").textContent()).includes("已验签"));
       if (process.argv.includes("--prepared")) {
-        assert.ok((await p.locator("#detail").textContent()).includes("拒绝无改动提交"));
+        const proof = await p.locator("#detail").textContent();
+        assert.ok(proof.includes("拒绝无改动提交"));
+        if (["DEMO-01", "DEMO-03"].includes(id)) {
+          assert.ok(proof.includes("delivery.yml"));
+          assert.equal(proof.includes("运行 ID"), proof.includes("原生 CI 通过"));
+        }
       }
       await click(p, "查看需求");
       if (process.argv.includes("--prepared")) {

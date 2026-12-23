@@ -1,5 +1,7 @@
 //! Extra invariants for projects delivered from an existing, approved application tree.
 pub(crate) mod checks;
+mod gitcode;
+pub use gitcode::GitCodeCheck;
 pub(crate) mod increments;
 pub(crate) mod modules;
 pub(crate) mod preview;
@@ -160,6 +162,13 @@ impl Run {
         )?;
         let agent = build.agent.as_ref().context("missing implementer")?;
         agent.check_actor(self, "implementer")?;
+        match (self.project.backend.as_str(), review.gitcode_check.as_ref()) {
+            ("gitcode", Some(check)) => {
+                check.reviewed(&self.project.repo, &self.project.branch, build)?;
+            }
+            ("github", None) => {}
+            _ => anyhow::bail!("missing or mismatched platform evidence for review"),
+        }
         ensure!(
             build.checks == "success"
                 && review.checks.as_deref() == Some("success")
@@ -311,12 +320,26 @@ impl Run {
             "release is not bound to the reviewed merge"
         );
         match self.project.backend.as_str() {
-            "github" => checks::check(
-                &link["github_check"],
-                pr["number"].as_u64().context("invalid PR")?,
-                &tests["project_ci"],
-            )?,
-            "gitcode" => ensure!(link.get("github_check").is_none(), "wrong forge check"),
+            "github" => {
+                ensure!(link.get("gitcode_check").is_none(), "wrong forge check");
+                checks::check(
+                    &link["github_check"],
+                    pr["number"].as_u64().context("invalid PR")?,
+                    &tests["project_ci"],
+                )?;
+            }
+            "gitcode" => {
+                ensure!(link.get("github_check").is_none(), "wrong forge check");
+                self.review
+                    .as_ref()
+                    .and_then(|r| r.gitcode_check.as_ref())
+                    .context("missing GitCode review evidence")?
+                    .released(
+                        &link["gitcode_check"],
+                        pr["number"].as_u64().context("invalid PR")?,
+                        &tests["project_ci"],
+                    )?;
+            }
             _ => anyhow::bail!("unsupported production forge"),
         }
         Ok(())

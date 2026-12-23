@@ -74,7 +74,13 @@ fn call(r: &Run, role: &str) -> ModelCall {
 }
 
 fn candidate() -> (Run, Review) {
-    let mut r = request();
+    candidate_for("github")
+}
+
+fn candidate_for(backend: &str) -> (Run, Review) {
+    let (mut c, i) = scoped();
+    c.projects[0].backend = backend.into();
+    let mut r = Run::new(&c, i, 100).unwrap();
     r.advance(&decision(&r), OWNER, "$approved", 110).unwrap();
     r.advance(&Action::Start(Job::Execute), "supervisor", "job-1", 120)
         .unwrap();
@@ -83,7 +89,11 @@ fn candidate() -> (Run, Review) {
         sha: "2".repeat(40),
         report_digest: sha256(b"report"),
         tests_passed: true,
-        pr: "https://example.org/pull/1".into(),
+        pr: if backend == "gitcode" {
+            "https://gitcode.com/team/demo/merge_requests/1".into()
+        } else {
+            "https://example.org/pull/1".into()
+        },
         checks: "pending".into(),
         platform_review: "none".into(),
         branch: format!("gitfab/{}", r.id),
@@ -91,6 +101,7 @@ fn candidate() -> (Run, Review) {
         report: "local-test".into(),
     };
     let review = Review {
+        gitcode_check: None,
         agent: Some(call(&r, "reviewer")),
         checks: Some("success".into()),
         platform_review: Some("none".into()),
@@ -1058,3 +1069,85 @@ fn a_returned_round_must_not_inherit_a_pass_or_issue_a_second_order() {
 mod module_cases;
 mod publication;
 mod space_sync;
+
+// @spec: check-binding/history
+#[test]
+fn gitcode_checks_are_bound_to_review_and_publication() {
+    let (mut r, review) = candidate_for("gitcode");
+    let tests = tests(&r);
+    let original = r.build.as_ref().unwrap().clone();
+    let proof = json!({
+        "schema":"gitfab.gitcode-check.v1", "repo":"team/demo", "number":1, "base":"main",
+        "receipt_digest":checks::receipt_digest(&tests["project_ci"]).unwrap(),
+        "pipeline_status":"passed","run":{
+            "workflow_id":"flow-3","workflow_run_id":"run-8","run_number":8,
+            "head_sha":original.sha,"head_branch":original.branch,
+            "file_path":".gitcode/workflows/delivery.yml","status":"COMPLETED","event":"MR"
+        }
+    });
+    let accept = |r: &mut Run, proof: Value| {
+        let mut verdict = json!(review);
+        verdict["gitcode_check"] = proof;
+        let reviewed = Action::Reviewed(serde_json::from_value(verdict).unwrap());
+        r.advance(&reviewed, "supervisor", "review", 150)
+    };
+    assert!(
+        accept(&mut r.clone(), Value::Null).is_err(),
+        "a PR summary alone reached approval"
+    );
+    for (pointer, bad) in [
+        ("/number", json!(2)),
+        ("/repo", json!("some/other")),
+        ("/base", json!("other")),
+        ("/pipeline_status", json!("failed")),
+        ("/run/file_path", json!(".gitcode/workflows/other.yml")),
+        ("/run/event", json!("Manual")),
+        ("/run/status", json!("RUNNING")),
+        ("/run/head_sha", json!("9".repeat(40))),
+        ("/run/head_branch", json!("gitfab/other")),
+        ("/run/workflow_run_id", json!("")),
+        ("/receipt_digest", json!("bad")),
+    ] {
+        let mut bad_proof = proof.clone();
+        *bad_proof.pointer_mut(pointer).unwrap() = bad;
+        assert!(
+            accept(&mut r.clone(), bad_proof).is_err(),
+            "approved {pointer}"
+        );
+    }
+    accept(&mut r, proof.clone()).unwrap();
+    let pr = json!({"number":1,"headSha":original.sha,"url":original.pr});
+    let link = json!({
+        "number":1,"headSha":original.sha,"head":original.branch,"base":"main","merged":true,
+        "sourceRepo":"team/demo","targetRepo":"team/demo","mergeSha":"4".repeat(40),
+        "targetSha":"4".repeat(40),"tree":tests["project_ci"]["tree"],
+        "source_digest":tests["project_ci"]["source_digest"],"project":r.project.id,
+        "baseline":r.project.baseline,"spec_digest":r.spec.digest,"report_digest":original.report_digest,
+        "checks":"success","review":"none","gitcode_check":proof
+    });
+    r.check_integration(&pr, &link, &tests).unwrap();
+    let mut rerun = link.clone();
+    rerun["gitcode_check"]["run"]["run_number"] = json!(9);
+    rerun["gitcode_check"]["run"]["workflow_run_id"] = json!("run-9");
+    r.check_integration(&pr, &rerun, &tests).unwrap();
+    let mut wrong = link.clone();
+    wrong["github_check"] = json!({});
+    assert!(r.check_integration(&pr, &wrong, &tests).is_err());
+    for (pointer, bad) in [
+        ("", Value::Null),
+        ("/receipt_digest", json!(sha256(b"other"))),
+        ("/run/workflow_id", json!("other-workflow")),
+        ("/run/workflow_run_id", json!("run-9")),
+        ("/run/run_number", json!(7)),
+        ("/run/head_sha", json!("a".repeat(40))),
+        ("/pipeline_status", json!("pending")),
+        ("/run/status", json!("FAILED")),
+    ] {
+        let mut wrong = link.clone();
+        *wrong["gitcode_check"].pointer_mut(pointer).unwrap() = bad;
+        assert!(
+            r.check_integration(&pr, &wrong, &tests).is_err(),
+            "released {pointer}"
+        );
+    }
+}

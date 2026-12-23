@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """One durable worker operation. No interactive shell and no trust in task-supplied paths."""
 
 import fcntl
@@ -16,17 +15,20 @@ import time
 from pathlib import Path
 from urllib.parse import urlencode
 
-from forge_state import checked_merge, observe_pull, production_ready
 import delivery_checks
-import production
 import project_ci
 import publication
-import runner_link
 import recovery
+import runner_link
+from check_observation import gitcode_confirm, verify_progress
+from forge_state import checked_merge, observe_pull, production_ready
 from inventory import graph
-from order_checks import OrderError, toolchain, verify as verify_order
+from order_checks import OrderError, toolchain
+from order_checks import verify as verify_order
 from scaffold import inspect_tree, pending_prd, test_fixture_layer
 from setup import REPO, fixture_digest, sha
+
+import production
 
 
 def configure(home, binary, current, config):
@@ -130,7 +132,7 @@ def scrub_output(data):
 
 def run(*cmd, cwd=None, data=None, ok=(0,), env=None, timeout=600):
     proc = subprocess.run(
-        [str(s) for s in cmd], input=data, cwd=cwd, env=env or ENV, capture_output=True, timeout=timeout
+        [str(s) for s in cmd], input=data, cwd=cwd, env=env or ENV, capture_output=True, timeout=timeout, check=False
     )
     if proc.returncode not in ok:
         with LOG.open("ab") as log:
@@ -351,6 +353,7 @@ COPY --from=tests /passed /
             ],
             env=ENV,
             input=template.encode(),
+            check=False,
             capture_output=True,
             timeout=600,
         )
@@ -664,28 +667,40 @@ def validate_build():
 def review():
     tests, diff = validate_build()
     b = RUN["build"]
-    binding = dict(spec_digest=RUN["spec"]["digest"], sha=b["sha"], report_digest=b["report_digest"])
+    binding = {"spec_digest": RUN["spec"]["digest"], "sha": b["sha"], "report_digest": b["report_digest"]}
     checks = b["checks"]
     platform_review = b["platform_review"]
+    native = None
     if LIVE:
         pull = json.loads((OUT / f"comparison-{ROUND}.json").read_text())
         for wait in (0, 2, 4, 8, 12, 15):
             time.sleep(wait)
             remote = forge("checks", pull["number"], allow_failure=True)
             current = forge("review", pull["number"], allow_failure=True)
+            if PRODUCTION:
+                require(remote["number"] == current["number"] == pull["number"], "wrong PR")
             require(remote["headSha"] == b["sha"] == current["headSha"], "upstream PR changed")
             checks = remote["checks"]
             platform_review = current["review"]
             if checks != "pending" and (not PRODUCTION or checks != "none"):
                 break
+        if PRODUCTION and BACKEND == "gitcode" and tests["passed"] and production_ready(checks, platform_review):
+            native = gitcode_confirm(
+                PROJECT, pull["number"], BRANCH, b["sha"], tests["project_ci"], merged=False
+            )
+            if native is None:
+                checks = "pending"
         binding.update(checks=checks, platform_review=platform_review)
     if not tests["passed"] or checks == "failure" or platform_review == "changes_requested":
         reason = "冻结测试或平台审查未通过，请核对测试报告并修改。"
         if tests.get("mdcheck_probe", {}).get("failed"):
             reason = "补充容器测试未通过，请核对 mdcheck_probe 中列出的具体用例。"
-        decision = dict(verdict="reject", reason=reason)
+        decision = {"verdict": "reject", "reason": reason}
     elif checks == "pending" or (PRODUCTION and not production_ready(checks, platform_review)):
-        decision = dict(verdict="blocked", reason="等待平台检查完成。")
+        message = "等待平台检查完成。"
+        if PRODUCTION and BACKEND == "gitcode":
+            message = "请核对 GitCode 当前提交的 delivery.yml 运行记录和 PR 状态。检查通过后，在原讨论串请求恢复审查。"
+        decision = {"verdict": "blocked", "reason": message}
     elif LIVE:
         if PRODUCTION and BACKEND == "github":
             delivery_checks.confirm(
@@ -707,11 +722,14 @@ def review():
             decision = {k: decision[k] for k in ["verdict", "reason", "agent"]}
     else:
         require(diff and tests["exit_code"] == 0 and tests["blackbox"]["ok"], "fixture check incomplete")
-        decision = dict(
-            verdict="approve",
-            reason="隔离演练的规则审查已核对差异、锁定测试与黑盒报告。尚未使用独立模型。",
-        )
+        decision = {
+            "verdict": "approve",
+            "reason": "隔离演练的规则审查已核对差异、锁定测试与黑盒报告。尚未使用独立模型。",
+        }
     result = dict(**decision, **binding)
+    if native is not None:
+        # The worker owns this observation. Never ask the model to supply or echo it.
+        result["gitcode_check"] = native
     write(OUT / f"review-{ROUND}.json", result)
     return result
 
@@ -790,6 +808,12 @@ def release():
                 merge["github_check"] = delivery_checks.confirm(
                     PROJECT, pull["number"], BRANCH, commit, tests["project_ci"], merged=True
                 )
+            elif PRODUCTION and BACKEND == "gitcode":
+                native = gitcode_confirm(
+                    PROJECT, pull["number"], BRANCH, commit, tests["project_ci"], merged=True
+                )
+                verify_progress(RUN["review"].get("gitcode_check"), native)
+                merge["gitcode_check"] = native
             # Only the validated public projection crosses the forge boundary.
             with tempfile.TemporaryDirectory(dir=OUT) as stage:
                 notes = Path(stage) / "notes.md"
@@ -814,13 +838,13 @@ def release():
         names.extend(
             [f"tests-{i}.json", f"review-{i}.json", f"changes-{i}.diff", f"comparison-{i}.json"]
         )
-    return dict(
-        tag=TAG,
-        sha=commit,
-        url=url,
-        archive_digest=digest,
-        files={name: sha((OUT / name).read_bytes()) for name in names},
-    )
+    return {
+        "tag": TAG,
+        "sha": commit,
+        "url": url,
+        "archive_digest": digest,
+        "files": {name: sha((OUT / name).read_bytes()) for name in names},
+    }
 
 
 def remote_deploy(rollback, *, restore=False):
@@ -977,16 +1001,16 @@ def deploy(rollback, *, staged=None, restore=False):
     write(OUT / (prefix + "receipt.json"), d)
     for suffix in ("", ".sha256", ".sig"):
         shutil.copyfile(Path(str(sbom) + suffix), OUT / (prefix + sbom.name + suffix))
-    return dict(
-        tag=d["tag"],
-        sha=d["commit_sha"],
-        image=d["image_digest"],
-        image_ref=d["image_ref"],
-        sbom_digest=d["sbom_digest"],
-        receipt_id=d["release_id"],
-        healthy=True,
-        previous=current[-2]["tag"] if len(current) > 1 else None,
-    )
+    return {
+        "tag": d["tag"],
+        "sha": d["commit_sha"],
+        "image": d["image_digest"],
+        "image_ref": d["image_ref"],
+        "sbom_digest": d["sbom_digest"],
+        "receipt_id": d["release_id"],
+        "healthy": True,
+        "previous": current[-2]["tag"] if len(current) > 1 else None,
+    }
 
 
 def main():

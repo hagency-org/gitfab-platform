@@ -62,7 +62,23 @@ fn parse_result(store: &Store, run: &Run, job: Job, bytes: &[u8]) -> Result<Acti
             }
             Action::Built(b)
         }
-        Job::Review => Action::Reviewed(serde_json::from_slice(bytes)?),
+        Job::Review => {
+            let review: crate::domain::Review = serde_json::from_slice(bytes)?;
+            if let Some(check) = &review.gitcode_check {
+                ensure!(
+                    run.project.production.is_some() && run.project.backend == "gitcode",
+                    "unexpected GitCode evidence"
+                );
+                let report = fs::read(dir.join(format!("tests-{}.json", run.round)))?;
+                ensure!(
+                    sha256(&report) == review.report_digest,
+                    "reviewed report changed"
+                );
+                let tests: Value = serde_json::from_slice(&report)?;
+                check.bind_receipt(&tests["project_ci"])?;
+            }
+            Action::Reviewed(review)
+        }
         Job::Release => {
             let r: crate::domain::Release = serde_json::from_slice(bytes)?;
             ensure!(

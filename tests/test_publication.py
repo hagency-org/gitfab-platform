@@ -167,6 +167,14 @@ def worker(
         stub(patch.object(job, "materialize"))
         stub(patch.object(job.delivery_checks, "publish"))
         stub(patch.object(job.delivery_checks, "confirm", return_value={"status_id": 76}, create=True))
+        if production and backend == "gitcode":
+            native = {
+                "pipeline_status": "passed",
+                "run": {"workflow_id": "ci", "workflow_run_id": "run-1", "run_number": 1},
+                "receipt_digest": sha(b"receipt"),
+            }
+            run["review"]["gitcode_check"] = native
+            stub(patch.object(job, "gitcode_confirm", return_value=native))
         stub(patch.object(job.delivery_checks, "validate", return_value="success"))
         stub(patch.object(job, "checked_merge", return_value={"verified": True}))
         for n in range(round_no):

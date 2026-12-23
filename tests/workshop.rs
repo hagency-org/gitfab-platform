@@ -124,6 +124,7 @@ fn build(round: u8) -> Build {
 fn reviewed(run: &Run, verdict: Decision) -> Review {
     let b = run.build.as_ref().unwrap();
     Review {
+        gitcode_check: None,
         agent: None,
         checks: None,
         platform_review: None,

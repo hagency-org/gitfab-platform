@@ -1,4 +1,4 @@
-"""Read a candidate PR and its checks. Writes only a bounded summary to stdout."""
+"""Read a PR and its checks. The board and the GitCode release worker share one read path."""
 
 import argparse
 import json
@@ -14,6 +14,9 @@ import delivery_checks as checks
 
 import production
 from production import SLUG, require
+
+DELIVERY = ".gitcode/workflows/delivery.yml"
+IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def read(backend, repo, tail):
@@ -40,7 +43,7 @@ def read(backend, repo, tail):
     return json.loads(payload)
 
 
-def runs(data, sha, backend):
+def runs(data, sha, backend, branch):
     records = data["workflow_runs"]
     require(
         type(data["total_count"]) is int
@@ -56,6 +59,24 @@ def runs(data, sha, backend):
         item = {"head_sha": sha, "status": row["status"]}
         if backend == "github":
             item["conclusion"] = row.get("conclusion")
+        else:
+            # A push, a manual dispatch or another workflow cannot stand in for a PR run.
+            expected = {"event": "MR", "file_path": DELIVERY, "head_branch": branch}
+            if any(k in row and row[k] != v for k, v in expected.items()):
+                continue
+            ids = ("workflow_id", "workflow_run_id")
+            seq = row.get("run_number")
+            if (
+                expected.keys() <= row.keys()
+                and all(
+                    isinstance(row.get(k), str) and IDENTIFIER.fullmatch(row[k])
+                    for k in ids
+                )
+                and type(seq) is int
+                and 0 < seq < 2**63
+            ):
+                item.update(expected, run_number=seq, **{key: row[key] for key in ids})
+            # Keep the status for diagnostics when a record is incomplete. It cannot pass.
         for key in ("status", "conclusion"):
             if key == "status" or item.get(key) is not None:
                 require(
@@ -66,14 +87,48 @@ def runs(data, sha, backend):
     return result
 
 
-def snapshot(project, number, branch, receipt, fetch):
+def gitcode_proof(observation, receipt):
+    """Project the unambiguous latest MR run. Never rely on API ordering."""
+    rows = observation["ci"]
+    if not rows or observation["pipeline_status"] not in {"success", "passed"}:
+        return None
+    if (
+        any("run_number" not in row for row in rows)
+        or len({r["workflow_id"] for r in rows}) != 1
+        or len({r["workflow_run_id"] for r in rows}) != len(rows)
+        or len({r["run_number"] for r in rows}) != len(rows)
+    ):
+        return None
+    current = max(rows, key=lambda row: row["run_number"])
+    if current["status"] != "COMPLETED":
+        return None
+    return {
+        "schema": "gitfab.gitcode-check.v1",
+        "repo": observation["slug"],
+        "number": observation["pr"],
+        "base": observation["target"],
+        "pipeline_status": observation["pipeline_status"],
+        "run": current,
+        "receipt_digest": checks.receipt_digest(receipt),
+    }
+
+
+def snapshot(project, number, branch, receipt, fetch, *, commit=None, target="main"):
     backend = project["backend"]
-    slug, commit = project["repo"], project["baseline"]
+    slug = project["repo"]
+    if commit is None:
+        commit = project["baseline"]
     require(
         backend in {"github", "gitcode"} and SLUG.fullmatch(slug), "invalid project"
     )
     require(
-        type(number) is int and number > 0 and branch and branch != "main", "invalid PR"
+        type(number) is int
+        and number > 0
+        and branch
+        and target
+        and branch != target
+        and production.SHA.fullmatch(commit),
+        "invalid PR",
     )
 
     def get(repo, tail):
@@ -87,7 +142,7 @@ def snapshot(project, number, branch, receipt, fetch):
             and row["number"] == number
             and row["head"]["sha"] == commit
             and row["head"]["ref"] == branch
-            and row["base"]["ref"] == "main"
+            and row["base"]["ref"] == target
             and all(
                 row[end]["repo"]["full_name"].lower() == slug.lower()
                 for end in ("head", "base")
@@ -112,7 +167,7 @@ def snapshot(project, number, branch, receipt, fetch):
         "platform": backend,
         "slug": slug,
         "pr": number,
-        "target": "main",
+        "target": target,
         "url": f"https://{backend}.com/{slug}/{path}/{number}",
         "head_confirmed": True,
         "sha": commit,
@@ -141,7 +196,11 @@ def snapshot(project, number, branch, receipt, fetch):
     else:
         query = "pull_request_id=" + str(number)
         listing = get(slug, "/pulls?state=all&per_page=100")
-        match = [row for row in listing if row["number"] == number]
+        match = [
+            row
+            for row in listing
+            if type(row["number"]) is int and row["number"] == number
+        ]
         require(
             len(match) == 1 and match[0]["head"]["sha"] == commit,
             "stale GitCode PR listing",
@@ -154,11 +213,65 @@ def snapshot(project, number, branch, receipt, fetch):
         result.update(same_sha=True, pipeline_status=pipeline)
 
     result["ci"] = runs(
-        get(slug, f"/actions/runs?{query}&per_page=100"), commit, backend
+        get(slug, f"/actions/runs?{query}&per_page=100"), commit, backend, branch
     )
     require(identity() == (state, merged), "pull request changed during observation")
+    if backend == "gitcode":
+        result["head"] = branch
+        proof = gitcode_proof(result, receipt)
+        if proof:
+            result["gitcode_check"] = proof
     result["last_read"] = datetime.now().astimezone().isoformat(timespec="seconds")
     return result
+
+
+def gitcode_confirm(project, number, branch, commit, receipt, *, merged, fetch=read):
+    """Confirm live GitCode evidence for a previously validated Linux receipt."""
+    require(
+        project["backend"] == "gitcode"
+        and type(merged) is bool
+        and receipt["repo"] == project["repo"]
+        and receipt["project"] == project["id"]
+        and receipt["sha"] == commit
+        and receipt["verified"] is True
+        and type(receipt["exit_code"]) is int
+        and receipt["exit_code"] == 0,
+        "not a successful GitCode project receipt",
+    )
+    result = snapshot(
+        project, number, branch, receipt, fetch, commit=commit, target=project["branch"]
+    )
+    require(
+        result["state"] == ("merged" if merged else "open")
+        and result["merged"] is merged,
+        "GitCode PR is not in the required state",
+    )
+    return result.get("gitcode_check")
+
+
+def verify_progress(before, after):
+    """Permit a successful rerun, never a regression or a changed run with the same number."""
+    require(before and after, "missing GitCode delivery run")
+    first, last = before["run"], after["run"]
+    # The caller obtained 'after' directly from the verified PR. Check every
+    # immutable field of the stored review against that fresh projection.
+    comparable = dict(
+        first, run_number=last["run_number"], workflow_run_id=last["workflow_run_id"]
+    )
+    require(
+        before["pipeline_status"] in {"success", "passed"}
+        and after["pipeline_status"] in {"success", "passed"}
+        and dict(before, run=comparable, pipeline_status=after["pipeline_status"])
+        == after
+        and (
+            first == last
+            or (
+                first["run_number"] < last["run_number"]
+                and first["workflow_run_id"] != last["workflow_run_id"]
+            )
+        ),
+        "GitCode delivery run changed or regressed",
+    )
 
 
 def observe(code, project, number, branch, receipt, image, *, fetch=read):
