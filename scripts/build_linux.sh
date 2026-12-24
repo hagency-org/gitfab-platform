@@ -4,13 +4,13 @@ set -eu
 umask 077
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-# Keep the build inputs in sync with src/checklist.rs and src/production/increments.rs.
-# The rest of acceptance/ may contain private runs. Never send the entire directory.
-set -- acceptance/worksheet.json acceptance/increments/http.inc
+# Only include the inputs required by the checklist, increments and browser verifier.
+# Both acceptance/ and tests/ may contain private data from other runs.
+set -- acceptance/worksheet.json acceptance/increments/http.inc tests/workshop.rs tests/ledger-reimport.cjs
 for id in 01 02 03 04 05; do
     set -- "$@" "acceptance/increments/DEMO-$id.md" "acceptance/increments/DEMO-$id.inc"
 done
-for dir in acceptance acceptance/increments; do
+for dir in acceptance acceptance/increments tests; do
     if [ -L "$dir" ]; then
         echo "Refusing linked directory $dir" >&2
         exit 1
@@ -29,7 +29,7 @@ rust='rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db12
 # Cargo verifies the vendored checksums against the frozen lock again inside the offline builder.
 cargo vendor --locked --versioned-dirs var/vendor-linux >var/vendor-local.toml
 export COPYFILE_DISABLE=1
-tar -c -f - Cargo.toml Cargo.lock crates src ui tests/workshop.rs "$@" var/vendor-linux var/vendor-local.toml |
+tar -c -f - Cargo.toml Cargo.lock crates src ui "$@" var/vendor-linux var/vendor-local.toml |
 docker run --rm -i --platform linux/amd64 --network none --cpus=3 --memory=2200m \
     --mount "type=bind,src=$output,dst=/out" \
     --mount type=volume,src=gitfab-workshop-rust-linux-amd64-v1,dst=/cargo-target \
@@ -47,6 +47,7 @@ docker run --rm -i --platform linux/amd64 --network none --cpus=3 --memory=2200m
         /cargo-target/release/gitfab check-manifest --help | grep -q -- "--keys"
         /cargo-target/release/gitfab manifest --help | grep -q -- "--workshop-key"
         /cargo-target/release/gitfab-platform check --help | grep -q -- "--anchors"
+        /cargo-target/release/gitfab-platform browser-check --help | grep -q -- "--dry-run"
         for bin in gitfab gitfab-platform gitfab-forge gitfab-runner; do
             /cargo-target/release/$bin --help >/dev/null
             install -m 755 -o "$OUTPUT_UID" -g "$OUTPUT_GID" "/cargo-target/release/$bin" "/out/$bin"

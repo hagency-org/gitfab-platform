@@ -341,6 +341,8 @@ pub struct Run {
     pub round: u8,
     pub build: Option<Build>,
     pub review: Option<Review>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_hold: Option<crate::production::recheck::Hold>,
     pub release: Option<Release>,
     pub deployment: Option<Deployment>,
     pub rollback: Option<Deployment>,
@@ -381,6 +383,7 @@ pub enum Action {
     Start(Job),
     Built(Build),
     Reviewed(Review),
+    BrowserCheck(Box<crate::production::recheck::Evidence>),
     Released(Release),
     Deployed(Deployment),
     Reverted(Deployment),
@@ -399,7 +402,12 @@ impl Change {
     pub fn created() -> Self {
         Self::new("intake", "succeeded", "task_created", 1)
     }
-    fn new(phase: &'static str, status: &'static str, action: &'static str, delta: i64) -> Self {
+    pub(crate) fn new(
+        phase: &'static str,
+        status: &'static str,
+        action: &'static str,
+        delta: i64,
+    ) -> Self {
         Self {
             phase,
             status,
@@ -564,6 +572,7 @@ impl Run {
             round: 0,
             build: None,
             review: None,
+            browser_hold: None,
             release: None,
             deployment: None,
             rollback: None,
@@ -584,6 +593,13 @@ impl Run {
     /// # Errors
     /// Rejects a missing, failed or stale build, review, or approval.
     pub fn confirm_build(&self) -> Result<()> {
+        ensure!(
+            self.browser_hold.is_none(),
+            "waiting for the browser regression check"
+        );
+        self.confirm_review()
+    }
+    pub(crate) fn confirm_review(&self) -> Result<()> {
         let build = self.build.as_ref().context("missing build")?;
         let review = self.review.as_ref().context("missing review")?;
         ensure!(
@@ -826,6 +842,16 @@ impl Run {
         } else {
             ensure!(b.agent.is_none(), "unexpected room implementation");
         }
+        if self.browser_hold.is_some() {
+            let previous = self.build.as_ref().context("missing previous candidate")?;
+            ensure!(
+                b.sha != previous.sha
+                    && b.report_digest != previous.report_digest
+                    && b.pr == previous.pr
+                    && b.branch == previous.branch,
+                "browser rework requires a new tested commit on the original PR"
+            );
+        }
         if let Some(plan) = self.review.as_ref().and_then(|r| r.integration.as_ref()) {
             let previous = self.build.as_ref().context("missing previous build")?;
             ensure!(
@@ -906,9 +932,16 @@ impl Run {
         self.review = Some(review.clone());
         let status = match review.verdict {
             Decision::Approve => {
-                self.confirm_build()?;
+                self.confirm_review()?;
                 self.stage = if self.ui_order() {
                     S::UiReviewed
+                } else if self.browser_hold.is_some() {
+                    self.retry = None;
+                    self.reason = Some(
+                        "本轮独立审查通过。待原浏览器用例在新镜像上复测通过后再合入并请求发布。"
+                            .to_owned(),
+                    );
+                    S::Manual
                 } else if self.project.production.is_some() {
                     self.retry = Some(Job::Release);
                     self.reason = Some("独立审查通过。请合入此 PR，再在原讨论串请求恢复发布。工坊将核对合入记录和文件内容。".to_owned());
@@ -1083,6 +1116,7 @@ impl Run {
             }
             Action::Built(b) => next.on_built(b)?,
             Action::Reviewed(review) => next.on_reviewed(review)?,
+            Action::BrowserCheck(evidence) => evidence.apply(&mut next, actor, source)?,
             Action::Released(release) => next.on_released(release)?,
             Action::Deployed(d) => next.on_deployed(d)?,
             Action::Reported => {

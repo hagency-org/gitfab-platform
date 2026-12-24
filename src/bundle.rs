@@ -206,6 +206,11 @@ fn check_history(files: &Files, run: &Run, ring: &Keyring, history: &[Value]) ->
         let state: Value = serde_json::from_str(line)?;
         let now: Run = serde_json::from_value(state["state"].clone())?;
         check_context(&now, run, n)?;
+        if let Some(observation) = state["operation"].get("browser_check") {
+            let evidence: crate::production::recheck::Evidence =
+                serde_json::from_value(observation.clone())?;
+            evidence.verify_report(get(files, &format!("tests-{}.json", evidence.round()))?)?;
+        }
         let output = digest(&state)?;
         let t = iter.next().context("missing task event")?;
         let m = iter.next().context("missing memory event")?;

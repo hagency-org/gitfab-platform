@@ -248,6 +248,7 @@ impl Run {
                 S::ReviewReady => ("todo", "等待独立审查"),
                 S::Reviewing => ("in_review", "审查中"),
                 S::Manual if self.retry == Some(Job::Review) => ("blocked", "待核实审查"),
+                S::Manual if self.browser_hold.is_some() && self.confirm_review().is_ok() => passed,
                 S::Manual if self.retry.is_none() => ("blocked", "已退回两次，停止派工"),
                 S::Queued | S::Executing => idle,
                 _ if current.is_some()
@@ -268,6 +269,13 @@ impl Run {
                 S::RollbackReady | S::RollingBack => ("in_progress", "回退中"),
                 S::RolledBack => ("blocked", "已回退至旧版"),
                 S::RestoreReady | S::Restoring => ("in_progress", "重新上线中"),
+                S::Manual if let Some(hold) = &self.browser_hold => {
+                    if current.is_some_and(|b| b.sha == hold.sha) {
+                        ("blocked", "浏览器复测未通过，停止派工")
+                    } else {
+                        ("blocked", "等待浏览器复测")
+                    }
+                }
                 S::Manual => match self.retry {
                     Some(Job::Release) => ("blocked", "等待合入与发布复核"),
                     Some(Job::Deploy | Job::Rollback | Job::Restore) => {

@@ -124,6 +124,12 @@ fn upstream_ledger_preserves_approved_versions_and_rejects_partial_delivery() {
     python_checks("tests/test_ledger_input.py", "LedgerInput");
 }
 
+// @spec: browser-regression/collector
+#[test]
+fn ledger_browser_collector_requires_pinned_reports_and_original_signed_memory() {
+    python_checks("tests/test_ledger_browser.py", "LedgerBrowser");
+}
+
 // @spec: monitoring/display
 #[test]
 fn status_widgets_distinguish_awaiting_work_from_observed_processing() {

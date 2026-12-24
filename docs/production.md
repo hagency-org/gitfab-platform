@@ -167,6 +167,8 @@ python3 -B scripts/courier.py export --home "$COORD" --bin-dir "$BIN" > "$WORK/w
 
 DEMO-02 可以把签名的 [Chromium 复验](task-browser.md)作为独立审查的前置条件。先在工作站固定观察公钥，并在测试结束与领取审查任务之间留出采集时间。
 
+DEMO-05 合入前，使用[签名账本输入](ledger-input.md)执行[「再次导入」浏览器复验](ledger-browser.md)。已登记的浏览器故障须经新提交、新镜像、独立审查和同条件复测解除。合入和发布仍须分别核对。
+
 协调账号接收工作空间内的项目请求、同步看板并协调角色。项目确认人用自己的账号决定 Spec 是否生效，两者分别核对关键记录。工作空间关联一个 Hagency 项目。服务发现这个 Space 中符合条件的频道，按原频道、原讨论串返回结果，无需为每个频道建立一套配置。
 
 使用 `gitfab-platform --home "$COORD" access` 读取当前配置的接入情况。也可将 `--access` 加到上面的 `live_setup.py` 命令，用尚未创建的临时目录做同样的核对。两个命令均不下发任务。`roster --all` 用于本机选择候选，其输出包含成员信息，勿放入交付目录。

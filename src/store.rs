@@ -301,7 +301,10 @@ impl Store {
         }
         let mut run = read_run(&tx, id)?;
         ensure!(run.version == version, "revision conflict");
-        if matches!(action, Action::Start(_) | Action::Reported) {
+        if matches!(
+            action,
+            Action::Start(_) | Action::Reported | Action::BrowserCheck(_)
+        ) {
             ensure!(!is_pending(&tx, id)?, "waiting for Hagency readback");
             if run.module_plan.is_some() {
                 let parent: String =
@@ -318,13 +321,20 @@ impl Store {
         }
         if matches!(
             action,
-            Action::Start(_) | Action::Human(_) | Action::Built(_) | Action::Reviewed(_)
+            Action::Start(_)
+                | Action::Human(_)
+                | Action::Built(_)
+                | Action::Reviewed(_)
+                | Action::BrowserCheck(_)
         ) {
             run.check_order(self.config.agents(), self.config.review_room())?;
             ensure!(!self.config.ui_only() || run.ui_order(), "UI-only profile");
         }
         if matches!(action, Action::Human(_)) {
             ensure!(actor == self.config.owner, "wrong approver");
+        }
+        if let Action::BrowserCheck(check) = &action {
+            check.verify_local(&self.home, &run)?;
         }
         let now = now_ms();
         self.record_fleet(&tx, &run, &action, now)?;
@@ -405,7 +415,7 @@ impl Store {
             "git_backend":run.project.backend,"repo_ref":run.project.repo,"baseline_sha":run.project.baseline,
             "spec_ref":run.spec.digest,"spec_revision":run.spec.revision,"phase":c.phase,"status":c.status,"actor_id":actor,
             "input_digest":input,"output_digest":output,"artifact_refs":links,"request_id":request,"signature":null,
-            "round":if c.action=="reviewer_verdict" && run.stage==Stage::Queued {run.round-1} else {run.round},
+            "round":if matches!(c.action, "reviewer_verdict" | "browser_failed") && run.stage==Stage::Queued {run.round-1} else {run.round},
             "modules":run.modules});
         if run.module_plan.is_some() {
             task["modules"] = json!(run.module_cards());

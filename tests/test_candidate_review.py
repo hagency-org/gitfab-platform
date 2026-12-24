@@ -18,6 +18,33 @@ from runner_link import encode
 
 
 class EditScope(unittest.TestCase):
+    def test_signed_reimport_feedback_limits_repair_without_hiding_the_review_diff(self):
+        order = {"ui": False, "agents": {"implementer": "a", "reviewer": "b"}, "review_room": "other"}
+        run = {
+            "project": {"id": "DEMO-05", "production": True}, "round": 1,
+            "input": {"room": "original"}, "order": order,
+            "browser_hold": {"sha": "a" * 40, "image": "img", "probe": "hash",
+                             "samples": [{"after": [1, 1]}], "signer": "private"},
+        }
+        current = {"src/main.rs": "core" * 12000, "src/app.js": "ui", "src/increment.rs": "test"}
+        ask = room_jobs.responder(None, None, run, None)
+        impl = {"role": "implementer", "room": {"mxid": "a", "room": "original"}}
+        review = {"role": "reviewer", "room": {"mxid": "b", "room": "other"}}
+        with patch.object(room_jobs, "rpc") as rpc:
+            rpc.return_value = ({"edits": [{"path": "src/app.js"}]}, impl)
+            ask("implementer", {"current": current})
+            data = rpc.call_args.args[-1]
+            self.assertLess(len(encode(data)), 46000)
+            self.assertNotIn("signer", data["browser_regression"])
+            self.assertNotIn("src/main.rs", data["current"])
+            self.assertIn("src/main.rs", current)
+            rpc.return_value = ({"edits": [{"path": "src/main.rs"}]}, impl)
+            with self.assertRaisesRegex(OrderError, "edit_protected"):
+                ask("implementer", {"current": current})
+            rpc.return_value = ({}, review)
+            ask("reviewer", {"diff": "complete diff"})
+            self.assertEqual(rpc.call_args.args[-1]["diff"], "complete diff")
+
     def test_read_only_scaffold_is_not_an_instruction_to_edit_it(self):
         for path in EDITABLE:
             self.assertIn(path, increment.IMPLEMENT)

@@ -54,7 +54,7 @@ export PYTHONDONTWRITEBYTECODE=1
 
 在独立的 Linux x86_64 构建机上，从干净的源码目录运行 `sh scripts/build_linux.sh`。脚本使用 Cargo 和 Docker，需要能取得锁定的依赖和脚本中指定的 Rust 镜像。镜像与依赖已经缓存时，可设置 `CARGO_NET_OFFLINE=true`。容器编译时关闭网络。
 
-脚本从 `acceptance/` 取出 `worksheet.json`、`increments/http.inc`，以及 DEMO-01 至 DEMO-05 各自的 `.md` 和 `.inc`。缺文件或链接到别处时，从同一提交恢复这些输入再重试。`dist/linux-amd64/bin/` 应含 `gitfab`、`gitfab-platform`、`gitfab-forge` 和 `gitfab-runner`。用 `--help` 逐个检查。需要运营大屏、交付看板或连接工具时，按上节编译整个工作区。
+脚本从 `acceptance/` 取出 `worksheet.json`、`increments/http.inc`，以及 DEMO-01 至 DEMO-05 各自的 `.md` 和 `.inc`。它还读取 `tests/workshop.rs` 和 `tests/ledger-reimport.cjs`，后者用于固定[浏览器复测](ledger-browser.md)的脚本摘要。缺文件或链接到别处时，从同一提交恢复这些输入再重试。`dist/linux-amd64/bin/` 应含 `gitfab`、`gitfab-platform`、`gitfab-forge` 和 `gitfab-runner`。用 `--help` 逐个检查。需要运营大屏、交付看板或连接工具时，按上节编译整个工作区。
 
 ## 2. 新建隔离环境
 

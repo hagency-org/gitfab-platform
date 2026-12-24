@@ -5,6 +5,7 @@ pub use gitcode::GitCodeCheck;
 pub(crate) mod increments;
 pub(crate) mod modules;
 pub(crate) mod preview;
+pub mod recheck;
 use crate::{
     Config, Mode, digest,
     domain::{Build, Review, Run, validate_text},

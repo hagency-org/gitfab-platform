@@ -37,6 +37,8 @@ python3 -B scripts/ledger_input.py --manifest "$PLAN" --keys "$KEYS" \
 
 只有核验完毕才将临时结果改名为新目录。目录内含保留原始签名字节的 `events.jsonl`、`workshop.pub`、仅供核对账本输出的 `expected.json` 和批次判定 `report.json`。后者保留来源指纹、提交、PR 地址摘要、版本和镜像。事件可能含贡献者身份。清单和输出均留在受控目录，不提交到仓库。
 
+输出也可用于[发布前浏览器复验](ledger-browser.md)。部分输入只用于复现和复测同一问题，正式交付仍要求完整清单。
+
 ## 验收条件
 
 - 每份快照用固定公钥执行 `gitfab-platform check <包> --index <索引> --keys <公钥目录> --anchors <读回记录>`。任务必须为正式完成状态，请求与批准人对应同一任务，审批事件绑定清单中的最终 Spec，审查通过，回退与恢复健康且恢复到原镜像。

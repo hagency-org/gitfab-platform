@@ -93,6 +93,11 @@ fn text(value: &Value) -> Value {
 }
 
 fn tool(operation: &Value) -> Value {
+    if let Some(evidence) = operation.get("browser_check") {
+        let r = &evidence["receipt"];
+        return json!({"name":"browser_check","sha":r["sha"],"image":r["image"],
+            "report_digest":r["report"],"probe":r["probe"],"samples":r["samples"]});
+    }
     let built = &operation["built"];
     let review = &operation["reviewed"];
     if !built.is_null() || !review.is_null() {

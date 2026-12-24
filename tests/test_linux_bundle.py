@@ -17,16 +17,19 @@ class LinuxBundle(unittest.TestCase):
         self.work = Path(tmp.name)
         for folder in ("scripts", "bin", "crates", "src", "ui", "tests", "acceptance/increments"):
             (self.work / folder).mkdir(parents=True)
-        self.inputs = {"acceptance/worksheet.json", "acceptance/increments/http.inc"}
+        self.inputs = {
+            "acceptance/worksheet.json", "acceptance/increments/http.inc",
+            "tests/workshop.rs", "tests/ledger-reimport.cjs",
+        }
         self.inputs.update(
             f"acceptance/increments/DEMO-{project:02}.{ext}"
             for project in range(1, 6)
             for ext in ("inc", "md")
         )
-        files = {"scripts/build_linux.sh", "Cargo.toml", "Cargo.lock", "tests/workshop.rs"}
+        files = {"scripts/build_linux.sh", "Cargo.toml", "Cargo.lock"}
         for path in self.inputs | files:
             shutil.copyfile(REPO / path, self.work / path)
-        for other in ("acceptance/notes.json", "acceptance/increments/private.md"):
+        for other in ("acceptance/notes.json", "acceptance/increments/private.md", "tests/private.json"):
             (self.work / other).write_text("unrelated local data")
         for command, body in (
             ("cargo", 'test "$1" = vendor && mkdir -p var/vendor-linux'),
@@ -50,7 +53,7 @@ class LinuxBundle(unittest.TestCase):
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         with tarfile.open(self.archive) as archive:
-            files = [m for m in archive if m.name.startswith("acceptance/")]
+            files = [m for m in archive if m.name.startswith(("acceptance/", "tests/"))]
             self.assertCountEqual([m.name for m in files], self.inputs)
             for member in files:
                 self.assertTrue(member.isfile(), member.name)
@@ -73,7 +76,7 @@ class LinuxBundle(unittest.TestCase):
                 shutil.copyfile(REPO / path, file)
 
     def test_input_directories_must_be_local(self):
-        for name in ("acceptance", "acceptance/increments"):
+        for name in ("acceptance", "acceptance/increments", "tests"):
             with self.subTest(name=name):
                 folder = self.work / name
                 original = folder.rename(self.work / "moved")

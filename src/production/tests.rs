@@ -86,7 +86,21 @@ fn candidate_via(backend: &str, review_room: Option<&str>) -> (Run, Review) {
 }
 
 fn candidate_with_policy(backend: &str, review_room: Option<&str>, schema: &str) -> (Run, Review) {
-    let (mut c, i) = scoped();
+    review_candidate(backend, review_room, schema, "DEMO-01")
+}
+
+fn review_candidate(
+    backend: &str,
+    review_room: Option<&str>,
+    schema: &str,
+    project: &str,
+) -> (Run, Review) {
+    let (mut c, mut i) = scoped();
+    i.project = project.into();
+    c.projects[0].id = project.into();
+    let policy = c.projects[0].production.as_mut().unwrap();
+    policy.proposal = policy.proposal.replace("DEMO-01", project);
+    policy.proposal_digest = sha256(policy.proposal.as_bytes());
     c.hagency.as_mut().unwrap().review_room = review_room.map(str::to_owned);
     c.projects[0].backend = backend.into();
     c.projects[0].production.as_mut().unwrap().schema = schema.into();
@@ -1086,6 +1100,7 @@ fn a_returned_round_must_not_inherit_a_pass_or_issue_a_second_order() {
 mod linux;
 mod module_cases;
 mod publication;
+mod regression;
 mod review_room;
 mod space_sync;
 

@@ -52,6 +52,17 @@ enum Cmd {
     Anchors {
         run: String,
     },
+    /// Apply a signed browser observation to one reviewed, unpublished production revision.
+    BrowserCheck {
+        run: String,
+        #[arg(long)]
+        revision: u32,
+        #[arg(long)]
+        evidence: PathBuf,
+        /// Verify every input and show the transition without changing the journal.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Collect an acknowledged live revision and independent Space readback into a new private directory.
     Capture {
         run: String,
@@ -222,7 +233,11 @@ fn main() -> Result<()> {
 fn service_lock(store: &Store, command: &Cmd) -> Result<std::fs::File> {
     let write = matches!(
         command,
-        Cmd::Step | Cmd::Sync | Cmd::Serve | Cmd::Memory { index: true, .. }
+        Cmd::Step
+            | Cmd::Sync
+            | Cmd::Serve
+            | Cmd::Memory { index: true, .. }
+            | Cmd::BrowserCheck { dry_run: false, .. }
     );
     if write && store.config.mode == gitfab_platform::Mode::Live {
         anyhow::ensure!(
@@ -243,14 +258,20 @@ fn service_lock(store: &Store, command: &Cmd) -> Result<std::fs::File> {
     Ok(lock)
 }
 
+fn open_workshop(args: &Args) -> Result<(Store, Option<std::fs::File>)> {
+    if matches!(
+        &args.command,
+        Cmd::Search { .. } | Cmd::Verify { .. } | Cmd::BrowserCheck { dry_run: true, .. }
+    ) {
+        return Ok((Store::open_read_only(&args.home)?, None));
+    }
+    let store = Store::open(&args.home)?;
+    let lock = service_lock(&store, &args.command)?;
+    Ok((store, Some(lock)))
+}
+
 fn workshop(args: Args) -> Result<()> {
-    let (store, _lock) = if matches!(&args.command, Cmd::Search { .. } | Cmd::Verify { .. }) {
-        (Store::open_read_only(&args.home)?, None)
-    } else {
-        let store = Store::open(&args.home)?;
-        let lock = service_lock(&store, &args.command)?;
-        (store, Some(lock))
-    };
+    let (store, _lock) = open_workshop(&args)?;
     let response = match args.command {
         Cmd::Access => Bridge::new(store.clone())?.access()?,
         Cmd::Roster { all } => {
@@ -268,6 +289,14 @@ fn workshop(args: Args) -> Result<()> {
         }
         Cmd::Capture { run, out } => gitfab_platform::delivery::capture(&store, &run, &out)?,
         Cmd::Anchors { run } => Bridge::new(store.clone())?.anchors(&run)?,
+        Cmd::BrowserCheck {
+            run,
+            revision,
+            evidence,
+            dry_run,
+        } => gitfab_platform::production::recheck::observe(
+            &store, &run, revision, &evidence, dry_run,
+        )?,
         Cmd::Export { run, out } => gitfab_platform::bundle::export(&store, &run, &out)?,
         Cmd::Preview
         | Cmd::TargetProof { .. }
