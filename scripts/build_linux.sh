@@ -7,10 +7,11 @@ cd "$root"
 # Only include the inputs required by the checklist, increments and browser verifier.
 # Both acceptance/ and tests/ may contain private data from other runs.
 set -- acceptance/worksheet.json acceptance/increments/http.inc tests/workshop.rs tests/ledger-reimport.cjs
+set -- "$@" acceptance/lib/blackbox.py acceptance/lib/container_check.py
 for id in 01 02 03 04 05; do
     set -- "$@" "acceptance/increments/DEMO-$id.md" "acceptance/increments/DEMO-$id.inc"
 done
-for dir in acceptance acceptance/increments tests; do
+for dir in acceptance acceptance/increments acceptance/lib tests; do
     if [ -L "$dir" ]; then
         echo "Refusing linked directory $dir" >&2
         exit 1
@@ -48,6 +49,7 @@ docker run --rm -i --platform linux/amd64 --network none --cpus=3 --memory=2200m
         /cargo-target/release/gitfab manifest --help | grep -q -- "--workshop-key"
         /cargo-target/release/gitfab-platform check --help | grep -q -- "--anchors"
         /cargo-target/release/gitfab-platform browser-check --help | grep -q -- "--dry-run"
+        /cargo-target/release/gitfab-platform field-check --help | grep -q -- "--execute"
         for bin in gitfab gitfab-platform gitfab-forge gitfab-runner; do
             /cargo-target/release/$bin --help >/dev/null
             install -m 755 -o "$OUTPUT_UID" -g "$OUTPUT_GID" "/cargo-target/release/$bin" "/out/$bin"

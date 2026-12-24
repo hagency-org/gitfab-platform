@@ -15,11 +15,12 @@ class LinuxBundle(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
-        for folder in ("scripts", "bin", "crates", "src", "ui", "tests", "acceptance/increments"):
+        for folder in ("scripts", "bin", "crates", "src", "ui", "tests", "acceptance/increments", "acceptance/lib"):
             (self.work / folder).mkdir(parents=True)
         self.inputs = {
             "acceptance/worksheet.json", "acceptance/increments/http.inc",
             "tests/workshop.rs", "tests/ledger-reimport.cjs",
+            "acceptance/lib/blackbox.py", "acceptance/lib/container_check.py",
         }
         self.inputs.update(
             f"acceptance/increments/DEMO-{project:02}.{ext}"
@@ -29,7 +30,7 @@ class LinuxBundle(unittest.TestCase):
         files = {"scripts/build_linux.sh", "Cargo.toml", "Cargo.lock"}
         for path in self.inputs | files:
             shutil.copyfile(REPO / path, self.work / path)
-        for other in ("acceptance/notes.json", "acceptance/increments/private.md", "tests/private.json"):
+        for other in ("acceptance/notes.json", "acceptance/increments/private.md", "acceptance/lib/private.py", "tests/private.json"):
             (self.work / other).write_text("unrelated local data")
         for command, body in (
             ("cargo", 'test "$1" = vendor && mkdir -p var/vendor-linux'),
@@ -76,7 +77,7 @@ class LinuxBundle(unittest.TestCase):
                 shutil.copyfile(REPO / path, file)
 
     def test_input_directories_must_be_local(self):
-        for name in ("acceptance", "acceptance/increments", "tests"):
+        for name in ("acceptance", "acceptance/increments", "acceptance/lib", "tests"):
             with self.subTest(name=name):
                 folder = self.work / name
                 original = folder.rename(self.work / "moved")

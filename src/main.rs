@@ -83,6 +83,8 @@ enum Cmd {
         #[arg(long)]
         publisher: PathBuf,
     },
+    /// Verify a live snapshot, optionally running frozen tests on its Linux runner.
+    FieldCheck(gitfab_platform::field::Options),
     /// Offline verification. Supply public keys from a trusted channel.
     Check {
         archive: PathBuf,
@@ -212,6 +214,11 @@ fn main() -> Result<()> {
     {
         return gitfab_platform::reports::serve(keys, cases, *with_bundles);
     }
+    if let Cmd::FieldCheck(options) = &args.command {
+        let report = gitfab_platform::field::check(options)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if let Cmd::Check {
         archive,
         keys,
@@ -303,6 +310,7 @@ fn workshop(args: Args) -> Result<()> {
         | Cmd::Fleet { .. }
         | Cmd::MemoryCheck { .. }
         | Cmd::Mcp { .. }
+        | Cmd::FieldCheck(_)
         | Cmd::Check { .. }
         | Cmd::Reports { .. }
         | Cmd::Showcase { .. } => {
