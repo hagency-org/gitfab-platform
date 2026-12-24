@@ -16,6 +16,12 @@ API = {
     "gitcode": "https://api.gitcode.com/api/v5/repos/",
     "gitee": "https://gitee.com/api/v5/repos/",
 }
+# Each API has its own credentials. Git fetches and published snapshots never use them.
+API_AUTH = {
+    "github": ("GITHUB_TOKEN", "Bearer"),
+    "gitcode": ("ATOMGIT_TOKEN", "Bearer"),
+    "gitee": ("GITEE_TOKEN", "token"),
+}
 DOMAINS = {"github": "github.com", "gitcode": "gitcode.com", "gitee": "gitee.com"}
 WINDOW = 90
 SHA = re.compile("[0-9a-f]{40}")
@@ -81,10 +87,12 @@ class Remote:
         if args:
             url += "?" + urllib.parse.urlencode(args)
         headers = {"Accept": "application/json", "User-Agent": "GitFab-Observatory/1.0"}
-        token_name = {"github": "GITHUB_TOKEN", "gitcode": "ATOMGIT_TOKEN"}.get(self.host)
-        if token_name and os.getenv(token_name):
-            headers["Authorization"] = "Bearer " + os.environ[token_name]
         request = urllib.request.Request(url, headers=headers)
+        variable, scheme = API_AUTH[self.host]
+        token = os.getenv(variable)
+        if token:
+            check(re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) is not None)
+            request.add_unredirected_header("Authorization", f"{scheme} {token}")
         # All paths and hosts are constructed above. Link headers supply counts, never another request URL.
         with self.opener.open(request, timeout=15) as response:
             raw = response.read(6_000_001)
