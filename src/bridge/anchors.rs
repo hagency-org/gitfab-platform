@@ -84,7 +84,6 @@ impl Bridge {
                 && serde_json::from_slice::<Value>(&data)? == record["index"],
             "attachment content mismatch"
         );
-        let _ = handoff::download(&self.store, &run.id, run.version)?;
         Ok(record)
     }
 
@@ -237,10 +236,12 @@ impl Bridge {
             evidence["subtasks"] = json!(ids);
         }
         let observation = self.store.sign_manifest(&evidence)?;
-        handoff::validate_anchors(
-            &observation,
+        handoff::checked_download(
+            &self.store,
+            &run.id,
+            run.version,
             &record["index"],
-            &self.store.home.join("keys"),
+            Some(&observation),
         )?;
         self.store.put(
             &format!("{}-v{}-anchors", run.id, run.version),

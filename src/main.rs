@@ -209,11 +209,7 @@ fn main() -> Result<()> {
     } = &args.command
     {
         let report = if let Some(file) = index {
-            let report = gitfab_platform::handoff::verify_files(file, keys, archive)?;
-            if let Some(record) = anchors {
-                gitfab_platform::handoff::verify_anchors(record, file, keys)?;
-            }
-            report
+            gitfab_platform::handoff::verify_submission(file, keys, archive, anchors.as_deref())?
         } else {
             gitfab_platform::bundle::check_file(archive, keys)?
         };

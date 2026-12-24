@@ -21,6 +21,9 @@ const LIMIT: usize = 64 * 1024 * 1024;
 const FORMAT: &str = "gitfab.evidence.v1";
 pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 
+#[cfg(test)]
+mod tests;
+
 fn check_name(name: &str) -> Result<()> {
     ensure!(
         !name.starts_with('.')
@@ -164,7 +167,28 @@ fn check_context(now: &Run, run: &Run, n: u32) -> Result<()> {
     Ok(())
 }
 
-fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
+// Only the signed task/memory pair determines which action happened at a
+// revision. In particular a snapshot must not hide a published change as
+// an internal readback, even if the observation list omits the same change.
+fn check_event_row(row: &Value, revision: u32, task: &Value, memory: &Value) -> Result<()> {
+    ensure!(
+        row["revision"] == revision
+            && row["event_id"] == task["event_id"]
+            && row["action"] == memory["action"]
+            && row["delta"] == memory["token_delta"]
+            && row["phase"] == task["phase"]
+            && row["status"] == task["status"]
+            && row["at"] == task["timestamp"]
+            && row["actor"] == task["actor_id"]
+            && row["digest"] == task["signature"]["payload_digest"]
+            && row["signature"] == task["signature"]["signature_base64"]
+            && row["key_event"] == json!(schema::key_event_type(task)),
+        "task event index differs from signed history at revision {revision}"
+    );
+    Ok(())
+}
+
+fn check_history(files: &Files, run: &Run, ring: &Keyring, history: &[Value]) -> Result<Value> {
     let events = std::str::from_utf8(get(files, "events.jsonl")?)?;
     let context = std::str::from_utf8(get(files, "context.jsonl")?)?;
     let summary = check_ledger(files, run, events)?;
@@ -197,6 +221,8 @@ fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
                 && t["project_id"] == run.project.id
                 && m["project"] == run.project.id
                 && t["spec_ref"] == now.spec.digest
+                && t["spec_revision"] == now.spec.revision
+                && t["matrix_room_id"] == run.input.room
                 && t["matrix_thread_event_id"] == run.input.root
                 && m["spec"] == now.spec.digest
                 && t["phase"] == m["module"]
@@ -212,6 +238,10 @@ fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
                 "chain failed at revision {n}"
             );
         }
+        let entry = history
+            .get((n - 1) as usize)
+            .context("missing task revision")?;
+        check_event_row(entry, n, t, m)?;
         let actor = t["actor_id"].as_str().context("actor")?;
         let mut batch = vec![t, m];
         if let Some(event) = schema::key_event_type(t) {
@@ -385,7 +415,7 @@ pub(crate) fn check_source(archive: &[u8], run: &Run, tests: &Value) -> Result<(
     Ok(())
 }
 
-fn check_readback(run: &Run, snapshot: &Value) -> Result<()> {
+fn check_readback<'a>(run: &Run, snapshot: &'a Value) -> Result<&'a [Value]> {
     let history = snapshot["events"]
         .as_array()
         .context("task event index missing")?;
@@ -401,7 +431,7 @@ fn check_readback(run: &Run, snapshot: &Value) -> Result<()> {
             "missing Hagency readback"
         );
     }
-    Ok(())
+    Ok(history)
 }
 
 fn count_cases(tests: &Value) -> Result<u64> {
@@ -477,8 +507,8 @@ fn verify_files(files: &Files, keys: &Path) -> Result<Value> {
             && matches!(run.stage, Stage::Complete | Stage::RolledBack),
         "incomplete run"
     );
-    let summary = check_history(files, &run, &workshop)?;
-    check_readback(&run, &snapshot)?;
+    let history = check_readback(&run, &snapshot)?;
+    let summary = check_history(files, &run, &workshop, history)?;
     let b = run.build.as_ref().context("no build")?;
     let review = run.review.as_ref().context("no review")?;
     let release = run.release.as_ref().context("no release")?;

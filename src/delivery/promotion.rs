@@ -193,8 +193,7 @@ pub fn capture(store: &crate::store::Store, id: &str, output: &Path) -> Result<V
     let observation = crate::bridge::Bridge::new(store.clone())?.anchors(id)?;
     let record = handoff::readback(store, id, revision)?.context("no acknowledged handoff")?;
     let index = &record["index"];
-    let data = handoff::download(store, id, revision)?;
-    handoff::validate_anchors(&observation, index, &store.home.join("keys"))?;
+    let data = handoff::checked_download(store, id, revision, index, Some(&observation))?;
     ensure!(
         observation["origin"]["space"]
             .as_str()
@@ -229,8 +228,8 @@ impl Evidence {
         let keys = online(home);
         let ix: Value = serde_json::from_slice(&self.index)?;
         let anchors: Value = serde_json::from_slice(&self.anchors)?;
-        handoff::validate_anchors(&anchors, &ix, &keys)?;
-        let (summary, files) = handoff::verified_contents(&ix, &keys, &self.archive)?;
+        let (summary, files) =
+            handoff::verified_contents(&ix, &keys, &self.archive, Some(&anchors))?;
         let read = |name: &str| -> Result<Value> {
             Ok(serde_json::from_slice(
                 files.get(name).context("missing verified artifact")?,

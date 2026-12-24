@@ -660,12 +660,17 @@ fn artifacts(path: &Path) -> anyhow::Result<Vec<String>> {
     files.sort();
     Ok(files)
 }
-fn observations(store: &Store, id: &str, revision: u32, handoff: &Value) -> anyhow::Result<Value> {
+// Resolve the matching record before verifying it with the index and archive.
+fn stored_observations(
+    store: &Store,
+    id: &str,
+    revision: u32,
+    handoff: &Value,
+) -> anyhow::Result<Value> {
     let Some(value) = store.setting(&format!("{id}-v{revision}-anchors"))? else {
         return Ok(Value::Null);
     };
     let observations: Value = serde_json::from_str(&value)?;
-    crate::handoff::validate_anchors(&observations, &handoff["index"], &store.home.join("keys"))?;
     ensure!(
         observations["run"] == id
             && observations["revision"] == revision
@@ -693,13 +698,14 @@ async fn evidence(cx: &Cx) -> Result<Json<Value>> {
         let mut provenance=Value::Null;
         let mut anchors=Value::Null;
         let verify=||->anyhow::Result<(Value,Value,Value)> {
-            let verified=if let Some(ref item)=handoff{
+            let (verified, observation)=if let Some(ref item)=handoff{
                 let archive=crate::bundle::archive(&store,&id)?;
-                let report=crate::handoff::verify(&item["index"],&store.home.join("keys"),&archive)?;
+                let observed=stored_observations(&store,&id,snap.run.version,item)?;
+                let record=(!observed.is_null()).then_some(&observed);
+                let (report,_)=crate::handoff::verified_contents(&item["index"],&store.home.join("keys"),&archive,record)?;
                 ensure!(report["run"]==id && item["index"]["revision"]==snap.run.version,"different run revision");
-                report
-            }else { crate::bundle::inspect(&store,&id)? };
-            let observation=if let Some(ref item)=handoff{observations(&store,&id,snap.run.version,item)?}else{Value::Null};
+                (report,observed)
+            }else { (crate::bundle::inspect(&store,&id)?, Value::Null) };
             let bytes=crate::bundle::bytes(&dir.join(format!("tests-{}.json",snap.run.round)))?;
             ensure!(snap.run.build.as_ref().is_some_and(|b| b.report_digest==gitfab_events::canonical::sha256(&bytes)),"test report changed");
             let t:Value=serde_json::from_slice(&bytes)?;
@@ -783,14 +789,22 @@ async fn artifact(cx: &Cx) -> Result<Response> {
             "handoff.json" | "matrix-anchors.json" => {
                 let item = crate::handoff::readback(&store, &id, r.version)?
                     .ok_or_else(|| anyhow::anyhow!("missing handoff"))?;
-                let _ = crate::handoff::download(&store, &id, r.version)?;
-                let result = if file == "matrix-anchors.json" {
-                    observations(&store, &id, r.version, &item)?
-                } else {
-                    item["index"].clone()
-                };
-                ensure!(!result.is_null(), "no observation");
-                return Ok(serde_json::to_vec_pretty(&result)?);
+                let observation = (file == "matrix-anchors.json")
+                    .then(|| stored_observations(&store, &id, r.version, &item))
+                    .transpose()?;
+                ensure!(
+                    !observation.as_ref().is_some_and(Value::is_null),
+                    "no observation"
+                );
+                crate::handoff::checked_download(
+                    &store,
+                    &id,
+                    r.version,
+                    &item["index"],
+                    observation.as_ref(),
+                )?;
+                let result = observation.as_ref().unwrap_or(&item["index"]);
+                return Ok(serde_json::to_vec_pretty(result)?);
             }
             "workshop.pub" | "runner.pub" => store.home.join("keys").join(&file),
             "events.jsonl" | "context.jsonl" => store.home.join("memory").join(r.id).join(&file),

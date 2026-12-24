@@ -52,9 +52,8 @@ fn port_for(url: &str, path: &str) -> anyhow::Result<u16> {
 fn load(dir: &Path, keys: &Path, with_bundles: bool) -> anyhow::Result<(u16, Report)> {
     let index: Value = serde_json::from_slice(&bundle::bytes(&dir.join("handoff.json"))?)?;
     let anchors = serde_json::from_slice(&bundle::bytes(&dir.join("matrix-anchors.json"))?)?;
-    handoff::validate_anchors(&anchors, &index, keys)?;
     let data = bundle::bytes(&dir.join("delivery.tar.gz"))?;
-    let (summary, mut files) = handoff::verified_contents(&index, keys, &data)?;
+    let (summary, mut files) = handoff::verified_contents(&index, keys, &data, Some(&anchors))?;
     let mut task: Value = serde_json::from_slice(files.get("task.json").context("missing task")?)?;
     let run: Run = serde_json::from_value(task["run"].take())?;
     let id = &run.id;

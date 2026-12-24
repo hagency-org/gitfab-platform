@@ -78,9 +78,13 @@ fn review_has_bound_test_results_and_rejects_other_changes() {
 }
 
 fn promotion_suite(section: &str) {
+    promotion_checks("tests/test_promotion.py", section);
+}
+
+fn promotion_checks(script: &str, section: &str) {
     let result = Command::new("python3")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["-B", "tests/test_promotion.py", section])
+        .args(["-B", script, section])
         .output()
         .unwrap();
     let details = String::from_utf8_lossy(&result.stderr);
@@ -106,6 +110,12 @@ fn incremental_http_operations_preserve_provenance_and_state() {
 #[test]
 fn cli_reports_are_bound_to_tag_ancestry_and_original_signed_rows() {
     promotion_suite("Tools");
+}
+
+// @spec: promotion/ledger
+#[test]
+fn upstream_ledger_preserves_approved_versions_and_rejects_partial_delivery() {
+    promotion_checks("tests/test_ledger_input.py", "LedgerInput");
 }
 
 // @spec: monitoring/display

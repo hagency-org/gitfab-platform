@@ -103,6 +103,16 @@ python3 -B scripts/check_observation.py "$CODE" --project "$PIN" \
 
 命令成功退出表示诊断已完成。响应不完整、来源提交改变或回执错误时会停止，不返回诊断。大于 100 条工作流的仓库可使用原始核对命令，不受诊断模式列表长度限制。
 
+在等待工作流被发现时，可离线排查后续的工具下载和测试准备。将 `CODE` 指向本次 PR 的干净检出目录，`ID` 和 `SLUG` 取自该项目配置，`ARCHIVES` 指向前述四份原包的目录。
+
+```sh
+python3 -B scripts/gitcode_assets.py "$CODE" --project "$ID" --repo "$SLUG" --archives "$ARCHIVES"
+```
+
+[预检脚本](../scripts/gitcode_assets.py)读取当前模板的工具步骤和 CI 脚本声明，按执行机 Dockerfile 核对四份原包的 SHA-256，再比对工具包清单与项目 `Cargo.lock`，检查 `delivery` 里程碑和测试标记的对应关系。它不执行项目代码，不校验通用 YAML 语法，也不产生验收回执。
+
+工作流开始运行后，若 `ci/linux-tools.sh` 下载失败，按输出标签核对**该项目**的 Release 是否具备全部四份附件，以及作业令牌能否读取。预检通过不能证明平台已经发现工作流或允许下载。
+
 交付页和正式任务按同一规则检查。用 PR 编号查询运行记录，核对当前仓库、目标分支、源分支和完整提交号，只认本项目受保护的 `.gitcode/workflows/delivery.yml` 产生的 `MR` 事件。手动运行和推送记录可以排障，不能证明 PR 检查已完成。
 
 同一提交重新执行后，按同一工作流的 `run_number` 取最新一次。只有运行状态为 `COMPLETED`、PR 的 `pipeline_status` 明确成功且数据完整时才能通过。编号重复、工作流身份不唯一、记录不完整或读取时分支变动都会中止复核。单个 PR 返回超过 100 条运行记录时当前版本也会停止，避免只读第一页就放行。
