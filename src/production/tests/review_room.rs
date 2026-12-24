@@ -3,6 +3,31 @@ use crate::bridge::recovery::intent;
 
 const REVIEW: &str = "!review:team.example";
 
+fn candidate_tests(case: &str) {
+    let output = std::process::Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["-B", "tests/test_candidate_review.py", case])
+        .output()
+        .unwrap();
+    let diag = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && !diag.contains("Ran 0 tests"),
+        "{diag}"
+    );
+}
+
+// @spec: review-room/edit_scope
+#[test]
+fn keep_scaffold_read_only_and_report_edit_conflicts_separately() {
+    candidate_tests("EditScope");
+}
+
+// @spec: review-room/browser
+#[test]
+fn browser_evidence_has_to_match_the_exact_linux_candidate_and_signature() {
+    candidate_tests("BrowserReceipt");
+}
+
 fn split() -> (Run, Review) {
     candidate_via("github", Some(REVIEW))
 }

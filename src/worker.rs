@@ -183,6 +183,12 @@ fn run_adapter(store: &Store, run: &Run, job: Job) -> Result<Action> {
             "room_readback" => "独立成员无法核对原派工消息",
             "room_approval" => "无法回读原需求、确认卡或审批回复，已停止派工",
             "room_reply" => "Agent 回复格式、版本或身份不匹配，请核对派工讨论串",
+            "edit_protected" => {
+                "实现补丁包含只读或未授权文件，整批未写入。请核对允许修改的文件后再恢复实现。"
+            }
+            "edit_conflict" => {
+                "补丁找不到唯一匹配的原文，整批未写入。请核对当前文件与派工版本后再恢复实现。"
+            }
             "ui_scope" => "提案超出 UI 任务允许的文件范围或缺少测试",
             "ui_drift" => "UI 提案或测试报告已经变更",
             "ui_tools" => "执行端缺少 UI 语法检查工具 Node 或 rustfmt",

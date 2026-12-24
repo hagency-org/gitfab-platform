@@ -245,6 +245,8 @@ def accept(home, offer, answer):
                 "room_readback",
                 "room_member",
                 "room_reply",
+                "edit_protected",
+                "edit_conflict",
                 "room_approval",
                 "room_private",
                 "room_paused",

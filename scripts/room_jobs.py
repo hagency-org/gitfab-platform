@@ -115,6 +115,12 @@ def responder(home, binary, run, cfg):
             instruction = model.REVIEW
             if run["project"].get("production"):
                 instruction += increment.REVIEW
+                if "browser" in data:
+                    instruction += (
+                        "\nbrowser 为独立 Chromium 在两份隔离实例上直连该镜像的复测结果。"
+                        "核对 SHA、镜像与 Linux 报告摘要，结合 diff 判断草稿、筛选、计数与隔离。"
+                        "不代表真人操作、共用实例的多租户隔离或已发布。"
+                    )
             if run["order"]["ui"]:
                 instruction += (
                     "\n本次是 GitFab 界面代码提案的独立审查。按 Spec、diff 和自动检查判断是否可交人工复核。"

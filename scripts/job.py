@@ -739,6 +739,11 @@ def review():
                 "reason": "目标分支已有更新。请保留双方改动，解决列出的冲突后重新测试并独立审查。",
             }
         else:
+            extra = {}
+            if PRODUCTION and DEMO == "DEMO-02" and RUN.get("order"):
+                import task_browser
+
+                extra = task_browser.review(HOME, BIN / "gitfab", RUN, tests)
             with tempfile.TemporaryDirectory(dir=HOME) as temp:
                 decision = adapter(
                     "reviewer",
@@ -748,6 +753,7 @@ def review():
                         "prd": approved_prd().decode(),
                         "tests": tests,
                         "binding": binding,
+                        **extra,
                     },
                     temp,
                 )
