@@ -35,6 +35,8 @@ python3 -B scripts/ledger_input.py --manifest "$PLAN" --keys "$KEYS" \
 | 3 | 显式追加 `--allow-partial` 且仅提供一至三项。离线试算通过，`report.json` 中 `ok=false`、`scope=partial`，`remaining` 列出缺项。不得用于正式交付。 |
 | 1 / 2 | 核验、读写或调用参数有误。拒绝覆盖既有目录。 |
 
+看到 `pending receipts` 时，按提示回原任务核对交付阶段。`rollback and restore` 表示这份快照只有上线记录。`restore` 表示快照已回退，仍缺恢复记录。先查是否已有较新的正式回执，避免重复切换。确需切换时，由原需求人按卡片授权。待恢复后重新取得签名包、索引与读回记录，并独立核准三份摘要和新版本号。缺少任一终态时退出码为 1，即使给出 `--allow-partial` 也不生成结果。凭据错误时优先报告核验失败。
+
 只有核验完毕才将临时结果改名为新目录。目录内含保留原始签名字节的 `events.jsonl`、`workshop.pub`、仅供核对账本输出的 `expected.json` 和批次判定 `report.json`。后者保留来源指纹、提交、PR 地址摘要、版本和镜像。事件可能含贡献者身份。清单和输出均留在受控目录，不提交到仓库。
 
 输出也可用于[发布前浏览器复验](ledger-browser.md)。部分输入只用于复现和复测同一问题，正式交付仍要求完整清单。

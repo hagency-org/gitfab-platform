@@ -246,6 +246,43 @@ class LedgerInput(unittest.TestCase):
             with self.subTest(key=key), patch.dict(self.plan["sources"][0], {key: value}):
                 self.invoke(1, "--allow-partial", message="unselected")
 
+    def test_all_unfinished_projects_are_reported_without_producing_a_ledger(self):
+        def rolled_back(x):
+            x["run"]["stage"] = "rolled_back"
+            x["report"]["stage"] = "rolled_back"
+            del x["report"]["restored"]
+
+        def just_released(x):
+            x["report"]["rollback"] = None
+            del x["report"]["restored"]
+
+        self.snapshot(4)
+        self.snapshot(3, edit=rolled_back)
+        self.snapshot(2)
+        self.snapshot(1, edit=just_released)
+        self.invoke(1, message="pending receipts: DEMO-01 v2 (rollback and restore), DEMO-03 v2 (restore)")
+
+    def test_unfinished_project_is_not_a_partial_ledger_or_an_excuse_for_invalid_evidence(self):
+        self.snapshot(1, edit=lambda x: x["report"].update(rollback=None, restored=None))
+        self.invoke(1, "--allow-partial", message="pending receipts: DEMO-01 v2 (rollback and restore)")
+        self.snapshot(3, edit=lambda x: x["anchors"]["approval"].update(event_id="$old"))
+        self.invoke(1, "--allow-partial", message="unrelated approval")
+
+    def test_inconsistent_deployment_records_are_rejected(self):
+        def rollback_with_restore(x):
+            x["run"]["stage"] = x["report"]["stage"] = "rolled_back"
+
+        for change in (
+            rollback_with_restore,
+            lambda x: x["report"].update(rollback=None),
+            lambda x: x["report"].update(restored=None),
+            lambda x: x["report"].update(rollback={"healthy": 1}),
+        ):
+            with self.subTest(change=change):
+                self.plan["sources"].clear()
+                self.snapshot(1, edit=change)
+                self.invoke(1, "--allow-partial", message="deployment mismatch")
+
     def test_approval_restore_and_accounting_must_match(self):
         for edit, reason in (
             (lambda x: x["anchors"]["approval"].update(event_id="$old"), "unrelated approval"),

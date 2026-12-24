@@ -27,6 +27,10 @@ class Rejected(Exception):
     """Only these fixed messages and validated project/line numbers may reach the console."""
 
 
+class PendingReceipts(Rejected):
+    """A verified, intermediate deployment is ineligible for ledger input."""
+
+
 def require(value, reason):
     if not value:
         raise Rejected(reason)
@@ -104,7 +108,8 @@ def contents(data):
 def bind(row, run, report, index, anchors):
     src, spec, review = run["input"], run["spec"], run["review"]
     require(
-        run["mode"] == report["mode"] == "live" and run["stage"] == report["stage"] == "complete"
+        run["mode"] == report["mode"] == "live" and run["stage"] == report["stage"]
+        and run["stage"] in ("complete", "rolled_back")
         and run["id"] == report["run"] == row["task"]
         and run["project"]["id"] == src["project"] == report["project"] == row["project"]
         and run["project"].get("production") and src["matrix"] is True
@@ -121,13 +126,25 @@ def bind(row, run, report, index, anchors):
         and src["sender"] == anchors["approval"]["sender"],
         "unrelated approval",
     )
-    restored = report["restored"]
     require(
         review["verdict"] == "approve" and index["pr"] == run["build"]["pr"]
-        and report["rollback"]["healthy"] is True and restored["healthy"] is True
-        and SHA.fullmatch(report["sha"]) and review["sha"] == report["sha"] == restored["sha"]
-        and restored["image"] == report["image"] and restored["tag"] == report["version"],
+        and SHA.fullmatch(report["sha"]) and review["sha"] == report["sha"],
         "review or restored deployment mismatch",
+    )
+    # The verifier omits "restored" until it has authenticated a restoration.
+    # Neither intermediate state can contribute events, even in partial mode.
+    rollback, restored = report["rollback"], report.get("restored")
+    label = f'{row["project"]} v{row["version"]}'
+    if run["stage"] == "complete" and rollback is None and restored is None:
+        raise PendingReceipts(label + " (rollback and restore)")
+    require(isinstance(rollback, dict) and rollback.get("healthy") is True, "rollback deployment mismatch")
+    if run["stage"] == "rolled_back" and restored is None:
+        raise PendingReceipts(label + " (restore)")
+    require(
+        run["stage"] == "complete" and isinstance(restored, dict) and restored.get("healthy") is True
+        and restored["sha"] == report["sha"] and restored["image"] == report["image"]
+        and restored["tag"] == report["version"],
+        "restored deployment mismatch",
     )
 
 
@@ -233,13 +250,20 @@ def reconcile(args, work, output):
     require(trusted["workshop"] != trusted["runner"], "independent keys required")
 
     rows, data, sources, seen = [], bytearray(), [], {}
+    pending = []
     for row in selected:
-        records, piece, receipt = source(args, row, work, keys, seen)
+        try:
+            records, piece, receipt = source(args, row, work, keys, seen)
+        except PendingReceipts as exc:
+            pending.append(str(exc))
+            continue
         rows.extend(records)
         data.extend(piece)
         sources.append(receipt)
         require(len(data) <= 1_000_000 and len(rows) <= 5000, "ledger input exceeds limit")
 
+    if pending:
+        raise Rejected("pending receipts: " + ", ".join(pending))
     events = output / "events.jsonl"
     write(events, data)
     verified = checked("gitfab verify", args.gitfab, "verify", "--keys", keys, events)
