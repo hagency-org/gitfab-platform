@@ -42,6 +42,32 @@ python3 -B scripts/preflight.py "$WORK/targets.json" --inspect-tree \
 
 任何新的基线、用例、受保护文件或工具镜像都需要重新核对。不要编辑证据使预检通过。
 
+### 复装 Linux 项目检查镜像
+
+在 Linux x86_64 执行机上准备[固定版本的工具和 Rust 组件原包](agent-spec.md)。下面的 `ARCHIVES` 指向受信目录，`WORK` 用于存放新的复核结果。只将这四份原包、Dockerfile 和工具检查脚本放进构建目录。应用源码、工作站配置和凭据留在目录外。
+
+```sh
+set -eu
+umask 077
+context=$(mktemp -d "$WORK/project-runner.XXXXXXXX")
+cp ci/project-runner/Dockerfile ci/project-runner/verify-tools.sh "$context/"
+cp "$ARCHIVES/gitfab-assurance-linux-x86_64.tar.xz" "$context/"
+for component in cargo rustc rust-std
+do
+  cp "$ARCHIVES/$component-1.100.0-x86_64-unknown-linux-gnu.tar.xz" "$context/"
+done
+docker buildx build --network=none --platform=linux/amd64 --load \
+  --provenance=false --sbom=false --iidfile "$context.id" "$context"
+candidate=$(cat "$context.id")
+docker run --rm --network=none --pull=never --read-only --cap-drop=ALL \
+  --security-opt=no-new-privileges --user=65534:65534 \
+  --entrypoint=/usr/local/bin/gitfab-check-tools "$candidate"
+```
+
+基础镜像首次使用时需要取得 Dockerfile 指定的摘要。构建步骤和工具检查均关闭网络。工具包的 `BUILD` 声明要求 glibc 2.39 或更高版本。旧版 Bookworm 镜像中 agent-spec 可能打印版本，但 AEL 无法启动。新镜像在最终运行用户下核对 glibc、Rust、agent-spec，并实际执行 `ael assurance --evidence-schema` 核对固定输出的 SHA-256。工具更新时复查来源、锁文件和格式差异。
+
+将候选镜像 ID 和各仓库的基线提交传给 `scripts/project_ci.py`，在新目录保留每项的回执与日志。逐项复核后，在新批次的工作站和执行机配置中使用同一 ID。进行中的任务继续使用原有配置。不得把新回执配到旧镜像上，或将本地复验等同于平台 PR 状态。这里构建的是验证环境，应用发布时仍单独生成 SBOM 和签名。
+
 ### 复核基线 PR 的外部检查
 
 每个候选项目分别准备基线配置、Git 工作目录、受信任的 Linux 测试镜像摘要和原始项目回执。工作站使用 `GITFAB_GITHUB_TOKEN_FILE` 或 `GITFAB_GITCODE_TOKEN_FILE` 指向本用户可读的私有令牌文件。凭据留在工作站。在对应项目的 PR 号和来源分支上运行以下只读命令。

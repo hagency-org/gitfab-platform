@@ -60,6 +60,64 @@ def result():
     }
 
 
+class RunnerTools(unittest.TestCase):
+    """The real image is also exercised offline before its digest can be adopted."""
+
+    folder = Path(__file__).resolve().parents[1] / "ci" / "project-runner"
+
+    def probe(self, **changes):
+        programs = {
+            "uname": 'echo "Linux x86_64"',
+            "getconf": 'test "$1" = GNU_LIBC_VERSION && echo "glibc 2.39"',
+            "rustc": 'echo "rustc 1.100.0 (test)"',
+            "agent-spec": 'test "$1" = --version && echo "agent-spec 2.0.0"',
+            "ael": (
+                'test "$AEL_NO_DAEMON" = 1 && test "$*" = "assurance --evidence-schema" '
+                "&& echo schema"
+            ),
+            # Stand in for the fixed tool output, including the final newline.
+            "sha256sum": (
+                'test "$(cat)" = schema || exit 4\n'
+                "echo '0b25dd929a5e298853b0a52ba1aa69dfd5408e872cf903596cf704cb76b5ed8b  -'"
+            ),
+            **changes,
+        }
+        # Limit the stubs to this Bash process. Do not put executables on the host PATH.
+        functions = "\n".join(f"{name}() {{ {body}; }}" for name, body in programs.items())
+        return subprocess.run(
+            ["bash", "-c", functions + '\nsource "$1"', "probe", self.folder / "verify-tools.sh"],
+            env={"PATH": os.environ["PATH"]}, timeout=10, capture_output=True,
+        )
+
+    def test_run_under_the_final_unprivileged_user(self):
+        text = (self.folder / "Dockerfile").read_text().rsplit("\nFROM ", 1)[1]
+        self.assertIn("COPY --chmod=0555 verify-tools.sh /usr/local/bin/gitfab-check-tools", text)
+        self.assertIn("RUN --network=none /usr/local/bin/gitfab-check-tools",
+                      text.split("USER 65534:65534\n")[-1])
+        self.assertIn("USER 65534:65534\n", text)
+
+    def test_loader_must_meet_the_archive_requirement(self):
+        for version in ("2.39", "2.41", "2.100"):
+            result = self.probe(getconf=f'echo "glibc {version}"')
+            self.assertEqual(result.returncode, 0, result.stderr)
+        for value in ("glibc 2.36", "glibc 2.38", "glibc 2.9", "unknown", "musl 2.41"):
+            self.assertNotEqual(self.probe(getconf=f'echo "{value}"').returncode, 0)
+
+    def test_missing_broken_or_wrong_tools_stop_verification(self):
+        self.assertEqual(self.probe().returncode, 0)
+        for patch in (
+            {"uname": "echo 'Linux aarch64'"},
+            {"rustc": "echo 'rustc 1.100.01 (wrong)'"},
+            {"agent-spec": "echo 'agent-spec 1.0.0'"},
+            {"agent-spec": "echo 'agent-spec 2.0.0'; exit 1"},
+            {"ael": "echo schema; exit 127"},
+            {"ael": "echo truncated"},
+            {"sha256sum": "echo 'wrong  -'"},
+        ):
+            with self.subTest(patch=patch):
+                self.assertNotEqual(self.probe(**patch).returncode, 0)
+
+
 class Checkout(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

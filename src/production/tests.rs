@@ -164,6 +164,12 @@ fn python(class: &str) {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("Ran 0 tests"));
 }
 
+// @spec: production/toolchain
+#[test]
+fn check_final_runtime_before_the_pinned_runner_is_used() {
+    python("RunnerTools");
+}
+
 // @spec: production/baseline
 #[test]
 fn production_pins_and_committed_sources() {
