@@ -58,6 +58,25 @@ python3 -B scripts/check_observation.py "$CODE" --project "$PIN" \
 
 ### GitCode 的上线依据
 
+基线 PR 一直显示「未回报」时，用同一份已固定的源码、项目和 Linux 回执运行只读诊断。该模式会额外读取[仓库工作流列表](https://docs.atomgit.com/docs/apis/get-api-v-8-repos-owner-repo-actions-workflows/)，在读取前后核对 PR。保留输出供排查，不把它放进交付索引。
+
+```sh
+python3 -B scripts/check_observation.py "$CODE" --project "$PIN" \
+  --receipt "$CI" --image "$IMAGE_DIGEST" --pr "$PR_NUMBER" --head "$HEAD_BRANCH" \
+  --diagnose-gitcode
+```
+
+| 诊断字段 `reason` | 下一步 |
+|---|---|
+| `no_workflows` | 仓库列表为空。按[快速开始](https://docs.atomgit.com/docs/help/home/org_project/pipeline/quick-start/)和[项目设置说明](https://docs.atomgit.com/docs/help/home/org_project/pipeline/writing-pipelines/workflow-file-location-structure/)核对使用资格、项目开关、默认分支和 Runner。无法仅凭列表推断权限。 |
+| `alternate_path`、`delivery_not_listed` | 核对平台识别的目录和受保护的 `delivery.yml`。项目使用 `.gitcode/workflows/`，诊断另列 `.atomgit/workflows/` 的发现结果，不自动切换目录。 |
+| `no_pr_runs`、`different_commit`、`different_trigger` | 对照 PR 编号、当前完整提交、源分支、目标分支和事件类型。 |
+| `ambiguous_runs`、`running`、`not_completed` | 检查最新运行是否唯一、是否已结束及失败原因。 |
+| `aggregate_pending`、`aggregate_failed` | 交付工作流结束后另查 PR 汇总结果和其他必需检查。 |
+| `matched` | 本次读取与正式判定一致。移除 `--diagnose-gitcode` 重新读取正式观测，仍要经过审查和合入复核。 |
+
+命令成功退出表示诊断已完成。响应不完整、来源提交改变或回执错误时会停止，不返回诊断。大于 100 条工作流的仓库可使用原始核对命令，不受诊断模式列表长度限制。
+
 交付页和正式任务按同一规则检查。用 PR 编号查询运行记录，核对当前仓库、目标分支、源分支和完整提交号，只认本项目受保护的 `.gitcode/workflows/delivery.yml` 产生的 `MR` 事件。手动运行和推送记录可以排障，不能证明 PR 检查已完成。
 
 同一提交重新执行后，按同一工作流的 `run_number` 取最新一次。只有运行状态为 `COMPLETED`、PR 的 `pipeline_status` 明确成功且数据完整时才能通过。编号重复、工作流身份不唯一、记录不完整或读取时分支变动都会中止复核。单个 PR 返回超过 100 条运行记录时当前版本也会停止，避免只读第一页就放行。

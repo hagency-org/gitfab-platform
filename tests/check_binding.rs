@@ -43,3 +43,9 @@ fn gitcode_needs_the_latest_delivery_run_on_the_exact_pr() {
 fn gitcode_verifies_the_run_before_each_independent_action() {
     run_class("GitCodeLifecycle");
 }
+
+// @spec: check-binding/diagnosis
+#[test]
+fn distinguishes_missing_gitcode_workflows_without_issuing_delivery_evidence() {
+    run_class("GitCodeDiagnosis");
+}
