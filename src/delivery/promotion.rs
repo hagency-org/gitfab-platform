@@ -106,13 +106,14 @@ impl Authority {
             let row = &board.view["projects"][i];
             let c = &row["candidate"];
             let contract = p.production.as_ref().context("production pin required")?;
-            contract.validate(&p.id)?;
+            contract.validate_for(p)?;
             ensure!(
                 p.id == format!("DEMO-0{}", i + 1)
                     && row["id"] == p.id
                     && row["repo"] == p.repo
                     && row["backend"] == p.backend
                     && c["port"] == p.port
+                    && c.get("gitcodeLinux").is_some() == contract.linux()
                     && p.branch == "main"
                     && is_sha(&p.baseline)
                     && p.prd_digest == c["prd"]

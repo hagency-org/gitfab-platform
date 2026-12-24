@@ -475,6 +475,53 @@ class Queue(Worker):
                     wrong[side]["agent"]["room"]["room"] = room
                     courier.validate(config, wrong)
 
+    def test_linux_delivery_requires_the_exact_review_before_dispatch(self):
+        config, request = self.approved_split()
+        project = request["project"]
+        project["backend"] = "gitcode"
+        project["production"]["schema"] = production.GITCODE_LINUX
+        config["projects"] = [project]
+        spec = request["spec"]
+        spec["digest"] = sha(link.encode([request["id"], project, 1, spec["body"]]))
+        shared = dict(checks="none", platform_review="none", sha="a" * 40, report_digest=sha(b"r"))
+        request["build"] = dict(
+            **shared, tests_passed=True, branch="gitfab/task",
+            pr="https://gitcode.com/team/demo/merge_requests/42",
+            agent={"room": {"mxid": "@impl:t", "room": "!room:t"}},
+        )
+        request["review"] = dict(
+            **shared, verdict="approve", spec_digest=spec["digest"],
+            agent={"room": {"mxid": "@review:t", "room": "!review:t"}},
+            gitcode_check=dict(
+                schema="gitfab.gitcode-linux.v1", repo="team/demo", number=42,
+                base="main", head="gitfab/task", head_sha=shared["sha"], tree="b" * 40,
+                receipt_digest=sha(b"linux"), review="none", phase="open",
+            ),
+        )
+        for stage in ("releasing", "deploying", "rolling_back", "restoring"):
+            request["stage"] = stage
+            courier.validate(config, request)
+            for key, value in (
+                ("schema", "gitfab.gitcode-check.v1"), ("repo", "other/demo"), ("number", 1),
+                ("base", "next"), ("head", "new"), ("head_sha", "c" * 40), ("tree", ""),
+                ("receipt_digest", None), ("review", "approved"), ("phase", "merged"),
+            ):
+                with self.subTest(stage=stage, key=key), self.assertRaises(ValueError):
+                    wrong = copy.deepcopy(request)
+                    wrong["review"]["gitcode_check"][key] = value
+                    courier.validate(config, wrong)
+            for key, value in (("gitcode_check", None), ("verdict", "reject"), ("checks", "success")):
+                with self.subTest(stage=stage, key=key), self.assertRaises(ValueError):
+                    wrong = copy.deepcopy(request)
+                    wrong["review"][key] = value
+                    if key == "checks":
+                        wrong["build"][key] = value
+                    courier.validate(config, wrong)
+            invalid = copy.deepcopy(request)
+            invalid["build"]["tests_passed"] = False
+            with self.assertRaises(ValueError):
+                courier.validate(config, invalid)
+
     def test_authorized_stage_and_expiry(self):
         courier.validate(self.config, self.request)
         for k, v in (

@@ -1,3 +1,5 @@
+mod gitcode_linux;
+
 use super::*;
 use gitfab_events::{canonical::sha256, evidence, sign::Key};
 

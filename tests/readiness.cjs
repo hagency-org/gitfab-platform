@@ -114,8 +114,14 @@ async function main() {
         const proof = await p.locator("#detail").textContent();
         assert.ok(proof.includes("拒绝无改动提交"));
         if (["DEMO-01", "DEMO-03"].includes(id)) {
-          assert.ok(proof.includes("delivery.yml"));
-          assert.equal(proof.includes("运行 ID"), proof.includes("原生 CI 通过"));
+          if (proof.includes("独立 Linux 节点")) {
+            assert.match(proof, /GitCode 审查/);
+            assert.match(proof, /GitCode 合入/);
+            assert.doesNotMatch(proof, /delivery\.yml|运行 ID|原生 CI 通过/);
+          } else {
+            assert.ok(proof.includes("delivery.yml"));
+            assert.equal(proof.includes("运行 ID"), proof.includes("原生 CI 通过"));
+          }
         }
       }
       await click(p, "查看需求");

@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import delivery_checks
+import check_observation
 import project_ci
 import publication
 import recovery
@@ -637,7 +638,9 @@ def execute():
                 WORK, PROJECT, pr["number"], commit, RUN["spec"]["digest"], CI_IMAGE,
                 tests["project_ci"],
             )
-        pr, checks, review = observe_pull(forge, pr, BRANCH, commit)
+        pr, checks, review = observe_pull(
+            forge, pr, BRANCH, commit, independent=production.linux_policy(PROJECT)
+        )
         pr_url = pr["url"]
         commit_url = UPSTREAM + "/commit/" + commit
     else:
@@ -690,14 +693,35 @@ def validate_build():
     return tests, diff
 
 
+def linux_record(pull, tests, *, merged):
+    """Read the PR twice against the validated, locally held project receipt."""
+    import gitcode_linux
+
+    require(LIVE and PRODUCTION and BACKEND == "gitcode" and production.linux_policy(PROJECT),
+            "independent Linux policy not selected")
+    require(pull["headSha"] == tests["sha"] and tests["passed"] is True, "wrong tested candidate")
+    row = gitcode_linux.snapshot(
+        PROJECT, pull["number"], BRANCH, tests["sha"], tests["project_ci"],
+        merged=merged, fetch=check_observation.read,
+    )
+    require(row["url"] == RUN["build"]["pr"] == pull["url"], "wrong GitCode PR")
+    return row["platform_review"], row.get("gitcode_check")
+
+
 def review():
     tests, diff = validate_build()
     b = RUN["build"]
     binding = {"spec_digest": RUN["spec"]["digest"], "sha": b["sha"], "report_digest": b["report_digest"]}
     checks = b["checks"]
     platform_review = b["platform_review"]
-    native = None
-    if LIVE:
+    evidence = None
+    independent = production.linux_policy(PROJECT)
+    if LIVE and independent:
+        require(checks == "none", "unexpected platform checks for independent testing")
+        if tests["passed"]:
+            pull = json.loads((OUT / f"comparison-{ROUND}.json").read_text())
+            platform_review, evidence = linux_record(pull, tests, merged=False)
+    elif LIVE:
         pull = json.loads((OUT / f"comparison-{ROUND}.json").read_text())
         for wait in (0, 2, 4, 8, 12, 15):
             time.sleep(wait)
@@ -711,20 +735,27 @@ def review():
             if checks != "pending" and (not PRODUCTION or checks != "none"):
                 break
         if PRODUCTION and BACKEND == "gitcode" and tests["passed"] and production_ready(checks, platform_review):
-            native = gitcode_confirm(
+            evidence = gitcode_confirm(
                 PROJECT, pull["number"], BRANCH, b["sha"], tests["project_ci"], merged=False
             )
-            if native is None:
+            if evidence is None:
                 checks = "pending"
+    if LIVE:
         binding.update(checks=checks, platform_review=platform_review)
+    ready = (
+        evidence is not None and checks == "none" and platform_review in {"none", "approved"}
+        if independent else production_ready(checks, platform_review)
+    )
     if not tests["passed"] or checks == "failure" or platform_review == "changes_requested":
         reason = "冻结测试或平台审查未通过，请核对测试报告并修改。"
         if tests.get("mdcheck_probe", {}).get("failed"):
             reason = "补充容器测试未通过，请核对 mdcheck_probe 中列出的具体用例。"
         decision = {"verdict": "reject", "reason": reason}
-    elif checks == "pending" or (PRODUCTION and not production_ready(checks, platform_review)):
+    elif checks == "pending" or (PRODUCTION and not ready):
         message = "等待平台检查完成。"
-        if PRODUCTION and BACKEND == "gitcode":
+        if independent:
+            message = "请核对 GitCode 当前提交的合入条件、待处理审查与独立 Linux 测试回执。处理后可恢复审查。"
+        elif PRODUCTION and BACKEND == "gitcode":
             message = "请核对 GitCode 当前提交的 delivery.yml 运行记录和 PR 状态。检查通过后，在原讨论串请求恢复审查。"
         decision = {"verdict": "blocked", "reason": message}
     elif LIVE:
@@ -766,9 +797,9 @@ def review():
             "reason": "隔离演练的规则审查已核对差异、锁定测试与黑盒报告。尚未使用独立模型。",
         }
     result = dict(**decision, **binding)
-    if native is not None:
+    if evidence is not None:
         # The worker owns this observation. Never ask the model to supply or echo it.
-        result["gitcode_check"] = native
+        result["gitcode_check"] = evidence
     write(OUT / f"review-{ROUND}.json", result)
     return result
 
@@ -817,26 +848,37 @@ def release():
             "independent reviewers required",
         )
         pull = json.loads((OUT / f"comparison-{ROUND}.json").read_text())
-        latest = forge("checks", pull["number"], allow_failure=True)
-        current = forge("review", pull["number"], allow_failure=True)
-        require(
-            latest["headSha"] == commit == current["headSha"]
-            and latest["checks"] in ("none", "success")
-            and current["review"] != "changes_requested",
-            "upstream status changed",
-        )
-        if PRODUCTION:
+        independent = production.linux_policy(PROJECT)
+        if independent:
             require(
-                production_ready(latest["checks"], current["review"])
-                and latest["number"] == current["number"] == pull["number"],
-                "production checks not ready",
+                PRODUCTION and b["checks"] == RUN["review"]["checks"] == "none"
+                and b["platform_review"] == RUN["review"]["platform_review"]
+                and RUN["review"]["gitcode_check"]["review"] == b["platform_review"],
+                "unexpected PR status for independent checks",
             )
+        else:
+            latest = forge("checks", pull["number"], allow_failure=True)
+            current = forge("review", pull["number"], allow_failure=True)
+            require(
+                latest["headSha"] == commit == current["headSha"]
+                and latest["checks"] in ("none", "success")
+                and current["review"] != "changes_requested",
+                "upstream status changed",
+            )
+            if PRODUCTION:
+                require(
+                    production_ready(latest["checks"], current["review"])
+                    and latest["number"] == current["number"] == pull["number"],
+                    "production checks not ready",
+                )
+        if PRODUCTION:
             merge = checked_merge(forge, git, PROJECT, pull, commit, BRANCH, tests["project_ci"])
             merge.update(
-                project=DEMO, baseline=PROJECT["baseline"], checks=latest["checks"],
-                review=current["review"], spec_digest=RUN["spec"]["digest"],
+                project=DEMO, baseline=PROJECT["baseline"], spec_digest=RUN["spec"]["digest"],
                 source_digest=tests["project_ci"]["source_digest"], report_digest=b["report_digest"],
             )
+            if not independent:
+                merge.update(checks=latest["checks"], review=current["review"])
         require(
             git("remote", "get-url", "origin").decode().strip() == UPSTREAM + ".git",
             "wrong release target",
@@ -847,6 +889,16 @@ def release():
                 merge["github_check"] = delivery_checks.confirm(
                     PROJECT, pull["number"], BRANCH, commit, tests["project_ci"], merged=True
                 )
+            elif independent:
+                import gitcode_linux
+
+                review_state, proof = linux_record(pull, tests, merged=True)
+                gitcode_linux.verify_progress(RUN["review"].get("gitcode_check"), proof)
+                require(
+                    proof and proof["review"] == review_state and proof["tree"] == merge["tree"],
+                    "GitCode release does not match the merged tree or review",
+                )
+                merge.update(checks="none", review=review_state, gitcode_check=proof)
             elif PRODUCTION and BACKEND == "gitcode":
                 native = gitcode_confirm(
                     PROJECT, pull["number"], BRANCH, commit, tests["project_ci"], merged=True

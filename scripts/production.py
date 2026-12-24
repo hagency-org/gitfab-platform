@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from setup import sha
 
 SCHEMA = "gitfab.project.v1"
+GITCODE_LINUX = "gitfab.project.gitcode-linux.v1"
 ENTRY = "specs/next.md"
 EDITABLE = frozenset({"src/main.rs", "src/increment.rs", "src/index.html", "src/app.js", "src/app.css"})
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -110,7 +111,7 @@ def suites(files):
     return result
 
 
-def capture(files, ident, prd_digest):
+def capture(files, ident, prd_digest, *, gitcode_linux=False):
     require(re.fullmatch("DEMO-0[1-5]", ident), "bad project")
     required = {
         "PRD.md",
@@ -144,7 +145,7 @@ def capture(files, ident, prd_digest):
         "invalid proposal",
     )
     return {
-        "schema": SCHEMA,
+        "schema": GITCODE_LINUX if gitcode_linux else SCHEMA,
         "proposal": proposal,
         "proposal_digest": sha(files[ENTRY]),
         "protected_digest": fingerprint(files),
@@ -152,10 +153,19 @@ def capture(files, ident, prd_digest):
     }
 
 
+def linux_policy(project):
+    """An explicit pin only. Missing provider data cannot switch policies."""
+    if (project.get("production") or {}).get("schema") != GITCODE_LINUX:
+        return False
+    require(project["backend"] == "gitcode", "independent GitCode checks require GitCode")
+    return True
+
+
 def verify(files, project):
     pin = project["production"]
     require(
-        pin == capture(files, project["id"], project["prd_digest"]), "protected project inputs changed"
+        pin == capture(files, project["id"], project["prd_digest"], gitcode_linux=linux_policy(project)),
+        "protected project inputs changed",
     )
     return pin
 
@@ -189,6 +199,10 @@ def main():
     parser.add_argument("code", type=Path)
     parser.add_argument("--project", required=True)
     parser.add_argument("--backend", choices=["gitcode", "github"], required=True)
+    parser.add_argument(
+        "--gitcode-linux", action="store_true",
+        help="Bind independent Linux tests and GitCode PR review before Human approval",
+    )
     parser.add_argument("--repo", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument(
@@ -196,6 +210,8 @@ def main():
     )
     parser.add_argument("--branch", default="main")
     args = parser.parse_args()
+    if args.gitcode_linux and args.backend != "gitcode":
+        parser.error("--gitcode-linux requires --backend gitcode")
     require(
         SLUG.fullmatch(args.repo) and DIGEST.fullmatch(args.prd_digest),
         "invalid repository or PRD digest",
@@ -208,7 +224,7 @@ def main():
         "branch": args.branch,
         "baseline": args.commit,
         "prd_digest": args.prd_digest,
-        "production": capture(files, args.project, args.prd_digest),
+        "production": capture(files, args.project, args.prd_digest, gitcode_linux=args.gitcode_linux),
     }
     print(json.dumps([target], indent=2, ensure_ascii=False))
 

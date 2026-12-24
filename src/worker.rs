@@ -40,6 +40,33 @@ pub(crate) fn root() -> Result<PathBuf> {
         .map(Path::to_path_buf)
         .context("set GITFAB_ROOT to the installed workshop directory")
 }
+
+fn parse_review(run: &Run, dir: &Path, bytes: &[u8]) -> Result<crate::domain::Review> {
+    let review: crate::domain::Review = serde_json::from_slice(bytes)?;
+    if let Some(check) = &review.gitcode_check {
+        ensure!(
+            run.project
+                .production
+                .as_ref()
+                .is_some_and(|p| p.linux() == check.is_linux())
+                && run.project.backend == "gitcode"
+                && review
+                    .platform_review
+                    .as_ref()
+                    .is_some_and(|s| check.review_matches(s)),
+            "unexpected GitCode evidence"
+        );
+        let report = fs::read(dir.join(format!("tests-{}.json", run.round)))?;
+        ensure!(
+            sha256(&report) == review.report_digest,
+            "reviewed report changed"
+        );
+        let tests: Value = serde_json::from_slice(&report)?;
+        check.bind_receipt(&tests["project_ci"])?;
+    }
+    Ok(review)
+}
+
 fn parse_result(store: &Store, run: &Run, job: Job, bytes: &[u8]) -> Result<Action> {
     let dir = store.home.join("artifacts").join(&run.id);
     Ok(match job {
@@ -63,23 +90,7 @@ fn parse_result(store: &Store, run: &Run, job: Job, bytes: &[u8]) -> Result<Acti
             }
             Action::Built(b)
         }
-        Job::Review => {
-            let review: crate::domain::Review = serde_json::from_slice(bytes)?;
-            if let Some(check) = &review.gitcode_check {
-                ensure!(
-                    run.project.production.is_some() && run.project.backend == "gitcode",
-                    "unexpected GitCode evidence"
-                );
-                let report = fs::read(dir.join(format!("tests-{}.json", run.round)))?;
-                ensure!(
-                    sha256(&report) == review.report_digest,
-                    "reviewed report changed"
-                );
-                let tests: Value = serde_json::from_slice(&report)?;
-                check.bind_receipt(&tests["project_ci"])?;
-            }
-            Action::Reviewed(review)
-        }
+        Job::Review => Action::Reviewed(parse_review(run, &dir, bytes)?),
         Job::Release => {
             let r: crate::domain::Release = serde_json::from_slice(bytes)?;
             ensure!(

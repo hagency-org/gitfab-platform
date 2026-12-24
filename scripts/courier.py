@@ -37,7 +37,7 @@ from runner_link import (
 )
 from setup import REPO, fixture_digest, sha
 
-from production import DIGEST, require
+from production import DIGEST, linux_policy, require
 
 VERSION = "gitfab.dispatch.v2"
 ACTIVE = {
@@ -163,9 +163,23 @@ def validate(config, run):
     )
     if run["stage"] in {"releasing", "deploying", "rolling_back", "restoring"}:
         b, r = run["build"], run["review"]
+        independent = linux_policy(project)
+        if independent:
+            from gitcode_linux import verify_dispatch
+
+            verify_dispatch(project, b, r)
+        else:
+            proof = r.get("gitcode_check")
+            require(
+                proof is None or (
+                    isinstance(proof, dict) and proof.get("schema") == "gitfab.gitcode-check.v1"
+                    and project["backend"] == "gitcode"
+                ),
+                "unexpected GitCode review proof",
+            )
         require(
             b["tests_passed"] is True
-            and b["checks"] == r["checks"] == "success"
+            and b["checks"] == r["checks"] == ("none" if independent else "success")
             and b["platform_review"] == r["platform_review"] in {"none", "approved"}
             and b["sha"] == r["sha"]
             and r["spec_digest"] == spec["digest"]

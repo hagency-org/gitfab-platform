@@ -82,9 +82,14 @@ fn candidate_for(backend: &str) -> (Run, Review) {
 }
 
 fn candidate_via(backend: &str, review_room: Option<&str>) -> (Run, Review) {
+    candidate_with_policy(backend, review_room, "gitfab.project.v1")
+}
+
+fn candidate_with_policy(backend: &str, review_room: Option<&str>, schema: &str) -> (Run, Review) {
     let (mut c, i) = scoped();
     c.hagency.as_mut().unwrap().review_room = review_room.map(str::to_owned);
     c.projects[0].backend = backend.into();
+    c.projects[0].production.as_mut().unwrap().schema = schema.into();
     let mut r = Run::new(&c, i, 100).unwrap();
     r.advance(&decision(&r), OWNER, "$approved", 110).unwrap();
     r.advance(&Action::Start(Job::Execute), "supervisor", "job-1", 120)
@@ -1078,6 +1083,7 @@ fn a_returned_round_must_not_inherit_a_pass_or_issue_a_second_order() {
     }
 }
 
+mod linux;
 mod module_cases;
 mod publication;
 mod review_room;

@@ -48,6 +48,23 @@ fn gitcode_verifies_the_run_before_each_independent_action() {
     run_class("GitCodeLifecycle");
 }
 
+// @spec: gitcode-linux/lifecycle
+#[test]
+fn checks_linux_and_gitcode_at_review_and_release() {
+    run_suite("tests/test_independent_policy.py", "LinuxPin");
+    run_suite("tests/test_independent_policy.py", "Independent");
+    run_suite(
+        "tests/test_runner.py",
+        "Queue.test_linux_delivery_requires_the_exact_review_before_dispatch",
+    );
+}
+
+// @spec: gitcode-linux/pull
+#[test]
+fn reads_the_exact_gitcode_pr_without_actions() {
+    run_suite("tests/test_gitcode_linux.py", "-v");
+}
+
 // @spec: check-binding/diagnosis
 #[test]
 fn distinguishes_missing_gitcode_workflows_without_issuing_delivery_evidence() {

@@ -218,7 +218,7 @@ function createTable() {
           p.newTask ? (advanced(p) ? "good" : "warn") : "",
           p.newTask
             ? stages[p.newTask.state] + " · " + short(b.sha)
-            : "未归档 · 基线" + branches[c.state],
+            : "未归档 · 基线" + branches[c.state] + (c.gitcodeLinux ? " · 独立 Linux 验证" : ""),
         ),
       ),
       links,
@@ -395,6 +395,47 @@ function deliveredView(p) {
   );
   return results;
 }
+function baselineChecks(p) {
+  const c = p.candidate;
+  if (p.backend === "gitcode" && c.gitcodeLinux) {
+    const linux = c.gitcodeLinux;
+    const review = {
+      none: "暂无审查记录",
+      approved: "已批准",
+      pending: "待审查",
+      changes_requested: "要求修改",
+    };
+    const matched =
+      linux.verified === true &&
+      /^sha256:[0-9a-f]{64}$/.test(c.checkReceipt) &&
+      c.native === "missing" &&
+      !c.workflow &&
+      !c.external &&
+      c.tests.length > 0 &&
+      c.tests.every((test) => test.verdict === "pass") &&
+      ["open", "merged"].includes(c.state) &&
+      ["none", "approved"].includes(linux.review);
+    return [
+      ["外部检查", "独立 Linux 节点"],
+      ["交付测试", matched ? c.tests.length + " 项通过 · 已匹配当前提交" : "回执未匹配当前提交"],
+      ...(matched ? [["Linux 回执", code(c.checkReceipt)]] : []),
+      ["平台 CI", "无平台运行记录"],
+      ["GitCode 审查", review[linux.review] || "待核对"],
+      ["GitCode 合入", branches[c.state]],
+    ];
+  }
+  return [
+    ["平台 CI", native[c.native]],
+    ...(c.workflow
+      ? [
+          ["交付流水线", code("delivery.yml · #" + c.workflow.run_number)],
+          ["运行 ID", code(c.workflow.workflow_run_id)],
+        ]
+      : []),
+    ...(p.backend === "github" ? [["外部检查", externalCheck[c.external] || "未回报"]] : []),
+    ...(c.checkReceipt ? [["回执摘要", code(c.checkReceipt)]] : []),
+  ];
+}
 function proofView(p) {
   const b = p.base,
     c = p.candidate;
@@ -439,21 +480,13 @@ function proofView(p) {
       ["仓库", prLink(p, p.repo + " #" + c.pr)],
       ["候选提交", code(c.sha)],
       ["平台快照", time(c.read)],
-      ["平台 CI", native[c.native]],
-      ...(c.workflow
-        ? [
-            ["交付流水线", code("delivery.yml · #" + c.workflow.run_number)],
-            ["运行 ID", code(c.workflow.workflow_run_id)],
-          ]
-        : []),
-      ...(p.backend === "github" ? [["外部检查", externalCheck[c.external] || "未回报"]] : []),
-      ...(c.checkReceipt ? [["回执摘要", code(c.checkReceipt)]] : []),
+      ...baselineChecks(p),
       ["环境", "Linux x86_64 · agent-spec " + c.agentSpec],
       ["源码摘要", code(c.source)],
       ["原始 PRD", code(c.prd)],
     ]),
   );
-  if (p.backend === "gitcode" && !c.workflow) {
+  if (p.backend === "gitcode" && !c.workflow && !c.gitcodeLinux) {
     right.append(
       note("请在 GitCode 的 PR 中核对当前提交的 delivery.yml 运行记录。只有这次检查和 PR 流水线都通过，才能进入正式审查。"),
     );
@@ -472,7 +505,7 @@ function proofView(p) {
     );
   }
   right.append(
-    elt("ul", "", ...c.tests.map((t) => elt("li", "", t.text, elt("br"), code(t.test)))),
+    elt("ul", "", ...c.tests.map((t) => elt("li", "", t.text ?? t.key, elt("br"), code(t.test)))),
   );
   if (p.newTask) {
     right.querySelector("p").textContent = "已合入的业务基线，保留开发前的对照记录。";
@@ -642,6 +675,7 @@ function specView(p) {
       ["频道", board.room],
       ["协调账号", code(board.office)],
       ["基线状态", prLink(p, branches[c.state] + " · " + provider(p) + " #" + c.pr)],
+      ...(c.gitcodeLinux ? [["验证方式", "独立 Linux 节点测试，GitCode 审查与合入"]] : []),
     ]),
     elt("pre", "prose", message),
     note(lengthLabel),

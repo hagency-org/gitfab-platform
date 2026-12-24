@@ -32,6 +32,14 @@ python3 -B scripts/production.py "$CODE" --project "$ID" --backend "$BACKEND" \
   | jq --argjson port "$PORT" '.[0].port = $port' > "$WORK/$ID.json"
 ```
 
+对没有开通平台流水线的 GitCode 仓库，在生成项目输入时显式选择独立 Linux 节点。项目策略、受保护的验证用例及源码摘要都会随 Spec 一同确认。示例沿用上面的变量。
+
+```sh
+python3 -B scripts/production.py "$CODE" --project "$ID" --backend gitcode --gitcode-linux \
+  --repo "$SLUG" --commit "$COMMIT" --prd-digest "$APPROVED_PRD" \
+  | jq --argjson port "$PORT" '.[0].port = $port' > "$WORK/$ID.json"
+```
+
 将五个已核对的项目按 01 至 05 合并为目标清单，在持有仓库访问凭据的代码工作站执行。
 
 ```sh
@@ -80,9 +88,20 @@ python3 -B scripts/check_observation.py "$CODE" --project "$PIN" \
 命令复算源码指纹、核对测试结果，在读取检查前后确认同一个 PR 和候选提交。成功返回的 JSON 对应私有交付索引中该项目的 `observation`。审阅后将原始回执作为同一项目的 `ci.json`，更新整份索引的观测时间，签署并复验完整清单。读取不完整或项目变化时应重新取数。命令成功只表示取得了观测记录，仍要核对实际检查状态。
 
 - GitHub 的原生流水线和 `gitfab/linux-project` 分栏显示。外部检查取该提交最新的同名状态，核对 PR、仓库、结果与完整回执摘要。重跑时即使源码相同，日志耗时也可能改变摘要。收到“尚未匹配”时先查清对应批次，复核不会修改平台状态。正式任务在请求独立审查之前和发布之前各复查一次。合入记录的 `github_check` 保留状态号和回执摘要供离线复算。
-- GitCode 同时读取 [PR 汇总状态](https://docs.gitcode.com/docs/apis/get-api-v-5-repos-owner-repo-pulls/)和[逐次运行记录](https://docs.gitcode.com/docs/apis/get-api-v-8-repos-owner-repo-actions-runs/)。PR 允许合并、工作流语法正确和 Linux 测试通过分别记录，任何一项都无法单独证明平台 CI 通过。
+- GitCode 原生策略同时读取 [PR 汇总状态](https://docs.gitcode.com/docs/apis/get-api-v-5-repos-owner-repo-pulls/)和[逐次运行记录](https://docs.gitcode.com/docs/apis/get-api-v-8-repos-owner-repo-actions-runs/)。PR 允许合并、工作流语法正确和 Linux 测试通过分别记录，任何一项都无法单独证明平台 CI 通过。
 
-### GitCode 的上线依据
+### GitCode 与独立 Linux 节点
+
+没有开通 Actions 的项目使用 `gitfab.project.gitcode-linux.v1`。使用同一份项目输入更新协调端、工作站与 Linux 节点。操作者在需求卡核对“由独立 Linux 节点执行测试”后再确认。原生策略的仓库查不到运行记录时会按原约束暂停，无法自动切换。
+
+1. 工作站核对锁定的分支和 GitCode PR，Linux 节点在隔离环境运行 agent-spec 2.0、原有业务测试、增量前后对照及黑盒用例。检查源码、报告和固定测试镜像的摘要。
+2. 工坊在请求独立审查前两次读取 PR 详情，核对仓库、编号、分支、提交、合入条件和当前审查。缺少记录、审查待处理、明确退回或冲突会阻止通过。未分配平台审查人的状态为 `none`，仍须由工坊指定的另一位 Reviewer 对实际差异和同一份测试报告作出结论。
+3. 按仓库权限正常合入。工坊在发布前再次读回合入结果，核对 Git 与 API、合入历史、源码树及对应的 Linux 回执。交付包保留两次核对的 `gitfab.gitcode-linux.v1` 记录。检查结果来自受信执行端，经工坊签名归档，`checks` 保持 `none`。看板分别列出测试、审查和合入状态。
+4. 复核基线时按下方命令读取候选分支和固定回执，去掉 `--diagnose-gitcode`。输入项目使用同一独立验证策略。命令只查询 PR，不触发工作流或回写状态。合并条件、回执和源码不一致时不得发布。
+
+[独立验证的里程碑](../milestones/gitcode-linux.md)保留真实现场核对项。
+
+### GitCode 原生流水线的上线依据
 
 基线 PR 一直显示「未回报」时，用同一份已固定的源码、项目和 Linux 回执运行只读诊断。该模式会额外读取[仓库工作流列表](https://docs.atomgit.com/docs/apis/get-api-v-8-repos-owner-repo-actions-workflows/)，在读取前后核对 PR。保留输出供排查，不把它放进交付索引。
 

@@ -44,7 +44,7 @@ impl Preview {
         p.production
             .as_ref()
             .context("production profile required")?
-            .validate(&p.id)
+            .validate_for(p)
     }
 }
 

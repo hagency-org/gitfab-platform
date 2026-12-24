@@ -1,7 +1,7 @@
 """Check a project receipt before reporting it on its own GitHub commit.
 
-Keep forge credentials outside the isolated runner. GitCode uses its native
-pipeline results. The controller does not infer approval from a CI status.
+Keep forge credentials outside the isolated runner. Each GitCode project pins
+its verification policy. The controller does not infer approval from a CI status.
 """
 
 import json

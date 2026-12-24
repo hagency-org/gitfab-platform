@@ -137,6 +137,13 @@ def snapshot(
         and production.SHA.fullmatch(commit),
         "invalid PR",
     )
+    if production.linux_policy(project):
+        import gitcode_linux
+
+        require(not diagnose_gitcode, "workflow diagnosis does not apply to independent checks")
+        return gitcode_linux.snapshot(
+            {**project, "branch": target}, number, branch, commit, receipt, merged=None, fetch=fetch
+        )
 
     def get(repo, tail):
         require(repo == slug, "wrong forge repository")
@@ -243,6 +250,7 @@ def gitcode_confirm(project, number, branch, commit, receipt, *, merged, fetch=r
     """Confirm live GitCode evidence for a previously validated Linux receipt."""
     require(
         project["backend"] == "gitcode"
+        and not production.linux_policy(project)
         and type(merged) is bool
         and receipt["repo"] == project["repo"]
         and receipt["project"] == project["id"]
