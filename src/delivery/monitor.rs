@@ -3,7 +3,7 @@
 use super::{Board, promotion};
 use crate::{
     Mode, bundle, digest,
-    domain::Run,
+    domain::{Run, Stage},
     now_ms,
     store::{Snapshot, Store},
 };
@@ -26,6 +26,7 @@ struct Replay {
     revision: u32,
 }
 
+#[derive(Clone)]
 pub(super) struct Reader {
     store: Store,
     image: String,
@@ -123,20 +124,7 @@ impl Reader {
             );
             snapshot.events.truncate(request.revision as usize);
         }
-        let run = &snapshot.run;
-        ensure!(
-            run.input.project == query.project
-                && run.input.sender == store.config.owner
-                && run.mode == Mode::Live
-                && run.input.matrix
-                && run.id == Run::id_for(&run.input)?
-                && !run.ui_order()
-                && run.project.production.is_some()
-                && store.config.project(&query.project)? == &run.project,
-            "not a production task in this project"
-        );
-        run.check_order(store.config.agents(), store.config.review_room())?;
-        run.check_modules()?;
+        self.validate(&query.project, &snapshot.run)?;
         let view = project(store, &snapshot, replay.is_some())?;
         ensure!(
             self.binding == binding(&self.home, &self.store.home)?
@@ -148,6 +136,75 @@ impl Reader {
             "project":query.project,"task":view,"now":now_ms()}),
         )
     }
+
+    fn validate(&self, id: &str, run: &Run) -> Result<()> {
+        let store = &self.store;
+        ensure!(
+            run.input.project == id
+                && run.input.sender == store.config.owner
+                && run.mode == Mode::Live
+                && run.input.matrix
+                && run.id == Run::id_for(&run.input)?
+                && !run.ui_order()
+                && run.project.production.is_some()
+                && store.config.project(id)? == &run.project,
+            "not a production task in this project"
+        );
+        run.check_order(store.config.agents(), store.config.review_room())?;
+        run.check_modules()
+    }
+
+    /// Only used by the live status probe. Never attach other projects or
+    /// a future completion count to the historical replay endpoint.
+    pub(super) fn progress(&self) -> Result<Vec<Value>> {
+        let store = &self.store;
+        let heads = || {
+            store
+                .config
+                .projects
+                .iter()
+                .map(|p| store.latest_project_revision(&p.id))
+                .collect::<Result<Vec<_>>>()
+        };
+        ensure!(
+            self.binding == binding(&self.home, &store.home)?,
+            "monitor binding expired"
+        );
+        let before = heads()?;
+        let mut rows = vec![];
+        for (p, head) in store.config.projects.iter().zip(&before) {
+            let Some((id, version)) = head else {
+                rows.push(json!({"id":p.id,"stage":"empty","status":"未发起","version":0}));
+                continue;
+            };
+            let snapshot = store.snapshot(id)?;
+            let run = &snapshot.run;
+            ensure!(&run.id == id && run.version == *version, "task changed");
+            self.validate(&p.id, run)?;
+            verified_activity(store, &snapshot)?;
+            let stage = if run.stage == Stage::Complete {
+                ensure!(
+                    run.current_deployment().is_some_and(|d| d.healthy)
+                        && run.spec.approved_by.as_ref() == Some(&store.config.owner)
+                        && run.spec.approval_event.is_some(),
+                    "incomplete production receipt"
+                );
+                if snapshot.pending != 0 || snapshot.board_id.is_none() {
+                    Stage::Reporting
+                } else {
+                    Stage::Complete
+                }
+            } else {
+                run.stage
+            };
+            rows.push(json!({"id":p.id,"stage":stage,"status":stage.title(),"version":version}));
+        }
+        ensure!(
+            heads()? == before && self.binding == binding(&self.home, &store.home)?,
+            "profile or tasks changed while polling"
+        );
+        Ok(rows)
+    }
 }
 
 fn subset(row: &Value, names: &[&str]) -> Value {
@@ -158,13 +215,18 @@ fn subset(row: &Value, names: &[&str]) -> Value {
     safe
 }
 
-fn project(store: &Store, snapshot: &Snapshot, replay: bool) -> Result<Value> {
-    let run = &snapshot.run;
+fn verified_activity(store: &Store, snapshot: &Snapshot) -> Result<Value> {
     let activity = store.monitoring(snapshot)?;
     ensure!(
-        activity["verified"] == true && activity["tokens"] == run.tokens,
+        activity["verified"] == true && activity["tokens"] == snapshot.run.tokens,
         "unverified accounting"
     );
+    Ok(activity)
+}
+
+fn project(store: &Store, snapshot: &Snapshot, replay: bool) -> Result<Value> {
+    let run = &snapshot.run;
+    let activity = verified_activity(store, snapshot)?;
     let parts = store.module_view(snapshot, replay, Some(&activity))?;
     let events = snapshot
         .events

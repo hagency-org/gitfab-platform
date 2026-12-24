@@ -326,7 +326,10 @@ function buildNavigation() {
   nav.replaceChildren();
   for (const p of board.projects) {
     const a = link("", "#" + p.id);
-    a.append(code(p.id), elt("b", "", p.title), elt("span", "signal", "正在探测"));
+    const progress = elt("span", "workshop-state");
+    progress.id = "workshop-" + p.id;
+    progress.hidden = true;
+    a.append(code(p.id), elt("b", "", p.title), progress, elt("span", "signal", "正在探测"));
     a.addEventListener("click", (e) => {
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       if (a.hash === location.hash && replay) {
@@ -342,6 +345,7 @@ function buildNavigation() {
 }
 function drawApplications() {
   $("summary").hidden = !!replay;
+  const live = showWorkshop(board, runtime?.data, age(runtime), replay);
   $("versions").replaceChildren();
   $("jump").replaceChildren();
   $("projects")
@@ -385,6 +389,10 @@ function drawApplications() {
   }
   counted("integrated", items.filter((p) => p.candidate.state === "merged").length);
   counted("archived", items.filter((p) => p.newTask?.receipt).length);
+  if (live && live.done > items.filter((p) => p.newTask?.receipt).length)
+    $("source").append("。按项目顺序归档，未归档项目的应用入口仍指向历史版本。");
+  else if (!live && runtime?.data?.live !== undefined)
+    $("source").append("。工坊进度暂时无法核对。");
   $("versions").append(runtimeCards(project, observed[items.indexOf(project)]));
 }
 function drawTask() {
@@ -515,7 +523,7 @@ async function load(next, withProbe = true) {
 function tick() {
   if (document.hidden || replay) return;
   if (board && project) {
-    if (runtime && age(runtime) > 60000 && $("running").textContent !== "—") drawApplications();
+    if (runtime && age(runtime) > 60000 && ($("running").textContent !== "—" || $("completed").textContent !== "—")) drawApplications();
     drawTask();
   }
   if (!controller && (!stamp || age(stamp) >= 10000)) load(null, !runtime || age(runtime) >= 30000);

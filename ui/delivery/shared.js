@@ -40,6 +40,38 @@ const code = (value) => elt("code", "", String(value));
 const note = (value) => elt("div", "note", value);
 const group = (...elements) => elt("div", "actions", ...elements);
 const tag = (text, cls) => elt("span", "tag " + cls, text);
+// Archive membership and a runtime probe are independent of the coordinator journal.
+function workshopProgress(board, data, elapsed, replay = false) {
+  const rows = data?.live?.items;
+  if (
+    replay || !Number.isFinite(elapsed) || elapsed < 0 || elapsed > 60000 ||
+    data?.ok !== true || !board?.signature || data.live?.board !== board.signature ||
+    !Array.isArray(rows) || rows.length !== board.projects.length ||
+    rows.some((r, i) =>
+      !r || r.id !== board.projects[i].id || !Number.isSafeInteger(r.version) ||
+      r.version < 0 || (r.stage === "empty") !== (r.version === 0) ||
+      typeof r.status !== "string" || !r.status || typeof r.stage !== "string" ||
+      !/^[a-z_]+$/.test(r.stage) || (r.stage === "complete") !== (r.status === "已交付")
+    )
+  ) return null;
+  return { rows, done: rows.filter((r) => r.stage === "complete").length };
+}
+function showWorkshop(board, data, elapsed, replay = false) {
+  const live = workshopProgress(board, data, elapsed, replay);
+  const total = $("completed");
+  total.parentElement.hidden = !!replay || data?.live === undefined;
+  if (live) total.replaceChildren(String(live.done), elt("small", "", "/ " + live.rows.length));
+  else total.textContent = "—";
+  for (const [i, p] of board.projects.entries()) {
+    const el = $("workshop-" + p.id);
+    const row = live?.rows[i];
+    el.hidden = !row;
+    el.textContent = row ? row.status + (row.version ? " · v" + row.version : "") : "";
+    el.classList.toggle("good", row?.stage === "complete");
+    el.classList.toggle("warn", ["manual", "awaiting_spec", "needs_revision"].includes(row?.stage));
+  }
+  return live;
+}
 function theme(next) {
   const dark = next === "dark";
   document.documentElement.dataset.theme = next;

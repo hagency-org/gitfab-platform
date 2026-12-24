@@ -406,6 +406,29 @@ mod workspace {
         assert!(Reader::open(home, &board, &store.home).is_err());
     }
 
+    // @spec: workshop-progress/journal
+    #[test]
+    fn progress_uses_the_latest_verified_stage_without_private_fields() {
+        let (b, store, board) = setup();
+        let source = Reader::open(b.place.path(), &board, &store.home).unwrap();
+        let mut rows = source.progress().unwrap();
+        assert_eq!(rows.len(), 5);
+        for (n, row) in rows.iter().enumerate() {
+            assert_eq!(
+                *row,
+                json!({"id":format!("DEMO-0{}",n+1),"stage":"empty","status":"未发起","version":0})
+            );
+        }
+        let r = intake(&store);
+        rows[0] = json!({"id":ID,"stage":"awaiting_spec","status":"等待确认","version":1});
+        assert_eq!(source.progress().unwrap(), rows);
+        confirm(&store, &r);
+        rows[0] = json!({"id":ID,"stage":"queued","status":"待执行","version":2});
+        assert_eq!(source.progress().unwrap(), rows);
+        fs::remove_file(store.home.join("keys/runner.pub")).unwrap();
+        assert!(source.progress().is_err());
+    }
+
     // @spec: workspace/journal
     #[test]
     fn signed_changes_only_and_no_credentials_or_payloads() {
@@ -516,6 +539,29 @@ mod workspace {
         let prior = fetch(json!({"project":ID,"replay":{"run":r.id,"revision":2}}));
         assert_eq!(prior["task"]["records"], json!([]));
         assert_eq!(prior["task"]["tokens"], approved.tokens);
+    }
+
+    // @spec: workshop-progress/isolation
+    #[test]
+    fn summaries_refuse_unverifiable_tasks_and_never_appear_in_replays() {
+        let (b, store, board) = setup();
+        let r = intake(&store);
+        let source = Reader::open(b.place.path(), &board, &store.home).unwrap();
+        assert!(source.progress().is_ok());
+        let replay = json!({"project":ID,"replay":{"run":r.id,"revision":1}});
+        assert!(
+            query(&board, Some(&source), replay)
+                .unwrap()
+                .get("live")
+                .is_none()
+        );
+        let db = store.conn().unwrap();
+        db.execute_batch(
+            "DROP TRIGGER history_immutable; UPDATE history SET batch='[]' WHERE revision=1",
+        )
+        .unwrap();
+        drop(db);
+        assert!(source.progress().is_err());
     }
 
     // @spec: workspace/replay

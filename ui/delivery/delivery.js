@@ -176,9 +176,7 @@ function createTable() {
   $("space").textContent = board.space;
   $("room").textContent = board.room;
   $("via").textContent = "协调账号 " + board.office + " · 私有空间";
-  $("explain").textContent = rows.some((p) => p.newTask)
-    ? "操作当前签名版本，追溯需求确认、审查、发布和回退记录。"
-    : "先查看需求，再到 Hagency 发起任务。当前可试用五个应用的历史版本。";
+  $("explain").textContent = "任务进度见工坊监控。新回执按项目顺序归档，归档前应用入口仍指向历史版本。";
   count("merged", rows.filter((p) => p.candidate.state === "merged").length, rows.length);
   count("released", rows.filter((p) => p.newTask?.receipt).length, rows.length);
   $("forgeStamp").textContent =
@@ -192,6 +190,10 @@ function createTable() {
     choose.setAttribute("aria-controls", "panel");
     choose.setAttribute("aria-label", "打开 " + p.id + " " + p.title);
     const badge = elt("span", "signal", "正在探测");
+    const progress = elt("a", "workshop-state");
+    progress.id = "workshop-" + p.id;
+    progress.href = "/monitor#" + p.id;
+    progress.hidden = true;
     const links = elt("div", "quick");
     for (const [name, view] of [["需求", "spec"], ["应用", "app"], ["证据", "proof"]]) {
       const a = elt("a", "", name);
@@ -213,6 +215,7 @@ function createTable() {
         "div",
         "project-work",
         c.title,
+        progress,
         elt(
           "small",
           p.newTask ? (advanced(p) ? "good" : "warn") : "",
@@ -301,12 +304,14 @@ async function refresh() {
   $("refresh").textContent = "探测中…";
   try {
     const fresh = await api({ op: "status" });
+    showWorkshop(board, fresh, 0);
     if (fresh.accessUpdate !== undefined || accessUpdate !== undefined)
       accessUpdate = fresh.accessUpdate ?? null;
     for (const r of fresh.items) runtime.set(r.id, r);
     lastResponse = Date.now();
     $("stamp").textContent = "运行探测 " + time(fresh.checked) + " · 每 30 秒更新";
   } catch {
+    showWorkshop(board, null, 0);
     for (const p of board.projects)
       runtime.set(p.id, { state: "unreachable", lastSuccess: statusOf(p.id).lastSuccess });
     $("stamp").textContent = "探测服务不可达，请重新连接工坊。";
@@ -1128,6 +1133,7 @@ function checkStale() {
   if (!board) return;
   showAccess();
   if (lastResponse && Date.now() - lastResponse > 60000) {
+    showWorkshop(board, null, 0);
     lastResponse = 0;
     for (const [id, row] of runtime)
       runtime.set(id, { state: "expired", lastSuccess: row.lastSuccess });

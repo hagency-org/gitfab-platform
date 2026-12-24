@@ -372,6 +372,10 @@ impl Delivery {
 
     async fn status(&self) -> Value {
         let mut history = self.history.lock().await;
+        let progress = self
+            .monitor
+            .clone()
+            .map(|source| tokio::task::spawn_blocking(move || source.progress()));
         let observed = match tokio::time::timeout(
             Duration::from_secs(9),
             self.request(&json!({"op":"status"})),
@@ -385,7 +389,15 @@ impl Delivery {
             }
             Err(_) => Value::Null,
         };
-        history.check(&self.board, &observed, Utc::now().timestamp_millis())
+        let mut status = history.check(&self.board, &observed, Utc::now().timestamp_millis());
+        drop(history);
+        if let Some(work) = progress {
+            status["live"] = match work.await {
+                Ok(Ok(rows)) => json!({"board":self.board.view["signature"],"items":rows}),
+                _ => Value::Null,
+            };
+        }
+        status
     }
 
     /// Accept a typed, tab-scoped operation. Session handles never pass through the browser.

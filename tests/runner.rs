@@ -281,3 +281,18 @@ fn monitoring_rejects_ambiguous_data_and_drops_live_claims_on_timeout() {
         String::from_utf8_lossy(&test.stderr)
     );
 }
+
+// @spec: workshop-progress/counts
+#[test]
+fn live_workshop_totals_never_substitute_for_archives() {
+    let test = Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .arg("tests/workshop-progress.cjs")
+        .output()
+        .unwrap();
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stderr)
+    );
+}

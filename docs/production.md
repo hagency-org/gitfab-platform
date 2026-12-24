@@ -213,6 +213,8 @@ set -o pipefail
 
 共用执行机身份时保持原先的看板配置，同时省略 `liveWorker` 和 `config/live-runner.pub`。只增加其中一项会导致监控和导入失败。
 
+「工坊已交付」按当前工作空间每个项目的最新正式任务计数，要求已经确认、部署健康且回写完成。「实例版本一致」核对交付页当前可操作的签名版本。归档前可操作的是历史版本。「基线已合入」核对五份基础 PR。「新回执已归档」只统计已按顺序导入的正式证据。点击项目的任务状态可跳转到该项目的监控页。历史回放隐藏当前汇总。
+
 ```sh
 "$BIN/gitfab-delivery" --home "$PORTAL" --worker "$WORKER_ADDR" \
   --coordinator-home "$COORD" --port 17912
