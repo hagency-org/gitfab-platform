@@ -80,17 +80,17 @@ fn select(text: &mut String, scope: &[Source]) -> Parsed<Vec<Source>> {
     let mut names = BTreeSet::new();
     let mut hosts = BTreeSet::new();
     let mut exact = BTreeSet::new();
-    let mut ordered = scope.iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|s| std::cmp::Reverse(s.repo.len().max(s.id.len())));
-    for s in &ordered {
-        if take(text, &[&s.id, &s.repo.to_ascii_lowercase()]) {
-            exact.insert(&s.id);
-        }
-    }
-    ordered.sort_by_key(|s| std::cmp::Reverse(s.name.len()));
-    for s in &ordered {
-        if take(text, &[&s.name.to_ascii_lowercase()]) {
-            names.insert(&s.name);
+    // A name can contain an ID (Lab-Server), and an ID can contain a name (orbit-gh).
+    // Match the longest label first in both directions. Exact IDs still win ties.
+    let mut labels = scope
+        .iter()
+        .flat_map(|s| [(&s.id, true), (&s.name, false)])
+        .collect::<Vec<_>>();
+    labels.sort_by_key(|(label, is_id)| (std::cmp::Reverse(label.len()), !is_id));
+    for (label, is_id) in labels {
+        if take(text, &[&label.to_ascii_lowercase()]) {
+            let selected = if is_id { &mut exact } else { &mut names };
+            selected.insert(label);
         }
     }
     for (host, terms) in [

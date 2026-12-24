@@ -14,6 +14,12 @@ fn suite(name: &str) {
     );
 }
 
+// @spec: runner/package
+#[test]
+fn linux_workshop_archive_has_the_required_acceptance_inputs() {
+    python_checks("tests/test_linux_bundle.py", "LinuxBundle");
+}
+
 // @spec: runner/source
 #[test]
 fn reconstructs_only_verified_git_objects() {
@@ -78,10 +84,10 @@ fn review_has_bound_test_results_and_rejects_other_changes() {
 }
 
 fn promotion_suite(section: &str) {
-    promotion_checks("tests/test_promotion.py", section);
+    python_checks("tests/test_promotion.py", section);
 }
 
-fn promotion_checks(script: &str, section: &str) {
+fn python_checks(script: &str, section: &str) {
     let result = Command::new("python3")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["-B", script, section])
@@ -115,7 +121,7 @@ fn cli_reports_are_bound_to_tag_ancestry_and_original_signed_rows() {
 // @spec: promotion/ledger
 #[test]
 fn upstream_ledger_preserves_approved_versions_and_rejects_partial_delivery() {
-    promotion_checks("tests/test_ledger_input.py", "LedgerInput");
+    python_checks("tests/test_ledger_input.py", "LedgerInput");
 }
 
 // @spec: monitoring/display

@@ -50,6 +50,12 @@ export PYTHONDONTWRITEBYTECODE=1
 
 统一显式设置 `GITFAB_HOME`。直接运行平台命令默认目录是 `var/lab`，验收脚本默认 `var/main`。不要将现用服务的数据目录交给演练初始化脚本。不要共用正式和演练的密钥、端口或目录。
 
+### 重建演练包里的 Linux 程序
+
+在独立的 Linux x86_64 构建机上，从干净的源码目录运行 `sh scripts/build_linux.sh`。脚本使用 Cargo 和 Docker，需要能取得锁定的依赖和脚本中指定的 Rust 镜像。镜像与依赖已经缓存时，可设置 `CARGO_NET_OFFLINE=true`。容器编译时关闭网络。
+
+脚本从 `acceptance/` 取出 `worksheet.json`、`increments/http.inc`，以及 DEMO-01 至 DEMO-05 各自的 `.md` 和 `.inc`。缺文件或链接到别处时，从同一提交恢复这些输入再重试。`dist/linux-amd64/bin/` 应含 `gitfab`、`gitfab-platform`、`gitfab-forge` 和 `gitfab-runner`。用 `--help` 逐个检查。需要运营大屏、交付看板或连接工具时，按上节编译整个工作区。
+
 ## 2. 新建隔离环境
 
 使用匹配版本的 `hagency-server` 可执行文件，配套资源目录内需有 `public/`、`templates/` 和 `cedar/`。下例的两个路径替换成已准备的实际位置。保持 Docker 正在运行。Apple 芯片环境需具备 amd64 模拟能力。正式验收脚本的严格配置要求原生 Linux x86_64 节点。

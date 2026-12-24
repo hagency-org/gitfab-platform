@@ -235,6 +235,62 @@ fn cannot_publish_without_confirming_the_exact_current_spec() {
     assert!(published(home, "latest").is_err());
 }
 
+// @spec: workspace/names
+#[test]
+fn project_names_containing_source_ids_preserve_the_selected_mirrors() {
+    let scope = [
+        ("desktop", "Lab-Desktop", "github"),
+        ("server", "Lab-Server", "github"),
+        ("orbit-gh", "Orbit", "github"),
+        ("orbit-code", "Orbit", "gitcode"),
+        ("nova-code", "Nova", "gitcode"),
+        ("nova-gitee", "Nova", "gitee"),
+    ]
+    .map(|(id, name, host)| Source {
+        id: id.into(),
+        name: name.into(),
+        host: host.into(),
+        repo: format!("lab/{name}"),
+    });
+    // The editor emits whole projects, a platform filter, or exact IDs for mixed mirrors.
+    for (text, selected) in [
+        (
+            "生成 Lab-Server、Orbit、Nova 的运营大屏，近 14 天，连续 1 天无提交标红。",
+            &[1usize, 2, 3, 4, 5][..],
+        ),
+        (
+            "生成 Lab-Desktop 贡献者曲线，近 90 天，连续 14 天无提交标红。",
+            &[0],
+        ),
+        ("生成 Lab-Desktop、Orbit 在 GitHub 的运营大屏", &[0, 2]),
+        ("生成 Nova 看板", &[4, 5]),
+        ("生成 nova-gitee 看板", &[5]),
+        (
+            "生成 desktop、server、orbit-code、nova-code、nova-gitee 看板",
+            &[0, 1, 3, 4, 5],
+        ),
+    ] {
+        let plan = plan::parse(text, &scope).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let expected: Vec<_> = selected.iter().map(|&i| scope[i].clone()).collect();
+        assert_eq!(plan.sources, expected, "{text}");
+    }
+    let mut reversed = scope.clone();
+    reversed.reverse();
+    for text in [
+        "生成 lab/Nova 看板",
+        "生成 lab/Lab-Server 看板",
+        "生成 Lab-Desktop 在 Gitee 的看板",
+        "生成 Lab-Server、desktop 看板",
+        "生成 Other-Server 看板",
+        "生成 server、Orbit 看板",
+        "生成 Lab-Server 在 GitHub 和 Gitee 的看板",
+    ] {
+        for catalogue in [&scope, &reversed] {
+            assert!(plan::parse(text, catalogue).is_err(), "{text}");
+        }
+    }
+}
+
 // @spec: workspace/selection
 #[test]
 fn selected_sources_and_threshold_must_match_the_parsed_spec() {

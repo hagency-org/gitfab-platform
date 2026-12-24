@@ -4,6 +4,24 @@ set -eu
 umask 077
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
+# Keep the build inputs in sync with src/checklist.rs and src/production/increments.rs.
+# The rest of acceptance/ may contain private runs. Never send the entire directory.
+set -- acceptance/worksheet.json acceptance/increments/http.inc
+for id in 01 02 03 04 05; do
+    set -- "$@" "acceptance/increments/DEMO-$id.md" "acceptance/increments/DEMO-$id.inc"
+done
+for dir in acceptance acceptance/increments; do
+    if [ -L "$dir" ]; then
+        echo "Refusing linked directory $dir" >&2
+        exit 1
+    fi
+done
+for input do
+    if [ ! -f "$input" ] || [ -L "$input" ]; then
+        echo "Missing or linked build input $input" >&2
+        exit 1
+    fi
+done
 mkdir -p "$root/var"
 output="$root/dist/linux-amd64/bin"
 mkdir -p "$output"
@@ -11,7 +29,7 @@ rust='rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db12
 # Cargo verifies the vendored checksums against the frozen lock again inside the offline builder.
 cargo vendor --locked --versioned-dirs var/vendor-linux >var/vendor-local.toml
 export COPYFILE_DISABLE=1
-tar -c -f - Cargo.toml Cargo.lock crates src ui tests/workshop.rs acceptance/worksheet.json var/vendor-linux var/vendor-local.toml |
+tar -c -f - Cargo.toml Cargo.lock crates src ui tests/workshop.rs "$@" var/vendor-linux var/vendor-local.toml |
 docker run --rm -i --platform linux/amd64 --network none --cpus=3 --memory=2200m \
     --mount "type=bind,src=$output,dst=/out" \
     --mount type=volume,src=gitfab-workshop-rust-linux-amd64-v1,dst=/cargo-target \
