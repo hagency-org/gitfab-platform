@@ -64,8 +64,8 @@ def public_config(config):
     return {
         **{key: config[key] for key in PUBLIC_FIELDS},
         "hagency": {
-            key: room[key]
-            for key in ("base", "coordinator", "space", "project", "agents")
+            **{key: room[key] for key in ("base", "coordinator", "space", "project", "agents")},
+            **({"review_room": room["review_room"]} if "review_room" in room else {}),
         },
     }
 
@@ -102,6 +102,19 @@ def validate(config, run):
     spec = run["spec"]
     order = run["order"]
     inputs = run["input"]
+    # Mirror Order::route_line on the worker. A changed configuration and order
+    # can agree with each other while disagreeing with the Human-approved Spec.
+    review_room = order.get("review_room")
+    route = ""
+    if review_room is not None:
+        require(
+            isinstance(review_room, str)
+            and re.fullmatch(r"![a-zA-Z0-9._~:+/=\[\]-]{1,254}", review_room)
+            and review_room not in (config["hagency"]["space"], inputs["room"]),
+            "invalid review destination",
+        )
+        route = f"- 独立审查频道 {sha(encode(review_room))}\n"
+    binding = f"\n- 实现 {team['implementer']}\n- 审查 {team['reviewer']}\n{route}- 服务基线 "
     require(
         config["mode"] == run["mode"] == "live"
         and config["platform"] == "linux/amd64"
@@ -125,6 +138,8 @@ def validate(config, run):
         and order["ui"] is False
         and not config["hagency"].get("ui_only")
         and order["agents"] == team
+        and review_room == config["hagency"].get("review_room")
+        and binding in spec["body"]
         and project in config["projects"]
         and project.get("production")
         and inputs["project"] == project["id"]
@@ -157,7 +172,9 @@ def validate(config, run):
             and r["report_digest"] == b["report_digest"]
             and r["verdict"] == "approve"
             and b["agent"]["room"]["mxid"] == team["implementer"]
-            and r["agent"]["room"]["mxid"] == team["reviewer"],
+            and r["agent"]["room"]["mxid"] == team["reviewer"]
+            and b["agent"]["room"]["room"] == inputs["room"]
+            and r["agent"]["room"]["room"] == (review_room or inputs["room"]),
             "unreviewed release",
         )
 

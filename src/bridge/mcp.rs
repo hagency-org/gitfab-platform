@@ -128,12 +128,12 @@ impl Bridge {
                 && is_digest(&r.spec.digest),
             "not a settled Space order"
         );
-        r.check_order(self.h.agents.as_ref())?;
+        r.check_order(self.h.agents.as_ref(), self.h.review_room.as_deref())?;
         r.check_modules()?;
         self.store.verify(id)?;
         self.check()?;
         let mut origin = self.authorized_origin(&r.input.room)?;
-        origin.roster()?;
+        self.verify_team(&mut origin)?;
         origin.check_assignment_approval(r)?;
         origin.verify_modules(r, parent)?;
         let latest = self.store.snapshot(id)?;

@@ -126,7 +126,7 @@ impl Reader {
                 && store.config.project(&query.project)? == &run.project,
             "not a production task in this project"
         );
-        run.check_order(store.config.agents())?;
+        run.check_order(store.config.agents(), store.config.review_room())?;
         run.check_modules()?;
         let view = project(store, &snapshot, replay.is_some())?;
         ensure!(

@@ -1,5 +1,5 @@
 //! Non-authorizing Space diagnostics. Do not expose room IDs, paths or a list of agents.
-use super::{Bridge, Value, json, space::eligible, txt};
+use super::{Bridge, Value, json, txt};
 use crate::{Mode, digest, is_digest, now_ms, orders::Agents};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -41,9 +41,21 @@ struct Reading {
     at: i64,
     production: bool,
     rooms: Counts,
+    #[serde(
+        default,
+        rename = "reviewRoute",
+        skip_serializing_if = "Option::is_none"
+    )]
+    review_route: Option<ReviewRoute>,
 }
 
-fn joined<'a>(
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewRoute {
+    ready: bool,
+}
+
+pub(super) fn joined<'a>(
     people: &'a [Value],
     state: &[Value],
     owner: &str,
@@ -97,21 +109,20 @@ impl Bridge {
             common: rooms.len(),
             ..Counts::default()
         };
-        for room in rooms {
-            let Some(state) = self.room_state(&room)? else {
-                continue;
-            };
-            if !eligible(&state, &owner, &coordinator) {
-                continue;
+        let mut review_route = self
+            .h
+            .review_room
+            .as_ref()
+            .map(|_| ReviewRoute { ready: false });
+        let rosters = self.project_rosters(&rooms)?;
+        for row in &rosters {
+            let candidates = row.actors.keys().map(String::as_str).collect();
+            if let Some(route) = &mut review_route {
+                counts.record(&candidates, None);
+                route.ready |= self.selected_pair(row, &rosters).is_some();
+            } else {
+                counts.record(&candidates, self.h.agents.as_ref());
             }
-            let people = self.scoped(&room)?.members(true)?;
-            let candidates = joined(
-                people["available"].as_array().context("missing members")?,
-                &state,
-                &owner,
-                &coordinator,
-            )?;
-            counts.record(&candidates, self.h.agents.as_ref());
         }
         let config = &self.store.config;
         let reading = Reading {
@@ -124,6 +135,7 @@ impl Bridge {
                 && config.projects.len() == 5
                 && config.projects.iter().all(|p| p.production.is_some()),
             rooms: counts,
+            review_route,
         };
         Ok(serde_json::to_value(reading)?)
     }
@@ -157,7 +169,15 @@ pub(crate) fn redact(input: &Value, scope: &str, reading: Value, observed: i64) 
             && ((n.pair_rooms > 0) == (n.candidates >= 2)),
         "inconsistent Space access reading"
     );
-    Ok(json!({"at": r.at, "production": r.production, "rooms": n}))
+    let mut summary = json!({"at": r.at, "production": r.production, "rooms": n});
+    if let Some(route) = r.review_route {
+        ensure!(
+            n.assigned == 0 && (!route.ready || (n.eligible >= 2 && n.candidates >= 1)),
+            "inconsistent review channel reading"
+        );
+        summary["reviewRoute"] = json!(route);
+    }
+    Ok(summary)
 }
 
 #[cfg(test)]

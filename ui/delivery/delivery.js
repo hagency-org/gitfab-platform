@@ -59,6 +59,13 @@ function accessState(access, now) {
     return ["待加入频道", "两个账号需在同一工作空间加入至少一个共同的项目频道。", true];
   if (!r.eligible)
     return ["待核对频道", "核对频道服务、邀请策略、双方的成员资格、历史可见性和加密配置。", true];
+  if (access.reviewRoute) {
+    if (!access.reviewRoute.ready || r.eligible < 2)
+      return ["待核对审查频道", "请核对两个私密频道是否属于同一 Space，确认人和协调账号都已加入，且各自的 Agent 绑定有效。", true];
+    return access.production
+      ? ["已核对双频道分工", "在交付频道提需求并确认。独立审查通过后，仍需核对 PR 合入及发布回执。", true]
+      : ["待核对生产配置", "交付和独立审查频道分工已核对，尚未绑定五个正式业务项目。", true];
+  }
   if (!r.pairRooms)
     return [
       "待补齐 Agent",
@@ -88,14 +95,16 @@ function latestAccess(archive, update) {
 function showAccess() {
   const a = latestAccess(board, accessUpdate);
   const [label, step, valid] = accessState(a, Date.now());
-  const active = valid && a.production && a.rooms.assigned > 0;
+  const active = valid && a.production && (a.reviewRoute ? a.reviewRoute.ready && a.rooms.eligible >= 2 : a.rooms.assigned > 0);
   const cache = [label, a?.at, active, accessUpdate?.digest].join("/");
   if ($("access").dataset.state === cache) return;
   $("access").dataset.state = cache;
   $("access").hidden = false;
   $("identity").textContent = valid ? "独立协调账号已核对" : "权限未确认";
   $("roles").textContent = valid
-    ? `可用频道 ${a.rooms.eligible} · 单频道候选最多 ${a.rooms.candidates} 位`
+    ? a.reviewRoute
+      ? `可用频道 ${a.rooms.eligible} · 交付与审查分开`
+      : `可用频道 ${a.rooms.eligible} · 单频道候选最多 ${a.rooms.candidates} 位`
     : "需查看最新签名记录";
   $("nextStep").replaceChildren(tag(label, active ? "good" : "warn"));
   $("members").replaceChildren(

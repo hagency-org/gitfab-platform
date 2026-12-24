@@ -96,10 +96,15 @@ pub(crate) fn prompt(run: &Run, instructions: &str, data: &Value) -> Result<Valu
             "implementation request does not match project"
         );
     }
+    let (ticket, instructions) = assignment_ticket(run, role, instructions)?;
+    envelope(&run.project.id, role, mxid, &instructions, data, &ticket)
+}
+
+fn assignment_ticket(run: &Run, role: &str, instructions: &str) -> Result<(Value, String)> {
     let mut ticket = json!({"task_id":run.id,"role":role,"round":run.round,
         "spec_digest":run.spec.digest,"revision":run.spec.revision,"attempt":run.version});
     let instructions = run.assignment(role, &mut ticket, instructions)?;
-    envelope(&run.project.id, role, mxid, &instructions, data, &ticket)
+    Ok((ticket, instructions))
 }
 
 pub(crate) fn envelope(
@@ -132,13 +137,17 @@ fn reply_to(event: &Value, room: &str, mxid: &str, thread_id: &str) -> bool {
         && event["unsigned"].get("redacted_because").is_none()
         && event["unsigned"]["m.relations"].get("m.replace").is_none()
         && c.get("m.new_content").is_none()
-        && c["msgtype"] == "m.text"
-        && c["m.relates_to"]["rel_type"] == "m.thread"
-        && c["m.relates_to"]["event_id"] == thread_id
-        && c["m.relates_to"]["m.in_reply_to"]["event_id"] == thread_id
+        && direct_thread_reply(c, thread_id)
         && event["event_id"]
             .as_str()
             .is_some_and(|id| id.starts_with('$') && id != thread_id)
+}
+
+fn direct_thread_reply(c: &Value, thread_id: &str) -> bool {
+    c["msgtype"] == "m.text"
+        && c["m.relates_to"]["rel_type"] == "m.thread"
+        && c["m.relates_to"]["event_id"] == thread_id
+        && c["m.relates_to"]["m.in_reply_to"]["event_id"] == thread_id
 }
 
 #[derive(Deserialize)]
@@ -165,10 +174,62 @@ fn parse_answer(content: &Value, sent: &Value) -> Result<Value> {
     Ok(answer.result)
 }
 
+/// An opaque pair of matching message digests cannot establish what was approved.
+/// Rebuild the ticket from the signed history at the reserved review attempt.
+pub(crate) fn verify_review_answer(
+    current: &Run,
+    attempt: &Run,
+    request: &Value,
+    response: &Value,
+) -> Result<()> {
+    current.confirm_build()?;
+    let review = current.review.as_ref().context("missing review")?;
+    let receipt = review
+        .agent
+        .as_ref()
+        .and_then(|a| a.room.as_deref())
+        .context("missing review receipt")?;
+    receipt.validate(current, "reviewer")?;
+    receipt.validate(attempt, "reviewer")?;
+    let (role, mxid) = address(attempt)?;
+    let build = attempt
+        .build
+        .as_ref()
+        .context("missing reviewed candidate")?;
+    ensure!(
+        role == "reviewer"
+            && attempt.version < current.version
+            && attempt.input.room == current.input.room
+            && attempt.input.root == current.input.root
+            && attempt.order == current.order
+            && attempt.project == current.project
+            && build.sha == review.sha
+            && build.report_digest == review.report_digest
+            && request["msgtype"] == "m.text"
+            && request["m.mentions"] == json!({"user_ids":[mxid]})
+            && request["io.gitfab.assignment.v1"] == assignment_ticket(attempt, role, "")?.0
+            && direct_thread_reply(response, &receipt.request_event),
+        "审查答复不属于当前派工"
+    );
+    let answer = parse_answer(response, request)?;
+    ensure!(
+        answer
+            == json!({"verdict":"approve","reason":review.reason,
+        "binding":{"spec_digest":review.spec_digest,"sha":review.sha,
+        "report_digest":review.report_digest,"checks":review.checks,
+        "platform_review":review.platform_review}}),
+        "审查答复与本轮提交、报告或结论不一致"
+    );
+    Ok(())
+}
+
 impl Bridge {
     /// Network failures must leave the sync cursor intact. An incomplete team, on
     /// the other hand, is an ineligible source, even if both humans are present.
     pub(super) fn team_available(&mut self, room: &str) -> Result<bool> {
+        if self.h.review_room.is_some() {
+            return Ok(self.split_team(room)?.is_some());
+        }
         let path = format!("/rooms/{}", encode(room));
         let list = self.board(false, &format!("{path}/agents"), None)?;
         let members: Vec<Member> = serde_json::from_value(list["agents"].clone())?;
@@ -334,34 +395,61 @@ impl Bridge {
             "room writes disabled"
         );
         let run = self.store.run(id)?;
-        if self.h.space.is_some() {
-            let result = self
-                .authorized_origin(&run.input.room)?
-                .ask_room(id, version, data)?;
-            // An assignment may have been waiting for a reply for many minutes.
-            self.authorized_origin(&run.input.room)?;
-            return Ok(result);
-        }
         ensure!(!self.h.ui_only || run.ui_order(), "UI-only profile");
-        run.check_order(self.h.agents.as_ref())?;
+        run.check_order(self.h.agents.as_ref(), self.h.review_room.as_deref())?;
         ensure!(
             run.version == version
-                && run.input.room == self.h.room
+                && (self.h.space.is_some()
+                    || (self.h.review_room.is_none() && run.input.room == self.h.room))
                 && self.store.config.project(&run.project.id)? == &run.project,
             "stale assignment"
         );
-        let (role, mxid) = address(&run)?;
+        let (role, _) = address(&run)?;
         let content = prompt(&run, txt(data, "instructions")?, &data["context"])?;
-        self.check()?;
-        self.roster()?;
-        self.check_assignment_approval(&run)
+        let mut origin = if self.h.space.is_some() {
+            self.authorized_origin(&run.input.room)?
+        } else {
+            self.clone()
+        };
+        origin.check()?;
+        self.verify_team(&mut origin)?;
+        origin
+            .check_assignment_approval(&run)
             .context("审批回读失败，未派工")?;
+        let room = run
+            .order
+            .as_ref()
+            .context("missing order")?
+            .destination(&run.input.room, role);
+        let mut destination = if room == run.input.room {
+            origin
+        } else {
+            self.scoped(room)?
+        };
+        let result = destination.handoff(&run, &content)?;
+        // A reply can arrive minutes after the request. Recheck both rooms.
+        if self.h.space.is_some() {
+            let mut source = self.authorized_origin(&run.input.room)?;
+            self.verify_team(&mut source)?;
+            if self.h.review_room.is_some() {
+                source.check_assignment_approval(&run)?;
+            }
+        } else {
+            self.roster()?;
+        }
+        Ok(result)
+    }
+
+    fn handoff(&mut self, run: &Run, content: &Value) -> Result<Value> {
+        let (role, mxid) = address(run)?;
+        let id = run.id.as_str();
+        let version = run.version;
         let key = format!("{}-{version}-{role}", run.id);
-        let prompt_digest = digest(&content)?;
+        let prompt_digest = digest(content)?;
         // Reserve before the network call. Matrix transaction IDs cover a crash
         // between PUT and recording the event ID. Never retry with changed input.
         let sent = self.reserved_event(id, version, &key, &prompt_digest)?;
-        self.store.check_dispatch(&run)?;
+        self.store.check_dispatch(run)?;
         let root = if let Some(sent) = sent {
             sent
         } else {
@@ -381,9 +469,9 @@ impl Bridge {
             event
         };
         let (request_meta, observed) = self.observed(&root, &self.h.coordinator)?;
-        ensure!(observed == content, "Hagency 派工回读不一致");
+        ensure!(&observed == content, "Hagency 派工回读不一致");
         let binding = Observation {
-            run: &run,
+            run,
             role,
             request: &root,
         };
@@ -398,7 +486,7 @@ impl Bridge {
                 && meta["origin_server_ts"].as_i64() >= request_meta["origin_server_ts"].as_i64(),
             "Hagency 回复回读不一致"
         );
-        let result = parse_answer(&body, &content)?;
+        let result = parse_answer(&body, content)?;
         binding.sent(&self.store, &meta, Signal::Received)?;
         let receipt = RoomReceipt {
             mxid: mxid.into(),
@@ -409,8 +497,7 @@ impl Bridge {
             request_event: root,
             reply_event: reply.to_owned(),
         };
-        receipt.validate(&run, role)?;
-        self.roster()?;
+        receipt.validate(run, role)?;
         ensure!(
             self.store.run(id)?.version == version,
             "task moved during dispatch"

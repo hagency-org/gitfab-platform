@@ -64,11 +64,19 @@ def render(args):
     require(set(options) == fields, "use the keys in config/live.example.json")
     h = options["hagency"]
     require(
-        set(h) - {"agents", "ui_only", "space", "room"}
+        set(h) - {"agents", "ui_only", "space", "room", "review_room"}
         == {"base", "project", "coordinator", "token_file", "reader_token_file"}
         and ("space" in h) != ("room" in h),
         "choose one Hagency Space or one legacy room",
     )
+    if "review_room" in h:
+        room = h["review_room"]
+        require(
+            "space" in h and "agents" in h and isinstance(room, str)
+            and re.fullmatch(r"![a-zA-Z0-9._~:+/=\[\]-]{1,254}", room)
+            and room != h["space"],
+            "a separate review room requires a Space and a distinct Matrix room ID",
+        )
     for name in ("token_file", "reader_token_file"):
         h[name] = credential(h[name])
     require(

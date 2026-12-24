@@ -298,6 +298,11 @@ mod workspace {
         }
         let path = store.home.join("config.json");
         let valid = fs::read(&path).unwrap();
+        let mut split: Value = serde_json::from_slice(&valid).unwrap();
+        split["hagency"]["review_room"] = json!("!else:team.example");
+        fs::write(&path, split.to_string()).unwrap();
+        assert!(Reader::open(home, &board, &store.home).is_err());
+        assert!(query(&board, Some(&ok), req.clone()).is_err());
         for (p, v) in [
             ("/hagency/space", json!("!other:team.example")),
             ("/hagency/coordinator", json!("@other:team.example")),

@@ -115,8 +115,8 @@ class Board(Workspace):
                 "rejected": [e["event_id"] for e in rejected],
                 "accepted": accepted["event_id"],
             }
-        if op == "request":
-            self.current = ROOM
+        if op in {"request", "review-request"}:
+            self.current = SECOND if op == "review-request" else ROOM
             text = f"@工作坊 {arg} 核对项目变更并保留现有功能"
             if arg == "DEMO-05":
                 text += "规" * 960
@@ -160,6 +160,35 @@ class Board(Workspace):
             self.tasks["tsk_1"]["title"] = self.previous_title
         elif op == "suspend":
             self.no_reviewer.add(ROOM)
+        elif op == "suspend-review":
+            self.no_reviewer.add(SECOND)
+        elif op in {"wrong-release", "recover-release"}:
+            card = next(
+                event for event in reversed(self.events)
+                if event["content"].get("io.gitfab.task.v1", {}).get("stage") == "manual"
+            )
+            assert card["room_id"] == ROOM
+            assert arg in card["content"]["body"]
+            relation = {"rel_type": "m.thread",
+                        "event_id": card["content"]["m.relates_to"]["event_id"],
+                        "m.in_reply_to": {"event_id": card["event_id"]}}
+            reply = {"msgtype": "m.text", "m.relates_to": relation, "body": arg}
+            if op == "wrong-release":
+                self.current = SECOND
+                self.event(OWNER, reply)
+                self.current = ROOM
+                self.event(REVIEW, reply)
+                self.event(OWNER, {**reply, "body": arg + "0"})
+            else:
+                self.current = ROOM
+                self.event(OWNER, reply)
+                self.event(OWNER, reply)
+        elif op == "edit-review":
+            response = next(
+                event for event in reversed(self.events)
+                if event["room_id"] == SECOND and event["sender"] == REVIEW
+            )
+            response["content"]["body"] = "not the approved response"
         elif op == "resume":
             self.no_reviewer.clear()
         elif op == "edit":

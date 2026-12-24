@@ -52,6 +52,8 @@ struct Origin {
     project: String,
     coordinator: String,
     agents: Agents,
+    #[serde(default)]
+    review_room: Option<String>,
 }
 
 fn online(home: &Path) -> PathBuf {
@@ -86,6 +88,9 @@ impl Authority {
         let h = &a.hagency;
         validate_url(&h.base)?;
         h.agents.validate(&a.owner, &h.coordinator)?;
+        if let Some(room) = &h.review_room {
+            crate::orders::validate_review_room(room, &h.space)?;
+        }
         ensure!(
             a.mode == Mode::Live
                 && a.platform == "linux/amd64"
@@ -129,7 +134,7 @@ impl Authority {
             .as_deref()
             .context("no Matrix decision")?;
         r.check_production_approval(actor, event)?;
-        r.check_order(Some(&h.agents))?;
+        r.check_order(Some(&h.agents), h.review_room.as_deref())?;
         let id = &r.input.project;
         ensure!(
             self.projects.iter().any(|p| &p.id == id && p == &r.project)
@@ -646,6 +651,7 @@ pub(super) fn monitor_binding(home: &Path, board: &Board, profile: &Path) -> Res
             && config.public_url == a.public_url
             && config.timeout_secs == a.timeout_secs
             && h.agents.as_ref() == Some(&s.agents)
+            && h.review_room == s.review_room
             && h.space.as_ref() == Some(&s.space)
             && h.base == s.base
             && h.project == s.project

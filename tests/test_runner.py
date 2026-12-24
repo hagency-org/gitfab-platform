@@ -348,7 +348,8 @@ class Queue(Worker):
             + " "
             + p["protected_digest"]
             + " "
-            + increment_gate.digest("DEMO-01"),
+            + increment_gate.digest("DEMO-01")
+            + "\n- 实现 @impl:t\n- 审查 @review:t\n- 服务基线 main",
         )
         self.request["id"] = "gf-" + sha(link.encode([True, "!room:t", "$start"]))[7:27]
         self.request["spec"]["digest"] = sha(
@@ -418,6 +419,61 @@ class Queue(Worker):
                 with self.assertRaises(BlockingIOError):
                     with link.project_lease(self.root, service, "DEMO-01"):
                         self.fail("scoped worker overlapped a legacy operation")
+
+    def approved_split(self):
+        destination = "!review:t"
+        config = copy.deepcopy(self.config)
+        request = copy.deepcopy(self.request)
+        config["hagency"]["review_room"] = request["order"]["review_room"] = destination
+        spec = request["spec"]
+        spec["body"] = spec["body"].replace(
+            "\n- 服务基线 ",
+            f"\n- 独立审查频道 {sha(link.encode(destination))}\n- 服务基线 ",
+        )
+        spec["digest"] = sha(link.encode([request["id"], self.project, 1, spec["body"]]))
+        return config, request
+
+    def test_split_review_route_must_match_the_approved_spec(self):
+        config, request = self.approved_split()
+        courier.validate(config, request)
+        with self.assertRaises(ValueError):
+            courier.validate(config, {**request, "spec": self.request["spec"]})
+        for wrong in ("!another:t", "!space:t", "!room:t", "", None):
+            with self.subTest(room=wrong), self.assertRaises(ValueError):
+                altered = copy.deepcopy(request)
+                altered_config = copy.deepcopy(config)
+                altered["order"]["review_room"] = wrong
+                altered_config["hagency"]["review_room"] = wrong
+                courier.validate(altered_config, altered)
+        # Moving both the worker and the order must not allow a different reviewer either.
+        config["hagency"]["agents"]["reviewer"] = "@other:t"
+        request["order"]["agents"]["reviewer"] = "@other:t"
+        with self.assertRaises(ValueError):
+            courier.validate(config, request)
+
+    def test_release_requires_implementation_and_review_in_their_approved_rooms(self):
+        config, request = self.approved_split()
+        destination = request["order"]["review_room"]
+        shared = dict(
+            checks="success", platform_review="approved", sha="a" * 40, report_digest=sha(b"r")
+        )
+        request["build"] = dict(
+            **shared, tests_passed=True, agent={"room": {"mxid": "@impl:t", "room": "!room:t"}}
+        )
+        request["review"] = dict(
+            **shared,
+            verdict="approve",
+            spec_digest=request["spec"]["digest"],
+            agent={"room": {"mxid": "@review:t", "room": destination}},
+        )
+        for stage in ("releasing", "deploying", "rolling_back", "restoring"):
+            request["stage"] = stage
+            courier.validate(config, request)
+            for side, room in (("review", "!room:t"), ("build", destination)):
+                with self.subTest(stage=stage, side=side), self.assertRaises(ValueError):
+                    wrong = copy.deepcopy(request)
+                    wrong[side]["agent"]["room"]["room"] = room
+                    courier.validate(config, wrong)
 
     def test_authorized_stage_and_expiry(self):
         courier.validate(self.config, self.request)

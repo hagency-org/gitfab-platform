@@ -66,7 +66,7 @@ fn call(r: &Run, role: &str) -> ModelCall {
     serde_json::from_value(json!({
         "role":role,"model":"hagency/managed","requested_model":"hagency/managed",
         "prompt_digest":sha256(b"request"),"response_digest":sha256(b"reply"),
-        "room":{"mxid":r.order.as_ref().unwrap().agents.actor(role).unwrap(),"room":ROOM,
+        "room":{"mxid":r.order.as_ref().unwrap().agents.actor(role).unwrap(),"room":r.order.as_ref().unwrap().destination(ROOM, role),
                 "task_id":r.id,"spec_digest":r.spec.digest,"round":r.round,
                 "request_event":format!("$req-{role}"),"reply_event":format!("$reply-{role}")}
     }))
@@ -78,7 +78,12 @@ fn candidate() -> (Run, Review) {
 }
 
 fn candidate_for(backend: &str) -> (Run, Review) {
+    candidate_via(backend, None)
+}
+
+fn candidate_via(backend: &str, review_room: Option<&str>) -> (Run, Review) {
     let (mut c, i) = scoped();
+    c.hagency.as_mut().unwrap().review_room = review_room.map(str::to_owned);
     c.projects[0].backend = backend.into();
     let mut r = Run::new(&c, i, 100).unwrap();
     r.advance(&decision(&r), OWNER, "$approved", 110).unwrap();
@@ -1069,6 +1074,7 @@ fn a_returned_round_must_not_inherit_a_pass_or_issue_a_second_order() {
 
 mod module_cases;
 mod publication;
+mod review_room;
 mod space_sync;
 
 // @spec: check-binding/history

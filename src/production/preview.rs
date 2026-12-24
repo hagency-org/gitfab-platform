@@ -52,6 +52,7 @@ fn draft(p: &Project, request: &str) -> Result<(String, Order)> {
     ensure!(!is_ui(request), "service requests only");
     let order = Order {
         ui: false,
+        review_room: None,
         agents: Agents {
             implementer: "〈待授权的实现角色〉".into(),
             reviewer: "〈待授权的审查角色〉".into(),

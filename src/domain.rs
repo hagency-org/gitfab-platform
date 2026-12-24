@@ -535,10 +535,11 @@ impl Run {
             !config.ui_only() || ui,
             "UI-only profiles cannot start a service build"
         );
-        let order = config
-            .agents()
-            .cloned()
-            .map(|agents| crate::orders::Order { agents, ui });
+        let order = config.agents().cloned().map(|agents| crate::orders::Order {
+            agents,
+            ui,
+            review_room: config.review_room().map(str::to_owned),
+        });
         ensure!(
             !ui || order.is_some(),
             "UI work requires a bound Hagency team"
@@ -681,6 +682,41 @@ impl Run {
             _ => bail!("unsupported switch"),
         })
     }
+    fn recover(&mut self, note: &str, source: &str) -> Result<Change> {
+        validate_text(note, 600)?;
+        ensure!(self.stage == Stage::Manual, "cannot recover this stage");
+        let job = self
+            .retry
+            .context("retry limit reached; start a new task")?;
+        if self.project.production.is_some()
+            && self.order.as_ref().is_some_and(|o| o.review_room.is_some())
+            && matches!(job, Job::Release | Job::Review)
+        {
+            ensure!(
+                source.starts_with('$')
+                    && source != self.input.root
+                    && self.spec.approval_event.as_deref() != Some(source),
+                "请原需求人在交付频道回复本轮的待处理卡片"
+            );
+            if job == Job::Release {
+                self.confirm_build()?;
+            }
+        }
+        self.stage = job.ready();
+        self.retry = None;
+        self.reason = Some(note.to_owned());
+        Ok(Change::new(
+            if matches!(job, Job::Rollback | Job::Restore) {
+                "deploy"
+            } else {
+                job.name()
+            },
+            "queued",
+            "manual_resume",
+            0,
+        ))
+    }
+
     fn on_human(&mut self, command: &Human, actor: &str, source: &str, now: i64) -> Result<Change> {
         use Change as C;
         use Stage as S;
@@ -742,26 +778,7 @@ impl Run {
                 self.stage = S::AwaitingSpec;
                 C::new("spec", "queued", "spec_revised", 1)
             }
-            Human::Recover { note } => {
-                validate_text(note, 600)?;
-                ensure!(self.stage == S::Manual, "cannot recover this stage");
-                let job = self
-                    .retry
-                    .context("retry limit reached; start a new task")?;
-                self.stage = job.ready();
-                self.retry = None;
-                self.reason = Some(note.clone());
-                C::new(
-                    if matches!(job, Job::Rollback | Job::Restore) {
-                        "deploy"
-                    } else {
-                        job.name()
-                    },
-                    "queued",
-                    "manual_resume",
-                    0,
-                )
-            }
+            Human::Recover { note } => return self.recover(note, source),
             Human::Fail { note } => {
                 validate_text(note, 600)?;
                 ensure!(

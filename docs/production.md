@@ -89,6 +89,8 @@ python3 -B scripts/courier.py export --home "$COORD" --bin-dir "$BIN" > "$WORK/w
 
 ### 核对协调账号和分工
 
+同一 Space 需要分房间审查时，在初始化前指定 `hagency.review_room`，然后重新核对执行节点配置。详见[双房间分工和实测步骤](review-room.md)。
+
 协调账号接收工作空间内的项目请求、同步看板并协调角色。项目确认人用自己的账号决定 Spec 是否生效，两者分别核对关键记录。工作空间关联一个 Hagency 项目。服务发现这个 Space 中符合条件的频道，按原频道、原讨论串返回结果，无需为每个频道建立一套配置。
 
 使用 `gitfab-platform --home "$COORD" access` 读取当前配置的接入情况。也可将 `--access` 加到上面的 `live_setup.py` 命令，用尚未创建的临时目录做同样的核对。两个命令均不下发任务。`roster --all` 用于本机选择候选，其输出包含成员信息，勿放入交付目录。
@@ -98,6 +100,7 @@ python3 -B scripts/courier.py export --home "$COORD" --bin-dir "$BIN" > "$WORK/w
 | `common` 和 `eligible` | 双方已加入的项目频道数，以及其中符合私密策略和服务状态要求的频道数 |
 | `candidates` 和 `pairRooms` | 在单个合格频道中去重后最多有几位候选，以及有几个频道至少具备两位候选 |
 | `assigned` | 两个指定的不同角色同时满足条件的频道数。控制台仍应在实际下发前重新检查 |
+| `reviewRoute.ready` | 仅在指定独立审查房间时返回。至少一个有效来源房间可向选定的审查房间派工。此时同房间的 `assigned` 为 0 |
 | `production` | 本次检查所用的配置有五个生产项目。实际运行进程、费用、用户授权需要另行核对 |
 
 如需在私有交付页展示，将 `access` 的 JSON 输出保存为 `board/access.json`。从独立核对的配置计算 `accessScope`，值为 `sha256:` 加上 `[去除尾斜线的服务地址, Space ID, 项目 ID]` 的 UTF-8 规范 JSON 摘要。核对成员及范围后，将该指纹放在 `board/index.json` 的 `accessScope`，更新时间 `observed`，重新签署整个清单，再执行 `gitfab check-manifest`。两项均可省略。页面对未取得和已过期的快照分别提示。应用的“重新探测”只更新运行状态。首次激活及更换身份时应重新核对签署的范围。

@@ -162,6 +162,168 @@ impl Peer {
     }
 }
 
+fn split_peer() -> Peer {
+    let peer = Peer::start(false);
+    let config = peer.home.path().join("config.json");
+    let mut cfg: Config = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    cfg.projects[0].backend = "github".into();
+    cfg.hagency.as_mut().unwrap().review_room = Some("!other:example.invalid".into());
+    cfg.validate().unwrap();
+    fs::write(config, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    peer
+}
+
+// @spec: review-room/route
+#[test]
+fn a_private_review_destination_cannot_submit_or_approve_a_delivery() {
+    let mut peer = split_peer();
+    let dest = "!other:example.invalid";
+    let (store, mut bridge) = peer.connect();
+    let access = bridge.access().unwrap();
+    assert_eq!(access["reviewRoute"]["ready"], true);
+    assert_eq!(access["rooms"]["assigned"], 0);
+    assert!(!access.to_string().contains(dest));
+    assert_eq!(bridge.poll(0).unwrap(), 0);
+    peer.command("review-request DEMO-01");
+    assert_eq!(bridge.poll(0).unwrap(), 0);
+    assert!(store.runs().unwrap().is_empty());
+    // submit also tries a Human approval in the other room before the genuine one.
+    let run = peer.submit(&store, &mut bridge, 1);
+    assert_eq!(bridge.flush().unwrap(), 1);
+    let order = run.order.as_ref().unwrap();
+    assert_eq!(order.destination(&peer.room, "implementer"), peer.room);
+    assert_eq!(order.destination(&peer.room, "reviewer"), dest);
+    let view = peer.command("snapshot");
+    assert!(
+        view["delivery"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|post| post[0] == peer.room)
+    );
+    assert_eq!(view["tasks"].as_array().unwrap().len(), 6);
+    bridge.before_work(&run, Job::Execute).unwrap();
+    peer.command("suspend-review");
+    assert!(bridge.before_work(&run, Job::Execute).is_err());
+    assert_eq!(bridge.access().unwrap()["reviewRoute"]["ready"], false);
+    assert_eq!(store.run(&run.id).unwrap().stage, Stage::Queued);
+}
+
+// @spec: review-room/setup
+#[test]
+fn the_private_picker_lists_each_room_and_rechecks_the_selected_reviewer() {
+    let mut peer = split_peer();
+    let (_, mut bridge) = peer.connect();
+    let review = "!other:example.invalid";
+    let all = bridge.members(true).unwrap();
+    let channels = all["channels"].as_array().unwrap();
+    assert_eq!(channels.len(), 2);
+    let room = channels.iter().find(|ch| ch["id"] == review).unwrap();
+    let reviewer = bridge.roster().unwrap()["reviewer"]["puppetMxid"].clone();
+    assert!(room["agents"].as_array().unwrap().contains(&reviewer));
+    assert!(!bridge.access().unwrap().to_string().contains(review));
+    peer.command("suspend-review");
+    let fresh = bridge.members(true).unwrap();
+    let unavailable = fresh["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ch| ch["id"] == review)
+        .unwrap();
+    assert!(
+        !unavailable["agents"]
+            .as_array()
+            .unwrap()
+            .contains(&reviewer)
+    );
+    assert!(bridge.roster().is_err());
+    assert_eq!(peer.command("snapshot")["delivery"], json!([]));
+}
+
+// @spec: review-room/readback
+#[test]
+fn only_an_unedited_review_and_the_exact_delivery_reply_allow_a_release() {
+    // Run the ordinary write gate against the local fixture without mutating the
+    // environment of any concurrent test or accessing live account files.
+    if std::env::var("GITFAB_LIVE_WRITE").as_deref() != Ok("authorized") {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .arg("only_an_unedited_review_and_the_exact_delivery_reply_allow_a_release")
+            .env("GITFAB_LIVE_WRITE", "authorized")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    let mut peer = split_peer();
+    let (store, mut bridge) = peer.connect();
+    assert_eq!(bridge.poll(0).unwrap(), 0);
+    let r = peer.submit(&store, &mut bridge, 1);
+    let apply = |r: &Run, action: Action| {
+        store
+            .apply(
+                &r.id,
+                r.version,
+                "worker",
+                &format!("job-{}", r.version),
+                action,
+            )
+            .unwrap()
+    };
+    let mut start = |r: &Run, job: Job| {
+        bridge.flush().unwrap();
+        bridge.before_work(r, job).unwrap();
+        let active = apply(r, Action::Start(job));
+        let mut context = json!({"spec":r.spec});
+        if let Some(b) = &r.build {
+            context["binding"] = json!({"sha":b.sha,"spec_digest":r.spec.digest,
+                "report_digest":b.report_digest,"checks":"success","platform_review":"none"});
+            context["tests"] = json!({"browser":"pending"});
+        } else {
+            context["project"] = json!(r.project);
+            context["round"] = json!(r.round);
+        }
+        let response = bridge
+            .ask_room(
+                &r.id,
+                active.version,
+                &json!({"context":context,"instructions":"protocol fixture"}),
+            )
+            .unwrap();
+        (active, response)
+    };
+    let (executing, implementation) = start(&r, Job::Execute);
+    let (fixture, mut review) = candidate();
+    let mut b = fixture.build.unwrap();
+    b.branch = format!("gitfab/{}", r.id);
+    b.agent = Some(serde_json::from_value(implementation["agent"].clone()).unwrap());
+    let ready = apply(&executing, Action::Built(b));
+    let (reviewing, response) = start(&ready, Job::Review);
+    review.agent = Some(serde_json::from_value(response["agent"].clone()).unwrap());
+    review.spec_digest = r.spec.digest;
+    review.reason = response["result"]["reason"].as_str().unwrap().to_owned();
+    let manual = apply(&reviewing, Action::Reviewed(review));
+    assert_eq!(manual.stage, Stage::Manual);
+    bridge.flush().unwrap();
+    assert!(bridge.before_work(&manual, Job::Release).is_err());
+    let command = format!("恢复发布 {} v{}", manual.id, manual.version);
+    peer.command(&format!("wrong-release {command}"));
+    assert_eq!(bridge.poll(0).unwrap(), 0);
+    peer.command(&format!("recover-release {command}"));
+    assert_eq!(bridge.poll(0).unwrap(), 1);
+    bridge.flush().unwrap();
+    let queued = store.run(&manual.id).unwrap();
+    assert!(queued.release.is_none());
+    bridge.before_work(&queued, Job::Release).unwrap();
+    peer.command("edit-review");
+    assert!(bridge.before_work(&queued, Job::Release).is_err());
+    assert_eq!(peer.command("snapshot")["assignments"], 2);
+}
+
 // @spec: modules/space_sync
 #[test]
 fn five_space_orders_share_one_cursor_and_keep_distinct_task_families() {

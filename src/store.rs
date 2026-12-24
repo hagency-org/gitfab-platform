@@ -320,7 +320,7 @@ impl Store {
             action,
             Action::Start(_) | Action::Human(_) | Action::Built(_) | Action::Reviewed(_)
         ) {
-            run.check_order(self.config.agents())?;
+            run.check_order(self.config.agents(), self.config.review_room())?;
             ensure!(!self.config.ui_only() || run.ui_order(), "UI-only profile");
         }
         if matches!(action, Action::Human(_)) {

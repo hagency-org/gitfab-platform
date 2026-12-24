@@ -142,6 +142,28 @@ fn check_ledger(files: &Files, run: &Run, events: &str) -> Result<Value> {
     Ok(summary)
 }
 
+fn check_context(now: &Run, run: &Run, n: u32) -> Result<()> {
+    ensure!(
+        now.id == run.id
+            && now.version == n
+            && now.mode == run.mode
+            && now.order == run.order
+            && now.input == run.input
+            && now.project == run.project,
+        "context changed at revision {n}"
+    );
+    ensure!(
+        now.spec.digest == digest(&(&now.id, &now.project, now.spec.revision, &now.spec.body))?,
+        "Spec digest mismatch"
+    );
+    let order = run.order.as_ref();
+    now.check_order(
+        order.map(|o| &o.agents),
+        order.and_then(|o| o.review_room.as_deref()),
+    )?;
+    Ok(())
+}
+
 fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
     let events = std::str::from_utf8(get(files, "events.jsonl")?)?;
     let context = std::str::from_utf8(get(files, "context.jsonl")?)?;
@@ -159,20 +181,7 @@ fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
         n += 1;
         let state: Value = serde_json::from_str(line)?;
         let now: Run = serde_json::from_value(state["state"].clone())?;
-        ensure!(
-            now.id == run.id
-                && now.version == n
-                && now.mode == run.mode
-                && now.order == run.order
-                && now.input == run.input
-                && now.project == run.project,
-            "context changed at revision {n}"
-        );
-        ensure!(
-            now.spec.digest == digest(&(&now.id, &now.project, now.spec.revision, &now.spec.body))?,
-            "Spec digest mismatch"
-        );
-        now.check_order(run.order.as_ref().map(|o| &o.agents))?;
+        check_context(&now, run, n)?;
         let output = digest(&state)?;
         let t = iter.next().context("missing task event")?;
         let m = iter.next().context("missing memory event")?;

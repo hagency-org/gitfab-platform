@@ -133,6 +133,10 @@ def responder(home, binary, run, cfg):
             if (
                 agent["role"] != role
                 or agent["room"]["mxid"] != run["order"]["agents"][role]
+                or agent["room"]["room"] != (
+                    run["order"].get("review_room", run["input"]["room"])
+                    if role == "reviewer" else run["input"]["room"]
+                )
             ):
                 raise OrderError("room_reply")
             return result, agent

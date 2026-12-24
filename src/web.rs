@@ -507,7 +507,7 @@ async fn state(cx: &Cx) -> Result<Json<Value>> {
         let h=store.config.hagency.as_ref();
         Ok(json!({"fleet":fleet,"module_view":module_view,"activity":activity,"nodes":nodes,"projects":store.config.projects,"mode":store.config.mode,"owner":store.config.owner,"worker":if replay{None}else{store.setting("worker")?},
             "matrix":if h.is_some()&&!replay{store.setting("matrix")?}else{None},"coordinator":h.map(|c|&c.coordinator),
-            "agents":store.config.agents(),"ui_only":store.config.ui_only(),"orders":crate::orders::briefs()?,
+            "agents":store.config.agents(),"review_room":store.config.review_room(),"ui_only":store.config.ui_only(),"orders":crate::orders::briefs()?,
             "delivery_checks":checks,"showcase":store.observer(),
             "native_demo":store.config.mode==crate::Mode::Rehearsal && std::env::var("GITFAB_NATIVE_DEMO").as_deref()==Ok("1"),
             "space":h.and_then(|c|c.space.as_ref()),"hagency_project":h.map(|c| &c.project),

@@ -1,5 +1,5 @@
 //! A workspace owns a single Matrix cursor and one queue. A room is only a
-//! verified source/return address. The persisted binding never contains a room.
+//! verified source/return address. Only an optional review destination is pinned.
 use super::{Bridge, Method, Value, encode, json, receive, txt};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -127,7 +127,9 @@ impl Bridge {
     // publication and independent evidence reads, never default to another room.
     pub(super) fn authorized_origin(&mut self, room: &str) -> Result<Self> {
         ensure!(
-            self.space_rooms()?.iter().any(|id| id == room) && self.origin_ready(room)?,
+            self.h.review_room.as_deref() != Some(room)
+                && self.space_rooms()?.iter().any(|id| id == room)
+                && self.origin_ready(room)?,
             "来源聊天室已离开该 Space、暂停或权限变化"
         );
         self.scoped(room)
@@ -139,15 +141,13 @@ impl Bridge {
         let mut team = None;
         let mut ready = 0;
         let mut folder = None;
-        for id in &rooms {
-            if !self.origin_ready(id)? {
-                continue;
-            }
-            let mut origin = self.scoped(id)?;
+        let rosters = self.project_rosters(&rooms)?;
+        let mut channels = Vec::new();
+        for row in &rosters {
             if folder.is_none() {
                 let data = self.native(
                     true,
-                    &format!("/room-project-folder?roomId={}", encode(id)),
+                    &format!("/room-project-folder?roomId={}", encode(&row.id)),
                     None,
                 )?;
                 if data["projectFolder"]["projectId"] == self.h.project {
@@ -155,24 +155,19 @@ impl Bridge {
                 }
             }
             if all {
-                let available = origin.members(true)?;
-                for p in available["available"]
-                    .as_array()
-                    .context("missing agents")?
-                {
-                    if p["bindingState"] == "active" {
-                        people.insert(txt(p, "puppetMxid")?.to_owned(), p.clone());
-                    }
-                }
-            } else if let Ok(active) = origin.members(false) {
+                people.extend(row.actors.iter());
+                channels.push(json!({"id":row.id, "name":row.name, "agents":row.actors.keys().collect::<Vec<_>>()}));
+            } else if let Some(active) = self.selected_pair(row, &rosters) {
                 ready += 1;
                 team = Some(active);
             }
         }
         let mut result = if all {
-            json!({"available":people.into_values().collect::<Vec<_>>()})
+            json!({"available":people.into_values().collect::<Vec<_>>(),"channels":channels})
         } else {
-            team.context("此 Space 内暂无两个指定 Agent 均可接单的私密聊天室")?
+            team.context(
+                "此 Space 内暂无可供指定实现和审查 Agent 接单的私密频道，请核对成员及服务状态",
+            )?
         };
         result["space"] = json!(self.h.space);
         result["project"] = json!(self.h.project);
@@ -218,7 +213,8 @@ impl Bridge {
     }
 
     pub(super) fn poll_space(&mut self, timeout_ms: u32) -> Result<usize> {
-        let rooms = self.space_rooms()?;
+        let mut rooms = self.space_rooms()?;
+        rooms.retain(|id| self.h.review_room.as_ref() != Some(id));
         let key = "matrix_space_checkpoint";
         let old: Cursor = self
             .store
@@ -255,8 +251,9 @@ impl Bridge {
                 {
                     continue;
                 }
-                if !self.space_rooms()?.contains(id)
-                    || !self.origin_ready(id)?
+                // split_team already refreshes both rooms and their project bindings.
+                if (self.h.review_room.is_none()
+                    && (!self.space_rooms()?.contains(id) || !self.origin_ready(id)?))
                     || !self.team_available(id)?
                 {
                     continue;

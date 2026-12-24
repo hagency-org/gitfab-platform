@@ -8,11 +8,33 @@ const auth = sessionStorage.getItem(keyName);
 const roles = ["owner", "coordinator"];
 let state = {},
   spaces = [],
+  channels = [],
   samples = [],
   pending = false,
   reloadTimer;
 const selected = () => spaces.find((p) => p.space === $("space").value);
-const actors = () => ({ implementer: $("implementer").value, reviewer: $("reviewer").value });
+const actors = () => ({
+  implementer: $("implementer").value,
+  reviewer: $("reviewer").value,
+  ...($("reviewRoom").value ? { review_room: $("reviewRoom").value } : {}),
+});
+function routeStatus({ implementer, reviewer, review_room }) {
+  if (!implementer || !reviewer) return [false, "请先选择两位 Agent，再核对房间分工。"];
+  if (implementer === reviewer) return [false, "实现与审查需要不同的 Agent。"];
+  const has = (channel, id) => channel.agents.includes(id);
+  if (!review_room) {
+    const together = channels.filter((r) => has(r, implementer) && has(r, reviewer));
+    if (channels.length && !together.length)
+      return [false, "两位 Agent 没有共同的可用房间。请另选审查房间或调整成员。"];
+    return [true, "需求、实现和审查都在原房间。启用时会再次核对成员权限。"];
+  }
+  const dest = channels.find((r) => r.id === review_room);
+  if (!dest || !has(dest, reviewer)) return [false, "所选审查房间没有这位审查 Agent。"];
+  const sources = channels.filter((r) => r.id !== review_room && has(r, implementer));
+  if (!sources.length) return [false, "实现 Agent 还需加入另一个可用的交付房间。"];
+  const from = sources.length === 1 ? sources[0].name || sources[0].id : sources.length + " 个交付房间";
+  return [true, "从「" + from + "」发起。审查房间只接收审查任务，返工和交付回到原房间。"];
+}
 const ready = () => roles.every((r) => state[r]?.mxid);
 const display = (id, text) => {
   $(id).textContent = text || "";
@@ -25,6 +47,8 @@ const options = (id, text, list = []) => {
 };
 function updateButtons() {
   const { implementer, reviewer } = actors();
+  const [available, description] = routeStatus(actors());
+  $("routeInfo").textContent = description;
   $("enable").disabled =
     pending ||
     !ready() ||
@@ -32,9 +56,9 @@ function updateButtons() {
     !selected() ||
     !implementer ||
     !reviewer ||
-    implementer === reviewer;
+    !available;
   $("reload").disabled = pending || !state.owner?.mxid || !!state.active;
-  for (const id of ["space", "implementer", "reviewer"]) {
+  for (const id of ["space", "implementer", "reviewer", "reviewRoom"]) {
     $(id).disabled = pending || $(id).options.length < 2 || !!state.active;
   }
   for (const b of document.querySelectorAll("article button, #refresh, #stop")) b.disabled = pending;
@@ -175,6 +199,7 @@ function render(next) {
       a.folder || "目录由执行端解析",
       "实现 " + a.implementer,
       "审查 " + a.reviewer,
+      a.review_room ? "独立审查房间 " + a.review_room : "原房间审查",
     ].join("　·　");
     $("liveLink").hidden = $("monitorLink").hidden = !a.ready;
   }
@@ -204,8 +229,10 @@ function render(next) {
   }
 }
 function clearTeam(label = "先选择 Space") {
+  channels = [];
+  options("reviewRoom", "在发起需求的房间审查");
   for (const id of ["implementer", "reviewer"]) options(id, label);
-  $("teamInfo").textContent = "沿用该 Space 已有的 Agent，两位成员需能在同一个有效会话接单。";
+  $("teamInfo").textContent = "请选择两位不同的 Agent。";
   $("spaceInfo").textContent = "工作目录由 Hagency 在执行设备上解析。此处无需填写路径或房间 ID。";
 }
 async function loadSpaces() {
@@ -247,6 +274,12 @@ $("space").onchange = () =>
     const p = selected();
     if (!p) return;
     const team = await api("team", { project: p.project, space: p.space });
+    channels = team.channels || [];
+    options(
+      "reviewRoom",
+      "在发起需求的房间审查",
+      channels.map((r) => [r.id, (r.name || "未命名房间") + "  ·  " + r.id]),
+    );
     $("spaceInfo").textContent =
       p.project + "　·　工作目录　" + (team.folder || "由 Hagency 执行端解析");
     const roleNames = { implementer: "实现", reviewer: "审查" };
@@ -273,9 +306,9 @@ $("space").onchange = () =>
           " 位可用 Agent。请在 Hagency 核对项目会话成员、Agent 状态和访问权限。"
         : suggested
           ? "已按名称预选 " + suggested + " 个角色。请核对身份，可手动调整。启用后按所选账号派工。"
-          : "共 " + list.length + " 位可用 Agent。请选择分工，启用时会复核两位成员能否在同一会话接单。";
+          : "共 " + list.length + " 位可用 Agent。请选择分工，启用时会复核两位成员的权限。";
   });
-$("implementer").onchange = $("reviewer").onchange = () => {
+$("reviewRoom").onchange = $("implementer").onchange = $("reviewer").onchange = () => {
   const { implementer, reviewer } = actors();
   display("error", implementer && implementer === reviewer ? "实现与审查需要不同的 Agent。" : "");
   updateButtons();

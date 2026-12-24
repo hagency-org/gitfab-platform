@@ -68,12 +68,14 @@ fn scope(c: &Config, image: &str, workshop: &str, runner: &str) -> Result<String
         "different deployment trust"
     );
     let h = c.hagency.as_ref().context("no linked Space")?;
-    digest(
-        &json!({"owner":c.owner,"platform":c.platform,"projects":c.projects,
+    let mut value = json!({"owner":c.owner,"platform":c.platform,"projects":c.projects,
         "mode":c.mode,"registry":c.registry,"timeout_secs":c.timeout_secs,"public_url":c.public_url,
         "hagency":{"base":h.base,"space":h.space,"project":h.project,"coordinator":h.coordinator,"agents":h.agents},
-        "nodes":{"image":image,"workshop":workshop,"runner":runner}}),
-    )
+        "nodes":{"image":image,"workshop":workshop,"runner":runner}});
+    if let Some(room) = h.review_room.as_ref() {
+        value["hagency"]["review_room"] = json!(room);
+    }
+    digest(&value)
 }
 
 impl Store {

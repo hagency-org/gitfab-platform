@@ -1089,7 +1089,11 @@ def process_job(project):
                 "production requires a configured Linux delivery node")
     if (CFG.get("hagency") or {}).get("ui_only"):
         require(order and order["ui"] and not CFG["registry"], "UI-only profile")
-    require(team == (order or {}).get("agents"), "configured team changed")
+    require(
+        team == (order or {}).get("agents")
+        and (order or {}).get("review_room") == (CFG.get("hagency") or {}).get("review_room"),
+        "configured team or review room changed",
+    )
     if order is not None:
         require(
             LIVE and team and RUN["input"]["matrix"]
