@@ -5,16 +5,18 @@ import select
 import subprocess
 import unittest
 
+import test_review_room as review
 import test_workspace as ws
 from room_fixture import COORD, IMPL, OWNER, PROJECT, REVIEW, ROOM
 from test_room_orders import BIN, ROOT
 
 
-class Inspector(unittest.TestCase):
+class Monitor(unittest.TestCase):
+    profile = ws.WorkspaceOrders
     cmd = ws.WorkspaceOrders.cmd
 
     def setUp(self):
-        ws.WorkspaceOrders.setUp(self)
+        self.profile.setUp(self)
         self.assertEqual(self.cmd("status"), [])
         self.env.pop("GITFAB_LIVE_WRITE", None)
         self.sequence = 0
@@ -63,6 +65,10 @@ class Inspector(unittest.TestCase):
             REVIEW,
             ROOM,
             ws.SPACE,
+            ws.SECOND,
+            ws.OUTSIDE,
+            "ag_0",
+            "ag_1",
             PROJECT,
             self.room.base,
             str(self.home),
@@ -89,17 +95,24 @@ class Inspector(unittest.TestCase):
         self.assertEqual((reply["jsonrpc"], reply["id"]), ("2.0", self.sequence))
         return reply
 
-    def space(self):
+    def space(self, *, ready=None):
         result = self.call("tools/call", {"name": "gitfab_space", "arguments": {}})[
             "result"
         ]
         self.assertFalse(result.get("isError"))
         body = result["structuredContent"]
         self.assertEqual(json.loads(result["content"][0]["text"]), body)
-        self.assertEqual(set(body), {"at", "rooms", "production", "schema"})
+        fields = {"at", "rooms", "production", "schema"}
+        if ready is not None:
+            fields.add("reviewRoute")
+            self.assertEqual(body.get("reviewRoute"), {"ready": ready})
+            self.assertIs(body["reviewRoute"]["ready"], ready)
+        self.assertEqual(set(body), fields)
         self.assertEqual(body["schema"], "gitfab.mcp-space.v1")
         return body
 
+
+class Inspector(Monitor):
     def test_space(self):
         self.start()
         tools = self.call("tools/list", {})["result"]["tools"]
@@ -167,6 +180,8 @@ class Inspector(unittest.TestCase):
                     "token",
                     "path",
                     "project",
+                    "reviewRoute",
+                    "review_room",
                 )
             ],
         ]:
@@ -180,6 +195,46 @@ class Inspector(unittest.TestCase):
         self.assertTrue(bad["isError"])
         self.assertNotIn("rooms", str(bad))
         self.assertFalse(self.room.delivery or self.room.tasks or self.room.filters)
+        self.assertEqual(before, (self.home / "workshop.sqlite").read_bytes())
+
+
+class ReviewInspector(Monitor):
+    profile = review.ReviewRoom
+
+    def test_review_route(self):
+        before = (self.home / "workshop.sqlite").read_bytes()
+        handle = self.room.handle
+
+        def read_only(method, path, *args):
+            # The existing session exchange authenticates the two fixture readers.
+            if method != "GET":
+                self.assertEqual((method, path), ("POST", ws.NATIVE + "/sessions/pasion"))
+            return handle(method, path, *args)
+
+        self.room.handle = read_only
+        self.start()
+        rooms = {"common": 2, "eligible": 2, "candidates": 1, "pairRooms": 0, "assigned": 0}
+        self.assertEqual(self.space(ready=True)["rooms"], rooms)
+
+        # Same counts, different authorization, all on the original stdio connection.
+        self.room.no_reviewer.add(ws.SECOND)
+        self.assertEqual(self.space(ready=False)["rooms"], rooms)
+        self.room.no_reviewer.clear()
+        self.assertEqual(self.space(ready=True)["rooms"], rooms)
+        self.room.duplicate = True
+        self.assertEqual(self.space(ready=False)["rooms"], rooms)
+        self.room.duplicate = False
+        self.room.invited.add(ws.SECOND)
+        self.assertEqual(self.space(ready=False)["rooms"]["common"], 1)
+        self.room.invited.clear()
+        self.assertEqual(self.space(ready=True)["rooms"], rooms)
+
+        self.room.space = ws.OUTSIDE
+        bad = self.call("tools/call", {"name": "gitfab_space"})["result"]
+        self.assertTrue(bad["isError"])
+        self.assertEqual(bad["structuredContent"], {"error": "verification_unavailable"})
+        self.assertNotIn("reviewRoute", str(bad))
+        self.assertFalse(self.room.delivery or self.room.tasks or self.room.filters or self.room.errors)
         self.assertEqual(before, (self.home / "workshop.sqlite").read_bytes())
 
 
