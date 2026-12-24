@@ -46,3 +46,19 @@ fn pointer_touch_and_key_navigation_share_the_same_reading() {
         String::from_utf8_lossy(&test.stderr)
     );
 }
+
+// @spec: observatory/live
+#[test]
+fn published_checks_reject_stale_alarms_and_unrelated_requests() {
+    let test = Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["--test", "tests/published.test.cjs"])
+        .output()
+        .unwrap();
+    assert!(
+        test.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&test.stdout),
+        String::from_utf8_lossy(&test.stderr)
+    );
+}

@@ -68,7 +68,29 @@ python3 -B scripts/observatory.py collect --home "$COLLECTOR" --bin-dir "$BIN"
 
 ## 复测
 
-按 [agent-spec 目标](../milestones/observatory.md) 运行 `agent-spec verify observatory`。用已安装 `playwright-core` 和 Chrome 的 Node 环境运行下面的读测。设置 `CHROME_BIN` 可以覆盖默认浏览器路径，`GITFAB_METRICS_PROOF` 可指定截图及结果目录。
+按 [agent-spec 目标](../milestones/observatory.md) 运行 `agent-spec verify observatory`。浏览器复测使用 Node、`playwright-core` 和 Chrome。设置 `CHROME_BIN` 可以覆盖默认浏览器路径。每轮使用新的 `GITFAB_METRICS_PROOF` 目录保留截图和完整的 `checks.json`。
+
+### 已发布的大屏
+
+用当前地址检查正在使用的版本，也可以把参数换成发布时保存的完整 `/published?v=…` 地址。命令只读取发布页与该版本的数据，拒绝改稿、发布、跨站请求和重定向。当前地址须对应活动版本，带版本号时还要核对指定的摘要。
+
+```sh
+export GITFAB_METRICS_PROOF="$(mktemp -d)"
+node tests/observatory.cjs http://127.0.0.1:17912/published
+```
+
+检查依据为发布 Spec 中的仓库、指标、统计周期和告警阈值。它逐项核对读数、卡片状态、键盘首尾日和七种窗口宽度。复核业务范围时，仍需将 `spec` 和 `plan` 与已确认的发布记录对照。页面校验成功只表示本轮读数与显示相符。
+
+| 字段 | 复核方法 |
+|---|---|
+| `checked`、`allFresh` | 前者表示页面核对完成。后者要求所有来源最近一次采集成功且在一小时内。失联或限流时，即使旧值显示正确也不能认定全部来源及时。 |
+| `rows`、`now`、`metrics` | 服务端时间按 Unix 秒记录。每行的 `attempt` 和 `success` 分别表示最近尝试和最近成功，`age` 为读数年龄。跨采集周期保留多份报告，对照同一来源的成功时刻和采集签名包。单次年龄不能证明长期更新间隔。 |
+| `firstMs`、`syncedMs` | 本轮浏览器首次内容绘制和首次观测到同步完成的毫秒数。包含读测代理开销。首屏可能先显示发布快照，在线展示还要核实同步耗时。 |
+| `liveChart` | 有可绘制的数据时记录逐帧采样。所有来源都缺数据时没有动画样本。 |
+
+### 编辑器和隔离发布
+
+以下编辑器测试使用默认四来源示例，要求三平台读数齐全且 Gitee 镜像已触发停滞告警。自选来源的生产页使用上方发布页测试。
 
 ```sh
 node tests/observatory.cjs http://127.0.0.1:17912/insights
