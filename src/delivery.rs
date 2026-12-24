@@ -32,6 +32,7 @@ struct Target {
 
 struct Board {
     scope: Option<String>,
+    live_worker: Option<String>,
     targets: BTreeMap<String, Target>,
     view: Value,
 }

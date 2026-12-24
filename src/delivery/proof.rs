@@ -484,6 +484,20 @@ pub(super) fn load(dir: &Path, keys: &Path) -> Result<Board> {
     };
     Ok(Board {
         scope: input["accessScope"].as_str().map(str::to_owned),
+        live_worker: input
+            .get("liveWorker")
+            .map(|v| {
+                let pin = v
+                    .as_str()
+                    .filter(|s| is_digest(s))
+                    .context("invalid live worker pin")?;
+                ensure!(
+                    access["production"] == true,
+                    "a live worker requires a production Space"
+                );
+                Ok::<_, anyhow::Error>(pin.to_owned())
+            })
+            .transpose()?,
         targets,
         view: json!({"office":office,"owner":input["owner"],"room":field(&input,"room")?,"space":field(&input,"space")?,
         "requestBytes":crate::domain::REQUEST_BYTES,

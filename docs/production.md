@@ -209,6 +209,10 @@ set -o pipefail
 
 要显示实际派工，先在同一台协调主机配置正式工作空间，核对清单的 `accessScope`、协调与确认身份、五项仓库和两个角色。在首次归档前，将经过独立核验的 `worker.json`、`workshop.pub` 和 `runner.pub` 放入 `$PORTAL/config/monitor/`。工坊公钥必须与看板签名公钥不同。完成第 5 节的首次归档后，监控自动采用 `config/online/` 的正式信任配置。该目录已配置却缺少归档时仍然拒绝启动。
 
+**历史演练和正式节点使用不同身份时**，保留 `config/runner.pub` 原值以复验历史签名。由运维通过独立渠道核对正式节点公钥，保存到 `config/live-runner.pub`。看板签名人在正式 Space 的 `index.json` 中写入 `liveWorker`，值为 `sha256:` 加上经复核的 `worker.json` 文件原始字节的 SHA-256 小写十六进制摘要，再签署完整清单。四个签名身份必须相互独立。监控和首次归档必须使用同一份文件，含末尾换行。更换配置时重新核对并签署，已打开的监控会拒绝读取变更后的配置。
+
+共用执行机身份时保持原先的看板配置，同时省略 `liveWorker` 和 `config/live-runner.pub`。只增加其中一项会导致监控和导入失败。
+
 ```sh
 "$BIN/gitfab-delivery" --home "$PORTAL" --worker "$WORKER_ADDR" \
   --coordinator-home "$COORD" --port 17912

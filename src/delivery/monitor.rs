@@ -41,6 +41,8 @@ fn binding(home: &Path, profile: &Path) -> Result<String> {
     let dir = promotion::monitor_dir(home)?;
     let mut pins = vec![];
     for file in [
+        home.join("config/runner.pub"),
+        home.join("config/workshop.pub"),
         dir.join("worker.json"),
         dir.join("workshop.pub"),
         dir.join("runner.pub"),
@@ -49,6 +51,13 @@ fn binding(home: &Path, profile: &Path) -> Result<String> {
         profile.join("keys/runner.pub"),
     ] {
         pins.push(gitfab_events::canonical::sha256(&bundle::bytes(&file)?));
+    }
+    let independent = home.join("config/live-runner.pub");
+    match independent.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => pins.push(String::new()),
+        _ => pins.push(gitfab_events::canonical::sha256(&bundle::bytes(
+            &independent,
+        )?)),
     }
     let fleet = profile.join("keys/fleet-authority.pub");
     if fleet.try_exists()? {

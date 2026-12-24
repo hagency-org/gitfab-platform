@@ -73,15 +73,36 @@ impl Authority {
     }
 
     fn read_from(home: &Path, board: &Board, dir: &Path) -> Result<Self> {
-        let a: Self = serde_json::from_slice(&bundle::bytes(&dir.join("worker.json"))?)?;
+        let raw = bundle::bytes(&dir.join("worker.json"))?;
+        let a: Self = serde_json::from_slice(&raw)?;
         let trusted = &a.nodes;
         let config = home.join("config");
+        let seed_runner = public_key(&config.join("runner.pub"))?;
+        let editor = public_key(&config.join("workshop.pub"))?;
+        let independent = config.join("live-runner.pub");
+        // The board signer pins the entire public profile. The operator separately
+        // pins the runner. Neither a new file alone nor the worker can switch trust.
+        if let Some(pin) = &board.live_worker {
+            ensure!(
+                *pin == sha256(&raw)
+                    && trusted.runner == public_key(&independent)?
+                    && trusted.runner != seed_runner
+                    && trusted.runner != editor
+                    && trusted.workshop != seed_runner,
+                "wrong live worker or shared signing identity"
+            );
+        } else {
+            ensure!(
+                trusted.runner == seed_runner
+                    && matches!(independent.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+                "unexpected separate live runner"
+            );
+        }
         ensure!(
             trusted.runner == public_key(&dir.join("runner.pub"))?
-                && trusted.runner == public_key(&config.join("runner.pub"))?
                 && trusted.workshop == public_key(&dir.join("workshop.pub"))?
                 && trusted.workshop != trusted.runner
-                && trusted.workshop != public_key(&config.join("workshop.pub"))?
+                && trusted.workshop != editor
                 && is_digest(&trusted.image),
             "untrusted live keys or CI tool"
         );
