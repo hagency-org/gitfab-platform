@@ -35,6 +35,7 @@ fn config() -> Config {
         hagency: Some(Hagency {
             base: "http://127.0.0.1:8098".into(),
             space: None,
+            review_room: None,
             room: ROOM.into(),
             project: "prj_demo".into(),
             coordinator: BOT.into(),
@@ -124,6 +125,7 @@ fn build(round: u8) -> Build {
 fn reviewed(run: &Run, verdict: Decision) -> Review {
     let b = run.build.as_ref().unwrap();
     Review {
+        integration: None,
         gitcode_check: None,
         agent: None,
         checks: None,
@@ -872,4 +874,221 @@ fn replay_uses_only_the_verified_selected_version() {
     assert_eq!(replay["timing"]["elapsedMs"], 0);
     selected.events[0]["delta"] = serde_json::json!(55);
     assert!(store.monitoring(&selected).is_err());
+}
+
+// @spec: coordination/journal
+#[test]
+fn independent_connections_can_project_distinct_runs_at_once() {
+    let (tmp, store) = lab();
+    let mut runs = Vec::new();
+    for i in 0..6 {
+        let mut request = input();
+        request.root = format!("request-{i}");
+        runs.push(store.submit(request).unwrap());
+    }
+    let gate = Arc::new(Barrier::new(runs.len()));
+    let writers: Vec<_> = runs
+        .iter()
+        .map(|r| {
+            let side = Store::open(tmp.path()).unwrap();
+            let gate = gate.clone();
+            let id = r.id.clone();
+            thread::spawn(move || {
+                gate.wait();
+                side.sync_git(&id).unwrap();
+                side.sync_git(&id).unwrap();
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    store.remember_new().unwrap();
+    for r in &runs {
+        let (_, events, context) = store.verify(&r.id).unwrap();
+        assert!(store.git_matches(&r.id, &events, &context).unwrap());
+    }
+    let count = std::process::Command::new("git")
+        .args(["rev-list", "--count", "HEAD"])
+        .current_dir(tmp.path().join("memory"))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(count.stdout).unwrap().trim(), "6");
+    let path = tmp
+        .path()
+        .join("memory")
+        .join(&runs[0].id)
+        .join("events.jsonl");
+    fs::write(&path, "").unwrap();
+    assert!(store.sync_git(&runs[0].id).is_err());
+}
+
+fn decisions_after_rework() -> (TempDir, Store, Run, Run) {
+    let (temp, store) = lab();
+    let reviewing = reviewing(&store, build(0));
+    let rework = apply(
+        &store,
+        &reviewing,
+        Action::Reviewed(reviewed(&reviewing, Decision::Reject)),
+    );
+    let started = apply(&store, &rework, Action::Start(Job::Execute));
+    let r = apply(&store, &started, Action::Built(build(1)));
+    store.sync_git(&r.id).unwrap();
+    (temp, store, rework, r)
+}
+
+// @spec: coordination/memory
+#[test]
+fn replay_private_decisions_with_a_pinned_scope_and_commit() {
+    use gitfab_platform::store::decisions::{Filter, Pin, replay};
+    let (temp, store, rework, r) = decisions_after_rework();
+    let file = temp
+        .path()
+        .join("memory")
+        .join(&r.id)
+        .join("decisions.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    let key = fs::read_to_string(temp.path().join("keys/workshop.pub")).unwrap();
+    let filter = Filter {
+        commit: Some(build(1).sha),
+        module: Some("execute".into()),
+        contributor: Some("supervisor".into()),
+        spec: Some(r.spec.digest.clone()),
+        through: None,
+    };
+    let local = store.decisions(&r.id, &filter).unwrap();
+    let pin: Pin = serde_json::from_value(local["pin"].clone()).unwrap();
+    assert_eq!(pin.task, r.id);
+    assert_eq!(pin.project, r.project.id);
+    let rows = local["records"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["why"]["request"], r.input.request);
+    assert_eq!(
+        rows[0]["why"]["approval"]["event"],
+        r.spec.approval_event.unwrap()
+    );
+    assert_eq!(rows[0]["why"]["feedback"]["reason"], "reviewed change");
+    assert_eq!(rows[0]["why"]["feedback"]["commit"], build(0).sha);
+    assert_eq!(rows[0]["tool"]["report_digest"], build(1).report_digest);
+    let isolated = tempfile::tempdir().unwrap();
+    let copy = isolated.path().join("decisions.jsonl");
+    fs::copy(&file, &copy).unwrap();
+    assert_eq!(replay(&copy, &key, &pin, &filter).unwrap(), local);
+    let earlier = Filter {
+        through: Some(rework.version),
+        ..filter.clone()
+    };
+    assert_eq!(
+        replay(&copy, &key, &pin, &earlier).unwrap()["records"],
+        json!([])
+    );
+    let future = Filter {
+        through: Some(r.version + 1),
+        ..filter.clone()
+    };
+    assert!(replay(&copy, &key, &pin, &future).is_err());
+    assert!(
+        replay(
+            &copy,
+            &key,
+            &Pin {
+                scope: hash("4"),
+                ..pin.clone()
+            },
+            &filter
+        )
+        .is_err()
+    );
+    assert!(
+        replay(
+            &copy,
+            &key,
+            &Pin {
+                project: "DEMO-05".into(),
+                ..pin.clone()
+            },
+            &filter
+        )
+        .is_err()
+    );
+    assert!(
+        replay(
+            &copy,
+            &Key::generate("workshop").unwrap().public_base64(),
+            &pin,
+            &filter
+        )
+        .is_err()
+    );
+    for changed in [
+        text.replace("reviewed change", "looks fine"),
+        text.lines()
+            .skip(1)
+            .map(|s| format!("{s}\n"))
+            .collect::<Vec<_>>()
+            .concat(),
+        format!("{}\n", text.lines().next().unwrap()),
+        format!("{text}{text}"),
+    ] {
+        fs::write(&copy, changed).unwrap();
+        assert!(replay(&copy, &key, &pin, &filter).is_err());
+    }
+    fs::write(&file, text.replace("reviewed change", "looks fine")).unwrap();
+    assert!(store.decisions(&r.id, &filter).is_err());
+    assert!(store.sync_git(&r.id).is_err());
+}
+
+// @spec: coordination/readonly
+#[test]
+fn inspect_signed_journal_without_a_signing_key_or_any_service_lock() {
+    use std::process::Command;
+    let (home, store, _, run) = decisions_after_rework();
+    let values = store.search(&run.id, None, None, None).unwrap();
+    drop(store);
+    for id in ["runner", "workshop"] {
+        fs::remove_file(home.path().join(format!("keys/{id}.key"))).unwrap();
+    }
+    let inspect = |cmd: &str, filters: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gitfab-platform"))
+            .arg("--home")
+            .arg(home.path())
+            .arg(cmd)
+            .arg(&run.id)
+            .args(filters)
+            .output()
+            .unwrap()
+    };
+    let verified = inspect("verify", &[]);
+    assert!(
+        verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    for name in ["module", "spec", "contributor"] {
+        let field = values[0]["event"][name].as_str().unwrap();
+        let got = inspect("search", &[&format!("--{name}"), field]);
+        assert!(
+            got.status.success(),
+            "{}",
+            String::from_utf8_lossy(&got.stderr)
+        );
+        let rows: Vec<Value> = serde_json::from_slice(&got.stdout).unwrap();
+        assert!(rows.contains(&values[0]));
+        assert!(rows.iter().all(|row| row["event"][name] == field));
+    }
+    assert!(!home.path().join("service.lock").exists());
+    assert!(!inspect("memory", &["--index"]).status.success());
+    let events = home
+        .path()
+        .join("memory")
+        .join(&run.id)
+        .join("events.jsonl");
+    fs::write(&events, "{}\n").unwrap();
+    assert!(!inspect("search", &[]).status.success());
+    let pk = home.path().join("keys/workshop.pub");
+    fs::write(pk, Key::generate("workshop").unwrap().public_base64()).unwrap();
+    assert!(!inspect("verify", &[]).status.success());
+    fs::remove_file(home.path().join("workshop.sqlite")).unwrap();
+    assert!(!inspect("verify", &[]).status.success());
+    assert!(!home.path().join("workshop.sqlite").exists());
 }

@@ -1,6 +1,8 @@
 """Replay public, minimal API and git shapes. No network, credentials or git checkout required."""
 
+import io
 import json
+import urllib.error
 import subprocess
 import sys
 import tempfile
@@ -45,6 +47,66 @@ class Read(m.Remote):
 
 
 class Collect(unittest.TestCase):
+    def test_credential_is_per_platform_and_header_only(self):
+        tokens = {"GITHUB_TOKEN": "gh.sample", "ATOMGIT_TOKEN": "atom.sample", "GITEE_TOKEN": "ge.sample"}
+        for host, origin, wanted in [
+            ("github", "api.github.com", "Bearer gh.sample"),
+            ("gitcode", "api.gitcode.com", "Bearer atom.sample"),
+            ("gitee", "gitee.com", "token ge.sample"),
+        ]:
+            with self.subTest(host=host), patch.dict(m.os.environ, tokens, clear=True):
+                remote = m.Remote({**SOURCE, "host": host})
+                raw = io.BytesIO(b"[]")
+                raw.status, raw.headers = 200, {}
+                with patch.object(remote.opener, "open", return_value=raw) as send:
+                    self.assertEqual(remote.read("/pulls", state="open", page=1), ([], ""))
+                req = send.call_args.args[0]
+                self.assertEqual((req.type, req.host, req.get_method()), ("https", origin, "GET"))
+                self.assertEqual(req.get_header("Authorization"), wanted)
+                self.assertNotIn("Authorization", req.headers)  # never copy to a redirected request
+                self.assertEqual(m.urllib.parse.urlsplit(req.full_url).query, "state=open&page=1")
+                for token in tokens.values():
+                    self.assertNotIn(token, req.full_url)
+                self.assertIsNone(m.NoRedirect().redirect_request(req, None, 302, "", {}, "https://other.invalid"))
+
+    def test_gitee_anonymous_and_malformed_credential(self):
+        with patch.dict(m.os.environ, {"GITHUB_TOKEN": "gh.sample", "ATOMGIT_TOKEN": "atom.sample"}, clear=True):
+            remote = m.Remote({**SOURCE, "host": "gitee"})
+            raw = io.BytesIO(b"{}")
+            raw.status, raw.headers = 200, {}
+            with patch.object(remote.opener, "open", return_value=raw) as send:
+                remote.read()
+            self.assertFalse(send.call_args.args[0].has_header("Authorization"))
+            for bad in ("token untrimmed", "bad\nheader", "中文"):
+                with patch.dict(m.os.environ, {"GITEE_TOKEN": bad}), patch.object(remote.opener, "open") as send:
+                    with self.assertRaises(m.Invalid) as error:
+                        remote.read()
+                    send.assert_not_called()
+                    self.assertNotIn(bad, str(error.exception))
+
+    def test_gitee_rejection_does_not_replay_or_change_the_success_time(self):
+        source = {**SOURCE, "host": "gitee"}
+        cache = {"source": source, "metrics": {"success": CLOCK, "stars": 12}}
+        with patch.dict(m.os.environ, {"GITEE_TOKEN": "ge.sample"}, clear=True):
+            remote = m.Remote(source)
+            for status, body, reason in [(403, b"rate limit exceeded", "rate"), (401, b"denied", "access")]:
+                failure = urllib.error.HTTPError(remote.root, status, "error", {}, io.BytesIO(body + b" ge.sample"))
+                with patch.object(remote.opener, "open", side_effect=failure) as send:
+                    saved, row = m.sample(source, cache, Path(), CLOCK + 3700, client=lambda _: remote)
+                self.assertEqual(send.call_count, 1)
+                self.assertEqual((saved, row["reason"]), (cache, reason))
+                self.assertEqual((row["metrics"]["success"], row["attempt"]), (CLOCK, CLOCK + 3700))
+                self.assertNotIn("ge.sample", json.dumps([saved, row]))
+
+    def test_git_fetch_does_not_inherit_api_tokens(self):
+        env = {"PATH": "/usr/bin", "GITEE_TOKEN": "ge.sample", "GITHUB_TOKEN": "gh.sample", "ATOMGIT_TOKEN": "atom.sample"}
+        with patch.dict(m.os.environ, env, clear=True), patch.object(m.subprocess, "run") as cmd:
+            cmd.return_value.returncode = 0
+            m.repository(Path("cache"), "rev-parse", "HEAD")
+        self.assertTrue({"GITEE_TOKEN", "GITHUB_TOKEN", "ATOMGIT_TOKEN"}.isdisjoint(cmd.call_args.kwargs["env"]))
+        for value in ("ge.sample", "gh.sample", "atom.sample"):
+            self.assertNotIn(value, str(cmd.call_args))
+
     def test_per_forge_counts(self):
         for host in ("github", "gitcode", "gitee"):
             obj = Read({**SOURCE, "host": host}).measure()
@@ -143,6 +205,22 @@ class Growth(unittest.TestCase):
 
 
 class Freshness(unittest.TestCase):
+    def test_quota_replies_are_not_permission_errors(self):
+        for code, headers, raw, expected in [
+            (403, {}, b"403 Forbidden (Rate Limit Exceeded)", "rate"),
+            (403, {"X-RateLimit-Remaining": "0"}, b"", "rate"),
+            (403, {"Retry-After": "120"}, b"", "rate"),
+            (403, {}, b"repository access denied", "access"),
+            (401, {}, b"forbidden", "access"),
+            (429, {}, b"", "rate"),
+        ]:
+            error = urllib.error.HTTPError("https://gitee.com", code, "failure", headers, io.BytesIO(raw))
+            with patch.object(Read, "measure", side_effect=error):
+                _, row = m.sample(SOURCE, {}, Path(), CLOCK, client=Read)
+            self.assertEqual(row["reason"], expected)
+            self.assertIsNone(row["metrics"])
+            self.assertNotIn("forbidden", json.dumps(row))
+
     def test_outage_preserves_prior_sample_without_zeros(self):
         def load(*args):
             return {

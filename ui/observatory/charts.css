@@ -296,6 +296,7 @@ input:focus-visible {
   height: clamp(80px, 18cqw, 150px);
   margin: 1px 0 0;
   cursor: crosshair;
+  touch-action: pan-y pinch-zoom;
 }
 .trend-plot svg {
   display: block;

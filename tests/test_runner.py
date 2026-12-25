@@ -348,7 +348,8 @@ class Queue(Worker):
             + " "
             + p["protected_digest"]
             + " "
-            + increment_gate.digest("DEMO-01"),
+            + increment_gate.digest("DEMO-01")
+            + "\n- 实现 @impl:t\n- 审查 @review:t\n- 服务基线 main",
         )
         self.request["id"] = "gf-" + sha(link.encode([True, "!room:t", "$start"]))[7:27]
         self.request["spec"]["digest"] = sha(
@@ -388,6 +389,138 @@ class Queue(Worker):
         return courier.coordinator(
             self.root, self.root, dict(schema=courier.VERSION, op=op, **data)
         )
+
+    def test_project_scoped_transport_and_exclusive_compatibility(self):
+        folder = self.root / "dispatch"
+        path = folder / "current-DEMO-01.json"
+        (folder / "current.json").rename(path)
+        self.assertEqual(self.endpoint("fetch"), {"idle": True})
+        self.assertEqual(self.endpoint("fetch", project="DEMO-02"), {"idle": True})
+        self.assertEqual(self.endpoint("fetch", project="DEMO-01")["offer"], self.offer)
+        self.assertEqual(self.endpoint("validate", project="DEMO-01", ticket=self.ref)["ticket"], self.ref)
+        for bad in ("../DEMO-01", "", "DEMO-06", 1, True):
+            with self.assertRaises(ValueError):
+                self.endpoint("fetch", project=bad)
+        courier.atomic(folder / "current-DEMO-02.json", link.encode(self.offer))
+        for op in ("validate", "finish", "agent"):
+            with self.assertRaises(ValueError):
+                self.endpoint(op, project="DEMO-02", ticket=self.ref)
+        self.assertEqual(list(folder.glob("*.answer")), [])
+        for service in ("job", "delivery", "linux"):
+            with link.project_lease(self.root, service, "DEMO-01"):
+                with link.project_lease(self.root, service, "DEMO-02"):
+                    with self.assertRaises(BlockingIOError):
+                        with link.project_lease(self.root, service, "DEMO-01"):
+                            self.fail("same project reentered")
+                    with self.assertRaises(BlockingIOError):
+                        with link.project_lease(self.root, service, None):
+                            self.fail("unscoped worker overlapped")
+            with link.project_lease(self.root, service, None):
+                with self.assertRaises(BlockingIOError):
+                    with link.project_lease(self.root, service, "DEMO-01"):
+                        self.fail("scoped worker overlapped a legacy operation")
+
+    def approved_split(self):
+        destination = "!review:t"
+        config = copy.deepcopy(self.config)
+        request = copy.deepcopy(self.request)
+        config["hagency"]["review_room"] = request["order"]["review_room"] = destination
+        spec = request["spec"]
+        spec["body"] = spec["body"].replace(
+            "\n- 服务基线 ",
+            f"\n- 独立审查频道 {sha(link.encode(destination))}\n- 服务基线 ",
+        )
+        spec["digest"] = sha(link.encode([request["id"], self.project, 1, spec["body"]]))
+        return config, request
+
+    def test_split_review_route_must_match_the_approved_spec(self):
+        config, request = self.approved_split()
+        courier.validate(config, request)
+        with self.assertRaises(ValueError):
+            courier.validate(config, {**request, "spec": self.request["spec"]})
+        for wrong in ("!another:t", "!space:t", "!room:t", "", None):
+            with self.subTest(room=wrong), self.assertRaises(ValueError):
+                altered = copy.deepcopy(request)
+                altered_config = copy.deepcopy(config)
+                altered["order"]["review_room"] = wrong
+                altered_config["hagency"]["review_room"] = wrong
+                courier.validate(altered_config, altered)
+        # Moving both the worker and the order must not allow a different reviewer either.
+        config["hagency"]["agents"]["reviewer"] = "@other:t"
+        request["order"]["agents"]["reviewer"] = "@other:t"
+        with self.assertRaises(ValueError):
+            courier.validate(config, request)
+
+    def test_release_requires_implementation_and_review_in_their_approved_rooms(self):
+        config, request = self.approved_split()
+        destination = request["order"]["review_room"]
+        shared = dict(
+            checks="success", platform_review="approved", sha="a" * 40, report_digest=sha(b"r")
+        )
+        request["build"] = dict(
+            **shared, tests_passed=True, agent={"room": {"mxid": "@impl:t", "room": "!room:t"}}
+        )
+        request["review"] = dict(
+            **shared,
+            verdict="approve",
+            spec_digest=request["spec"]["digest"],
+            agent={"room": {"mxid": "@review:t", "room": destination}},
+        )
+        for stage in ("releasing", "deploying", "rolling_back", "restoring"):
+            request["stage"] = stage
+            courier.validate(config, request)
+            for side, room in (("review", "!room:t"), ("build", destination)):
+                with self.subTest(stage=stage, side=side), self.assertRaises(ValueError):
+                    wrong = copy.deepcopy(request)
+                    wrong[side]["agent"]["room"]["room"] = room
+                    courier.validate(config, wrong)
+
+    def test_linux_delivery_requires_the_exact_review_before_dispatch(self):
+        config, request = self.approved_split()
+        project = request["project"]
+        project["backend"] = "gitcode"
+        project["production"]["schema"] = production.GITCODE_LINUX
+        config["projects"] = [project]
+        spec = request["spec"]
+        spec["digest"] = sha(link.encode([request["id"], project, 1, spec["body"]]))
+        shared = dict(checks="none", platform_review="none", sha="a" * 40, report_digest=sha(b"r"))
+        request["build"] = dict(
+            **shared, tests_passed=True, branch="gitfab/task",
+            pr="https://gitcode.com/team/demo/merge_requests/42",
+            agent={"room": {"mxid": "@impl:t", "room": "!room:t"}},
+        )
+        request["review"] = dict(
+            **shared, verdict="approve", spec_digest=spec["digest"],
+            agent={"room": {"mxid": "@review:t", "room": "!review:t"}},
+            gitcode_check=dict(
+                schema="gitfab.gitcode-linux.v1", repo="team/demo", number=42,
+                base="main", head="gitfab/task", head_sha=shared["sha"], tree="b" * 40,
+                receipt_digest=sha(b"linux"), review="none", phase="open",
+            ),
+        )
+        for stage in ("releasing", "deploying", "rolling_back", "restoring"):
+            request["stage"] = stage
+            courier.validate(config, request)
+            for key, value in (
+                ("schema", "gitfab.gitcode-check.v1"), ("repo", "other/demo"), ("number", 1),
+                ("base", "next"), ("head", "new"), ("head_sha", "c" * 40), ("tree", ""),
+                ("receipt_digest", None), ("review", "approved"), ("phase", "merged"),
+            ):
+                with self.subTest(stage=stage, key=key), self.assertRaises(ValueError):
+                    wrong = copy.deepcopy(request)
+                    wrong["review"]["gitcode_check"][key] = value
+                    courier.validate(config, wrong)
+            for key, value in (("gitcode_check", None), ("verdict", "reject"), ("checks", "success")):
+                with self.subTest(stage=stage, key=key), self.assertRaises(ValueError):
+                    wrong = copy.deepcopy(request)
+                    wrong["review"][key] = value
+                    if key == "checks":
+                        wrong["build"][key] = value
+                    courier.validate(config, wrong)
+            invalid = copy.deepcopy(request)
+            invalid["build"]["tests_passed"] = False
+            with self.assertRaises(ValueError):
+                courier.validate(config, invalid)
 
     def test_authorized_stage_and_expiry(self):
         courier.validate(self.config, self.request)
@@ -650,9 +783,13 @@ class Roles(unittest.TestCase):
                     "approval_event": "$decision",
                 },
             }
-            increment.implement(
-                args, lambda role, data: ({"edits": self.edits}, {}), root
+            for note in ("", "Bearer private", "https://example.invalid", "x"*801):
+                with self.assertRaises(ValueError):
+                    increment.implement(args, lambda *_: ({"edits": self.edits, "rationale": note}, {}), root)
+            answer = increment.implement(
+                args, lambda role, data: ({"edits": self.edits, "rationale": "覆盖原行为"}, {}), root
             )
+            self.assertEqual(answer["agent"]["rationale"], "覆盖原行为")
             self.assertTrue((root / "src/main.rs").read_text().endswith(tail))
             args["spec"]["approved_by"] = None
             with self.assertRaises(ValueError):

@@ -133,6 +133,32 @@ class Setup(unittest.TestCase):
         self.assertFalse(auth.grant("coordinator").exists())
         self.assertEqual(auth.read(auth.grant("owner"))["access_token"], "reader-fixture")
 
+    def test_private_review_room_is_optional_and_revalidated_for_the_same_space(self):
+        self.secret("coordinator", COORD, "writer-fixture")
+        self.room.no_reviewer.add(ROOM)
+        team = control.dispatch({"action": "team", **self.request})
+        by_id = {channel["id"]: channel for channel in team["channels"]}
+        self.assertEqual(set(by_id), {ROOM, SECOND})
+        self.assertEqual(by_id[ROOM]["agents"], [IMPL])
+        self.assertEqual(set(by_id[SECOND]["agents"]), {IMPL, REVIEW})
+        self.room.encrypted.add(SECOND)
+        self.assertEqual([r["id"] for r in control.roster(self.request)["channels"]], [ROOM])
+        for invalid in (ROOM, SECOND, SPACE, OUTSIDE, ""):
+            with self.assertRaises(auth.Problem):
+                control.enable({**self.team, "review_room": invalid})
+        control.launch.assert_not_called()
+        self.room.encrypted.clear()
+        ready = control.enable({**self.team, "review_room": SECOND})
+        self.assertEqual(ready["active"]["review_room"], SECOND)
+        directory = control.launch.call_args.args[0]
+        cfg = auth.read(directory / "config.json")
+        self.assertEqual(cfg["hagency"]["review_room"], SECOND)
+        self.assertTrue(cfg["hagency"]["ui_only"])
+        self.assertIsNone(cfg["registry"])
+        self.assertNotIn("room", cfg["hagency"])
+        self.assertFalse(self.room.delivery)
+        control.stop(SPACE)
+
     def test_space_team_preflight_and_restart(self):
         self.secret("coordinator", COORD, "writer-fixture")
         pairs = control.dispatch({"action": "spaces"})["spaces"]

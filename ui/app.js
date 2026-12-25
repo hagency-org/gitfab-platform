@@ -351,8 +351,10 @@ function controls(s) {
       actions.push(btn("deny", "退回修改"), btn("approve", "确认并执行", "primary", "check"));
     }
   }
+  const roomResume = r.stage === "manual" && r.project.production && r.input.matrix &&
+    r.order?.review_room && ["review", "release"].includes(r.retry);
   if (r.stage === "manual") {
-    if (r.retry) actions.push(btn("recover", "人工恢复", "primary"));
+    if (r.retry && !roomResume) actions.push(btn("recover", "人工恢复", "primary"));
     actions.push(btn("fail", "关闭任务"));
   }
   const matrixSwitch = r.input.matrix && r.project.production && !r.restored &&
@@ -364,6 +366,8 @@ function controls(s) {
     actions.push(btn("audit", "查看证据", "primary", "seal"));
   let tip = matrixSwitch
       ? `请等验签附件写入看板后，由原需求人在 Hagency 回复最后一张部署结果卡，输入「${r.stage === "rolled_back" ? "确认重新上线" : "确认回退"} ${esc(r.id)} v${r.version}」。`
+      : roomResume
+      ? "请由原需求人在交付频道回复最新的待处理卡片，使用该卡片显示的完整指令。"
       : r.stage === "awaiting_spec" && r.input.matrix
       ? "请指定确认人在 Hagency 原房间处理审批卡。"
       : r.stage === "needs_revision"

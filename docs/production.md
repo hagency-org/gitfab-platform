@@ -4,6 +4,8 @@
 
 在同一台协调机上，运维人员可使用 [Matrix 只读 MCP 查询](matrix-mcp.md) 复查工作空间和一条已确认任务。没有配置 MCP 的工坊仍然沿用原来的审批方式。
 
+协调服务与 Linux 分机运行时，在执行机使用[现场复验命令](field-check.md)逐项重跑已经部署的版本。保留一次完整现场执行与其他项目的当次脚本输出。
+
 ## 1. 确认操作边界
 
 | 位置 | 职责 | 留在本机的权限 |
@@ -32,6 +34,14 @@ python3 -B scripts/production.py "$CODE" --project "$ID" --backend "$BACKEND" \
   | jq --argjson port "$PORT" '.[0].port = $port' > "$WORK/$ID.json"
 ```
 
+对没有开通平台流水线的 GitCode 仓库，在生成项目输入时显式选择独立 Linux 节点。项目策略、受保护的验证用例及源码摘要都会随 Spec 一同确认。示例沿用上面的变量。
+
+```sh
+python3 -B scripts/production.py "$CODE" --project "$ID" --backend gitcode --gitcode-linux \
+  --repo "$SLUG" --commit "$COMMIT" --prd-digest "$APPROVED_PRD" \
+  | jq --argjson port "$PORT" '.[0].port = $port' > "$WORK/$ID.json"
+```
+
 将五个已核对的项目按 01 至 05 合并为目标清单，在持有仓库访问凭据的代码工作站执行。
 
 ```sh
@@ -41,6 +51,32 @@ python3 -B scripts/preflight.py "$WORK/targets.json" --inspect-tree \
 ```
 
 任何新的基线、用例、受保护文件或工具镜像都需要重新核对。不要编辑证据使预检通过。
+
+### 复装 Linux 项目检查镜像
+
+在 Linux x86_64 执行机上准备[固定版本的工具和 Rust 组件原包](agent-spec.md)。下面的 `ARCHIVES` 指向受信目录，`WORK` 用于存放新的复核结果。只将这四份原包、Dockerfile 和工具检查脚本放进构建目录。应用源码、工作站配置和凭据留在目录外。
+
+```sh
+set -eu
+umask 077
+context=$(mktemp -d "$WORK/project-runner.XXXXXXXX")
+cp ci/project-runner/Dockerfile ci/project-runner/verify-tools.sh "$context/"
+cp "$ARCHIVES/gitfab-assurance-linux-x86_64.tar.xz" "$context/"
+for component in cargo rustc rust-std
+do
+  cp "$ARCHIVES/$component-1.100.0-x86_64-unknown-linux-gnu.tar.xz" "$context/"
+done
+docker buildx build --network=none --platform=linux/amd64 --load \
+  --provenance=false --sbom=false --iidfile "$context.id" "$context"
+candidate=$(cat "$context.id")
+docker run --rm --network=none --pull=never --read-only --cap-drop=ALL \
+  --security-opt=no-new-privileges --user=65534:65534 \
+  --entrypoint=/usr/local/bin/gitfab-check-tools "$candidate"
+```
+
+基础镜像首次使用时需要取得 Dockerfile 指定的摘要。构建步骤和工具检查均关闭网络。工具包的 `BUILD` 声明要求 glibc 2.39 或更高版本。旧版 Bookworm 镜像中 agent-spec 可能打印版本，但 AEL 无法启动。新镜像在最终运行用户下核对 glibc、Rust、agent-spec，并实际执行 `ael assurance --evidence-schema` 核对固定输出的 SHA-256。工具更新时复查来源、锁文件和格式差异。
+
+将候选镜像 ID 和各仓库的基线提交传给 `scripts/project_ci.py`，在新目录保留每项的回执与日志。逐项复核后，在新批次的工作站和执行机配置中使用同一 ID。进行中的任务继续使用原有配置。不得把新回执配到旧镜像上，或将本地复验等同于平台 PR 状态。这里构建的是验证环境，应用发布时仍单独生成 SBOM 和签名。
 
 ### 复核基线 PR 的外部检查
 
@@ -54,9 +90,49 @@ python3 -B scripts/check_observation.py "$CODE" --project "$PIN" \
 命令复算源码指纹、核对测试结果，在读取检查前后确认同一个 PR 和候选提交。成功返回的 JSON 对应私有交付索引中该项目的 `observation`。审阅后将原始回执作为同一项目的 `ci.json`，更新整份索引的观测时间，签署并复验完整清单。读取不完整或项目变化时应重新取数。命令成功只表示取得了观测记录，仍要核对实际检查状态。
 
 - GitHub 的原生流水线和 `gitfab/linux-project` 分栏显示。外部检查取该提交最新的同名状态，核对 PR、仓库、结果与完整回执摘要。重跑时即使源码相同，日志耗时也可能改变摘要。收到“尚未匹配”时先查清对应批次，复核不会修改平台状态。正式任务在请求独立审查之前和发布之前各复查一次。合入记录的 `github_check` 保留状态号和回执摘要供离线复算。
-- GitCode 同时读取 [PR 汇总状态](https://docs.gitcode.com/docs/apis/get-api-v-5-repos-owner-repo-pulls/)和[逐次运行记录](https://docs.gitcode.com/docs/apis/get-api-v-8-repos-owner-repo-actions-runs/)。PR 允许合并、工作流语法正确和 Linux 测试通过分别记录，任何一项都无法单独证明平台 CI 通过。
+- GitCode 原生策略同时读取 [PR 汇总状态](https://docs.gitcode.com/docs/apis/get-api-v-5-repos-owner-repo-pulls/)和[逐次运行记录](https://docs.gitcode.com/docs/apis/get-api-v-8-repos-owner-repo-actions-runs/)。PR 允许合并、工作流语法正确和 Linux 测试通过分别记录，任何一项都无法单独证明平台 CI 通过。
 
-### GitCode 的上线依据
+### GitCode 与独立 Linux 节点
+
+没有开通 Actions 的项目使用 `gitfab.project.gitcode-linux.v1`。使用同一份项目输入更新协调端、工作站与 Linux 节点。操作者在需求卡核对“由独立 Linux 节点执行测试”后再确认。原生策略的仓库查不到运行记录时会按原约束暂停，无法自动切换。
+
+1. 工作站核对锁定的分支和 GitCode PR，Linux 节点在隔离环境运行 agent-spec 2.0、原有业务测试、增量前后对照及黑盒用例。检查源码、报告和固定测试镜像的摘要。
+2. 工坊在请求独立审查前两次读取 PR 详情，核对仓库、编号、分支、提交、合入条件和当前审查。缺少记录、审查待处理、明确退回或冲突会阻止通过。未分配平台审查人的状态为 `none`，仍须由工坊指定的另一位 Reviewer 对实际差异和同一份测试报告作出结论。
+3. 按仓库权限正常合入。工坊在发布前再次读回合入结果，核对 Git 与 API、合入历史、源码树及对应的 Linux 回执。交付包保留两次核对的 `gitfab.gitcode-linux.v1` 记录。检查结果来自受信执行端，经工坊签名归档，`checks` 保持 `none`。看板分别列出测试、审查和合入状态。
+4. 复核基线时按下方命令读取候选分支和固定回执，去掉 `--diagnose-gitcode`。输入项目使用同一独立验证策略。命令只查询 PR，不触发工作流或回写状态。合并条件、回执和源码不一致时不得发布。
+
+[独立验证的里程碑](../milestones/gitcode-linux.md)保留真实现场核对项。
+
+### GitCode 原生流水线的上线依据
+
+基线 PR 一直显示「未回报」时，用同一份已固定的源码、项目和 Linux 回执运行只读诊断。该模式会额外读取[仓库工作流列表](https://docs.atomgit.com/docs/apis/get-api-v-8-repos-owner-repo-actions-workflows/)，在读取前后核对 PR。保留输出供排查，不把它放进交付索引。
+
+```sh
+python3 -B scripts/check_observation.py "$CODE" --project "$PIN" \
+  --receipt "$CI" --image "$IMAGE_DIGEST" --pr "$PR_NUMBER" --head "$HEAD_BRANCH" \
+  --diagnose-gitcode
+```
+
+| 诊断字段 `reason` | 下一步 |
+|---|---|
+| `no_workflows` | 仓库列表为空。按[快速开始](https://docs.atomgit.com/docs/help/home/org_project/pipeline/quick-start/)和[项目设置说明](https://docs.atomgit.com/docs/help/home/org_project/pipeline/writing-pipelines/workflow-file-location-structure/)核对使用资格、项目开关、默认分支和 Runner。无法仅凭列表推断权限。 |
+| `alternate_path`、`delivery_not_listed` | 核对平台识别的目录和受保护的 `delivery.yml`。项目使用 `.gitcode/workflows/`，诊断另列 `.atomgit/workflows/` 的发现结果，不自动切换目录。 |
+| `no_pr_runs`、`different_commit`、`different_trigger` | 对照 PR 编号、当前完整提交、源分支、目标分支和事件类型。 |
+| `ambiguous_runs`、`running`、`not_completed` | 检查最新运行是否唯一、是否已结束及失败原因。 |
+| `aggregate_pending`、`aggregate_failed` | 交付工作流结束后另查 PR 汇总结果和其他必需检查。 |
+| `matched` | 本次读取与正式判定一致。移除 `--diagnose-gitcode` 重新读取正式观测，仍要经过审查和合入复核。 |
+
+命令成功退出表示诊断已完成。响应不完整、来源提交改变或回执错误时会停止，不返回诊断。大于 100 条工作流的仓库可使用原始核对命令，不受诊断模式列表长度限制。
+
+在等待工作流被发现时，可离线排查后续的工具下载和测试准备。将 `CODE` 指向本次 PR 的干净检出目录，`ID` 和 `SLUG` 取自该项目配置，`ARCHIVES` 指向前述四份原包的目录。
+
+```sh
+python3 -B scripts/gitcode_assets.py "$CODE" --project "$ID" --repo "$SLUG" --archives "$ARCHIVES"
+```
+
+[预检脚本](../scripts/gitcode_assets.py)读取当前模板的工具步骤和 CI 脚本声明，按执行机 Dockerfile 核对四份原包的 SHA-256，再比对工具包清单与项目 `Cargo.lock`，检查 `delivery` 里程碑和测试标记的对应关系。它不执行项目代码，不校验通用 YAML 语法，也不产生验收回执。
+
+工作流开始运行后，若 `ci/linux-tools.sh` 下载失败，按输出标签核对**该项目**的 Release 是否具备全部四份附件，以及作业令牌能否读取。预检通过不能证明平台已经发现工作流或允许下载。
 
 交付页和正式任务按同一规则检查。用 PR 编号查询运行记录，核对当前仓库、目标分支、源分支和完整提交号，只认本项目受保护的 `.gitcode/workflows/delivery.yml` 产生的 `MR` 事件。手动运行和推送记录可以排障，不能证明 PR 检查已完成。
 
@@ -89,6 +165,12 @@ python3 -B scripts/courier.py export --home "$COORD" --bin-dir "$BIN" > "$WORK/w
 
 ### 核对协调账号和分工
 
+同一 Space 需要分房间审查时，在初始化前指定 `hagency.review_room`，然后重新核对执行节点配置。详见[双房间分工和实测步骤](review-room.md)。
+
+DEMO-02 可以把签名的 [Chromium 复验](task-browser.md)作为独立审查的前置条件。先在工作站固定观察公钥，并在测试结束与领取审查任务之间留出采集时间。
+
+DEMO-05 合入前，使用[签名账本输入](ledger-input.md)执行[「再次导入」浏览器复验](ledger-browser.md)。已登记的浏览器故障须经新提交、新镜像、独立审查和同条件复测解除。合入和发布仍须分别核对。
+
 协调账号接收工作空间内的项目请求、同步看板并协调角色。项目确认人用自己的账号决定 Spec 是否生效，两者分别核对关键记录。工作空间关联一个 Hagency 项目。服务发现这个 Space 中符合条件的频道，按原频道、原讨论串返回结果，无需为每个频道建立一套配置。
 
 使用 `gitfab-platform --home "$COORD" access` 读取当前配置的接入情况。也可将 `--access` 加到上面的 `live_setup.py` 命令，用尚未创建的临时目录做同样的核对。两个命令均不下发任务。`roster --all` 用于本机选择候选，其输出包含成员信息，勿放入交付目录。
@@ -98,15 +180,44 @@ python3 -B scripts/courier.py export --home "$COORD" --bin-dir "$BIN" > "$WORK/w
 | `common` 和 `eligible` | 双方已加入的项目频道数，以及其中符合私密策略和服务状态要求的频道数 |
 | `candidates` 和 `pairRooms` | 在单个合格频道中去重后最多有几位候选，以及有几个频道至少具备两位候选 |
 | `assigned` | 两个指定的不同角色同时满足条件的频道数。控制台仍应在实际下发前重新检查 |
+| `reviewRoute.ready` | 仅在指定独立审查房间时返回。至少一个有效来源房间可向选定的审查房间派工。此时同房间的 `assigned` 为 0 |
 | `production` | 本次检查所用的配置有五个生产项目。实际运行进程、费用、用户授权需要另行核对 |
 
 如需在私有交付页展示，将 `access` 的 JSON 输出保存为 `board/access.json`。从独立核对的配置计算 `accessScope`，值为 `sha256:` 加上 `[去除尾斜线的服务地址, Space ID, 项目 ID]` 的 UTF-8 规范 JSON 摘要。核对成员及范围后，将该指纹放在 `board/index.json` 的 `accessScope`，更新时间 `observed`，重新签署整个清单，再执行 `gitfab check-manifest`。两项均可省略。页面对未取得和已过期的快照分别提示。应用的“重新探测”只更新运行状态。首次激活及更换身份时应重新核对签署的范围。
+
+### 更新频道角色复核
+
+原始清单保留采集当时的 `access.json`。需要在交付服务运行中更新人数时，运营人员可在受信主机单独签发角色复核回执。复核密钥只证明观察来源，不可授权、派工或审批。交付服务启动前在 `config/access.pub` 独立固定公钥，服务不读取观察私钥。示例假定 `$OBSERVER` 位于交付目录之外，`$SOURCE` 为已核对的工作空间配置，`$PORTAL` 为私有交付目录。
+
+```sh
+umask 077
+"$BIN/gitfab" keygen --key-id access --dir "$OBSERVER"
+cp "$OBSERVER/access.pub" "$PORTAL/config/access.pub"
+```
+
+首次配置或换钥时重启交付进程。建议在同一主机读取和签发，来源比签发主机快一分钟以上会触发校验错误。要更新人数，使用相同 Space 和成员身份，从受信配置直接传入最新的命令输出。每次重新读取都要保留上游失败状态。
+
+```sh
+set -o pipefail
+"$BIN/gitfab-platform" --home "$SOURCE" access |
+  "$BIN/gitfab-delivery" --home "$PORTAL" --record-access "$OBSERVER/access.key"
+```
+
+复核读取与正式派工使用不同的权限边界。核对程序只接受五分钟内、符合身份与范围的聚合计数，绑定当前看板摘要，拒绝旧时间、同一时间不同内容和密钥复用。它不会改写原始清单或给监控添加任务。签名文件保存在 `$PORTAL/access-<看板摘要>.json`。切换看板后重新复核。
+
+交付页每次探测时只读取本机回执。已配置观察公钥且回执缺失、损坏或范围不符时显示无法核实。超过一小时提示重新核对。没有配置独立观察公钥的工坊继续使用原清单。复核成功不代表具备资源使用权，发起任务时仍要重新核验成员与角色。
 
 ### 在私有工作台查看正式任务
 
 [项目交付与工坊监控](product-scope.md)共用一个私有端口。应用状态来自受限的 Linux 探测，归档来自签名清单，两者都可以在任务库未接入时独立核对。单独安装的运营编辑器不提供这些入口。
 
 要显示实际派工，先在同一台协调主机配置正式工作空间，核对清单的 `accessScope`、协调与确认身份、五项仓库和两个角色。在首次归档前，将经过独立核验的 `worker.json`、`workshop.pub` 和 `runner.pub` 放入 `$PORTAL/config/monitor/`。工坊公钥必须与看板签名公钥不同。完成第 5 节的首次归档后，监控自动采用 `config/online/` 的正式信任配置。该目录已配置却缺少归档时仍然拒绝启动。
+
+**历史演练和正式节点使用不同身份时**，保留 `config/runner.pub` 原值以复验历史签名。由运维通过独立渠道核对正式节点公钥，保存到 `config/live-runner.pub`。看板签名人在正式 Space 的 `index.json` 中写入 `liveWorker`，值为 `sha256:` 加上经复核的 `worker.json` 文件原始字节的 SHA-256 小写十六进制摘要，再签署完整清单。四个签名身份必须相互独立。监控和首次归档必须使用同一份文件，含末尾换行。更换配置时重新核对并签署，已打开的监控会拒绝读取变更后的配置。
+
+共用执行机身份时保持原先的看板配置，同时省略 `liveWorker` 和 `config/live-runner.pub`。只增加其中一项会导致监控和导入失败。
+
+「工坊已交付」按当前工作空间每个项目的最新正式任务计数，要求已经确认、部署健康且回写完成。「实例版本一致」核对交付页当前可操作的签名版本。归档前可操作的是历史版本。「基线已合入」核对五份基础 PR。「新回执已归档」只统计已按顺序导入的正式证据。点击项目的任务状态可跳转到该项目的监控页。历史回放隐藏当前汇总。
 
 ```sh
 "$BIN/gitfab-delivery" --home "$PORTAL" --worker "$WORKER_ADDR" \
@@ -246,3 +357,49 @@ agent-spec verify timing
 - 准备 Rust、Python 3、Node.js 和 agent-spec 2.0。运行 `agent-spec verify monitoring`、`cargo test --workspace --locked`、`python3 -B -m unittest discover -s tests`、`agent-spec verify promotion`。自动测试覆盖 [六项发布规则](../milestones/promotion.md)。
 - 安装 Chrome 和 Playwright Core 后，`node tests/promotion.cjs` 在离线环境验证新版视图。`node tests/readiness.cjs http://127.0.0.1:17912/ --prepared` 针对仍使用历史版本且已生成草稿的准备环境，会在 Linux 建立两个隔离的短期清单。两种测试均无法代替业务签收。
 - 保留真实任务链接、签名、PR、合入结果、部署和回退观察。签收记录按项目分开归档，记录复核人、时间和未决差异。完整证据包仅通过授权渠道交付。公开大屏只使用允许发布的汇总数据。
+
+## 同时处理多个项目
+
+默认单个工作线程。只有确认独立项目的代码仓库、端口和资源可并行使用时，才在协调服务启动环境设置 `GITFAB_PARALLELISM=4`。有效范围 1 至 5，实际线程数不超过项目数。不同任务若使用同一项目、同一后端和仓库或同一端口，调度器只选其中一个。每一步领取后再次核对当前版本和权限。共享 Git 记忆在独立文件锁内串行提交，各项目的测试与派工可以重叠。
+
+若通过私有工作站执行，先停止旧的单进程接单服务，确认当前没有未完成的派工，再按每个项目启动一个 `courier.py serve` 进程。在原命令后分别加 `--project DEMO-01` 到 `--project DEMO-05`。每个进程只读本项目的派工文件，返回的票据仍要与任务、版本和随机编号逐项匹配。在 Linux 受限入口同样设置 `GITFAB_PARALLELISM` 才会启用按项目加锁。旧版独占锁仍会阻止新进程重入。停机切换时先核对未结束的外部操作，不能把旧的派工文件复制给新进程。
+
+恢复单线程时先排空任务，再同时移除协调端、工作站和 Linux 入口的并发选项。并发度只限制活动步骤。真实 Agent 由 Hagency 授权，硬件类型、可用性和并发能力需要另行验证。
+
+## 目标分支在审查前变更
+
+工坊在生产候选通过测试和平台检查后再次读取目标分支。分支有新提交时，从隔离检出目录核对 API 和 Git 给出的提交、共同祖先、原测试段及冻结文件。对同一文件采用三方合并。不能自动整合的内容以冲突标记交给已指定的实现者。任务历史保留原候选、目标、共同祖先、Spec 摘要、自动合并路径和冲突路径。此次退回来自协调服务，不能作为独立审查意见。
+
+解决时只允许编辑冲突清单中的文件，禁止残留标记或替换原测试。工坊在原 PR 分支生成有两个父提交的新候选，Linux 重新验证 Git 对象和上一轮记录。新候选仍须跑完测试、平台检查和独立审查。该步骤消耗一次返工机会。达到两次上限时转人工处理。若目标再次漂移、冻结文件变化、历史分叉不唯一或合入后的目录树与所测不一致，停止推进，复核后按需要另开任务并确认新基线。
+
+此路径不会向目标分支推送，不会替仓库维护者批准或合并 PR。可用 `agent-spec verify coordination` 和 `python3 -B tests/test_production.py Integration` 对照隔离用例。
+
+## 私有团队记忆与提交原因
+
+在受控的核验主机上，`gitfab-platform --home "$COPY" verify "$TASK"` 和 `gitfab-platform --home "$COPY" search "$TASK" --module "$MODULE"` 可直接读取已绑定的数据库副本、工作空间配置和 `keys/workshop.pub`。检索还需要同一时点的 `memory/` Git 历史与工作树。可分别换用 `--spec` 和 `--contributor`。二者不需要私钥，不创建数据库、索引或服务锁。导出前应使用 SQLite 一致性备份，对照 Git 版本。接收者必须有权阅读这些任务的全部上下文，不能把原始数据库放入公共报告。
+
+每个任务在私有 Git 目录保存事件、上下文和 `decisions.jsonl`。首次交付、Spec 批改、人工确认、派工、实现、返工、复审、发布、回退都能按发生顺序读取。工坊签署每条记录，关联上一条摘要和已核实的原事件。工坊只记录实际观察到的工具步骤、输入输出摘要和房间回执，不收集模型内部过程。新任务的实现者须提供一句可对团队公开的方案说明。历史提交只有当时实际留下的依据。
+
+在运行环境检索一次提交。`--through` 采用任务版本号，`--module` 也接受 `card/behavior` 或 `card/checks`。查询结果中的 `pin` 将任务、项目、工作空间和选定版本的末条摘要固定下来。旧任务需要在维护窗口停止工作进程后使用 `memory "$RUN" --index` 首次生成索引，正式环境沿用原写入授权。索引不会修改原始事件。
+
+```sh
+gitfab-platform --home "$HOME_DIR" memory "$RUN" --commit "$SHA" --module execute
+gitfab-platform --home "$HOME_DIR" memory "$RUN" --through 4 --spec "$SPEC" --contributor "$ACTOR"
+```
+
+交接前复核内容。记录可能含需求、参与者身份和组织内部信息。不要推往公共仓库或放入公开大屏。只将授权任务的决策文件交给已获权成员。若仅授权前 N 版，则传递前 N 行和对应版本的 pin。另经可信渠道传递工坊公钥及 pin 的四个值，不能依赖文件自己声明的可信范围。接收端无需原数据库、私钥或网络连接。
+
+```sh
+gitfab-platform memory-check ./decisions.jsonl --key ./trusted/workshop.pub \
+  --scope "$SCOPE" --task "$RUN" --project "$PROJECT" --tip "$TIP" --commit "$SHA"
+```
+
+文件必须从第一条开始，校验完整历史后才会按条件筛选。替换项目、变更顺序、截短尾部、冒用密钥、请求不存在的版本都会失败。移交选定版本时可用 `head -n "$N"` 从私有文件生成副本，保留完整的本机原件。
+
+## 独立签名与算力结算
+
+启用前按[独立身份签名、资源授权与项目额度](actor-assurance.md)核对信任来源和真实计量凭证。当前配置没有启用时，大屏只显示原有动作账本。启用后按项目另列算力、贡献、预留、返还和模型用量。两类数值分开核算。
+
+## 把同一次正式发布部署到其他目标
+
+先完成原 Linux 流程并取回含签名和同频道回执的交付包。按[部署目标与现场复验](targets.md)选择一台已获授权的设备。节点探针、资格测试和正式交付分别保存，不能用探针的首次响应时间填正式部署时延。

@@ -71,6 +71,8 @@ enum Action {
         project: String,
         implementer: String,
         reviewer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_room: Option<String>,
     },
     Stop {
         space: String,

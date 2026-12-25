@@ -3,6 +3,7 @@ const nodes = new Map(),
   runtime = new Map(),
   state = new Map();
 let board,
+  accessUpdate,
   selected,
   pane = "app",
   refreshing = false,
@@ -58,6 +59,13 @@ function accessState(access, now) {
     return ["待加入频道", "两个账号需在同一工作空间加入至少一个共同的项目频道。", true];
   if (!r.eligible)
     return ["待核对频道", "核对频道服务、邀请策略、双方的成员资格、历史可见性和加密配置。", true];
+  if (access.reviewRoute) {
+    if (!access.reviewRoute.ready || r.eligible < 2)
+      return ["待核对审查频道", "请核对两个私密频道是否属于同一 Space，确认人和协调账号都已加入，且各自的 Agent 绑定有效。", true];
+    return access.production
+      ? ["已核对双频道分工", "在交付频道提需求并确认。独立审查通过后，仍需核对 PR 合入及发布回执。", true]
+      : ["待核对生产配置", "交付和独立审查频道分工已核对，尚未绑定五个正式业务项目。", true];
+  }
   if (!r.pairRooms)
     return [
       "待补齐 Agent",
@@ -78,17 +86,25 @@ function accessState(access, now) {
     ];
   return ["已核对分工", "发送需求前仍须核对主分支、运行中的工坊和实际频道内的角色权限。", true];
 }
+// An independent receipt never changes the signed archive or grants access.
+function latestAccess(archive, update) {
+  if (update === undefined) return archive.access;
+  if (update?.state !== "verified" || update.board !== archive.signature) return null;
+  return update.access;
+}
 function showAccess() {
-  const a = board.access;
+  const a = latestAccess(board, accessUpdate);
   const [label, step, valid] = accessState(a, Date.now());
-  const active = valid && a.production && a.rooms.assigned > 0;
-  const cache = [label, a?.at, active].join("/");
+  const active = valid && a.production && (a.reviewRoute ? a.reviewRoute.ready && a.rooms.eligible >= 2 : a.rooms.assigned > 0);
+  const cache = [label, a?.at, active, accessUpdate?.digest].join("/");
   if ($("access").dataset.state === cache) return;
   $("access").dataset.state = cache;
   $("access").hidden = false;
   $("identity").textContent = valid ? "独立协调账号已核对" : "权限未确认";
   $("roles").textContent = valid
-    ? `可用频道 ${a.rooms.eligible} · 单频道候选最多 ${a.rooms.candidates} 位`
+    ? a.reviewRoute
+      ? `可用频道 ${a.rooms.eligible} · 交付与审查分开`
+      : `可用频道 ${a.rooms.eligible} · 单频道候选最多 ${a.rooms.candidates} 位`
     : "需查看最新签名记录";
   $("nextStep").replaceChildren(tag(label, active ? "good" : "warn"));
   $("members").replaceChildren(
@@ -100,7 +116,11 @@ function showAccess() {
   $("accessTime").replaceChildren(
     elt("b", "", a ? "接入核对 " + time(a.at) : "尚无接入记录"),
     document.createTextNode(
-      "接入记录随签名清单更新。运行探测仅检查应用版本，派工、审批与合入另行核对。",
+      accessUpdate === undefined
+        ? "接入记录随签名清单更新。运行探测仅检查应用版本，派工、审批与合入另行核对。"
+        : a
+          ? "工作空间单独签名复核。重新探测可读取最新回执。复核不会授权、派工或合入。"
+          : "没有可验证的复核回执。请重新核对工作空间，若已切换看板请刷新页面。",
     ),
   );
 }
@@ -156,9 +176,7 @@ function createTable() {
   $("space").textContent = board.space;
   $("room").textContent = board.room;
   $("via").textContent = "协调账号 " + board.office + " · 私有空间";
-  $("explain").textContent = rows.some((p) => p.newTask)
-    ? "操作当前签名版本，追溯需求确认、审查、发布和回退记录。"
-    : "先查看需求，再到 Hagency 发起任务。当前可试用五个应用的历史版本。";
+  $("explain").textContent = "任务进度见工坊监控。新回执按项目顺序归档，归档前应用入口仍指向历史版本。";
   count("merged", rows.filter((p) => p.candidate.state === "merged").length, rows.length);
   count("released", rows.filter((p) => p.newTask?.receipt).length, rows.length);
   $("forgeStamp").textContent =
@@ -172,6 +190,10 @@ function createTable() {
     choose.setAttribute("aria-controls", "panel");
     choose.setAttribute("aria-label", "打开 " + p.id + " " + p.title);
     const badge = elt("span", "signal", "正在探测");
+    const progress = elt("a", "workshop-state");
+    progress.id = "workshop-" + p.id;
+    progress.href = "/monitor#" + p.id;
+    progress.hidden = true;
     const links = elt("div", "quick");
     for (const [name, view] of [["需求", "spec"], ["应用", "app"], ["证据", "proof"]]) {
       const a = elt("a", "", name);
@@ -193,12 +215,13 @@ function createTable() {
         "div",
         "project-work",
         c.title,
+        progress,
         elt(
           "small",
           p.newTask ? (advanced(p) ? "good" : "warn") : "",
           p.newTask
             ? stages[p.newTask.state] + " · " + short(b.sha)
-            : "未归档 · 基线" + branches[c.state],
+            : "未归档 · 基线" + branches[c.state] + (c.gitcodeLinux ? " · 独立 Linux 验证" : ""),
         ),
       ),
       links,
@@ -281,10 +304,14 @@ async function refresh() {
   $("refresh").textContent = "探测中…";
   try {
     const fresh = await api({ op: "status" });
+    showWorkshop(board, fresh, 0);
+    if (fresh.accessUpdate !== undefined || accessUpdate !== undefined)
+      accessUpdate = fresh.accessUpdate ?? null;
     for (const r of fresh.items) runtime.set(r.id, r);
     lastResponse = Date.now();
     $("stamp").textContent = "运行探测 " + time(fresh.checked) + " · 每 30 秒更新";
   } catch {
+    showWorkshop(board, null, 0);
     for (const p of board.projects)
       runtime.set(p.id, { state: "unreachable", lastSuccess: statusOf(p.id).lastSuccess });
     $("stamp").textContent = "探测服务不可达，请重新连接工坊。";
@@ -373,6 +400,47 @@ function deliveredView(p) {
   );
   return results;
 }
+function baselineChecks(p) {
+  const c = p.candidate;
+  if (p.backend === "gitcode" && c.gitcodeLinux) {
+    const linux = c.gitcodeLinux;
+    const review = {
+      none: "暂无审查记录",
+      approved: "已批准",
+      pending: "待审查",
+      changes_requested: "要求修改",
+    };
+    const matched =
+      linux.verified === true &&
+      /^sha256:[0-9a-f]{64}$/.test(c.checkReceipt) &&
+      c.native === "missing" &&
+      !c.workflow &&
+      !c.external &&
+      c.tests.length > 0 &&
+      c.tests.every((test) => test.verdict === "pass") &&
+      ["open", "merged"].includes(c.state) &&
+      ["none", "approved"].includes(linux.review);
+    return [
+      ["外部检查", "独立 Linux 节点"],
+      ["交付测试", matched ? c.tests.length + " 项通过 · 已匹配当前提交" : "回执未匹配当前提交"],
+      ...(matched ? [["Linux 回执", code(c.checkReceipt)]] : []),
+      ["平台 CI", "无平台运行记录"],
+      ["GitCode 审查", review[linux.review] || "待核对"],
+      ["GitCode 合入", branches[c.state]],
+    ];
+  }
+  return [
+    ["平台 CI", native[c.native]],
+    ...(c.workflow
+      ? [
+          ["交付流水线", code("delivery.yml · #" + c.workflow.run_number)],
+          ["运行 ID", code(c.workflow.workflow_run_id)],
+        ]
+      : []),
+    ...(p.backend === "github" ? [["外部检查", externalCheck[c.external] || "未回报"]] : []),
+    ...(c.checkReceipt ? [["回执摘要", code(c.checkReceipt)]] : []),
+  ];
+}
 function proofView(p) {
   const b = p.base,
     c = p.candidate;
@@ -417,21 +485,13 @@ function proofView(p) {
       ["仓库", prLink(p, p.repo + " #" + c.pr)],
       ["候选提交", code(c.sha)],
       ["平台快照", time(c.read)],
-      ["平台 CI", native[c.native]],
-      ...(c.workflow
-        ? [
-            ["交付流水线", code("delivery.yml · #" + c.workflow.run_number)],
-            ["运行 ID", code(c.workflow.workflow_run_id)],
-          ]
-        : []),
-      ...(p.backend === "github" ? [["外部检查", externalCheck[c.external] || "未回报"]] : []),
-      ...(c.checkReceipt ? [["回执摘要", code(c.checkReceipt)]] : []),
+      ...baselineChecks(p),
       ["环境", "Linux x86_64 · agent-spec " + c.agentSpec],
       ["源码摘要", code(c.source)],
       ["原始 PRD", code(c.prd)],
     ]),
   );
-  if (p.backend === "gitcode" && !c.workflow) {
+  if (p.backend === "gitcode" && !c.workflow && !c.gitcodeLinux) {
     right.append(
       note("请在 GitCode 的 PR 中核对当前提交的 delivery.yml 运行记录。只有这次检查和 PR 流水线都通过，才能进入正式审查。"),
     );
@@ -450,7 +510,7 @@ function proofView(p) {
     );
   }
   right.append(
-    elt("ul", "", ...c.tests.map((t) => elt("li", "", t.text, elt("br"), code(t.test)))),
+    elt("ul", "", ...c.tests.map((t) => elt("li", "", t.text ?? t.key, elt("br"), code(t.test)))),
   );
   if (p.newTask) {
     right.querySelector("p").textContent = "已合入的业务基线，保留开发前的对照记录。";
@@ -620,6 +680,7 @@ function specView(p) {
       ["频道", board.room],
       ["协调账号", code(board.office)],
       ["基线状态", prLink(p, branches[c.state] + " · " + provider(p) + " #" + c.pr)],
+      ...(c.gitcodeLinux ? [["验证方式", "独立 Linux 节点测试，GitCode 审查与合入"]] : []),
     ]),
     elt("pre", "prose", message),
     note(lengthLabel),
@@ -1052,7 +1113,9 @@ function application(p, s) {
 async function init() {
   $("error").hidden = true;
   try {
-    board = (await api({ op: "board" })).board;
+    const initial = await api({ op: "board" });
+    board = initial.board;
+    accessUpdate = initial.accessUpdate;
     createTable();
     selectLocation(true);
     await refresh();
@@ -1070,6 +1133,7 @@ function checkStale() {
   if (!board) return;
   showAccess();
   if (lastResponse && Date.now() - lastResponse > 60000) {
+    showWorkshop(board, null, 0);
     lastResponse = 0;
     for (const [id, row] of runtime)
       runtime.set(id, { state: "expired", lastSuccess: row.lastSuccess });

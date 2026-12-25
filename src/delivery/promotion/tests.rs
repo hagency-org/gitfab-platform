@@ -272,6 +272,90 @@ mod workspace {
             .unwrap();
     }
 
+    fn separate_runner(b: &Bundle, store: &Store) -> (Board, Vec<u8>) {
+        let config = b.place.path().join("config");
+        let dir = config.join("monitor");
+        let public = Key::generate("runner").unwrap().public_base64();
+        fs::write(dir.join("runner.pub"), &public).unwrap();
+        fs::write(store.home.join("keys/runner.pub"), &public).unwrap();
+        let mut worker: Value =
+            serde_json::from_slice(&fs::read(dir.join("worker.json")).unwrap()).unwrap();
+        worker["nodes"]["runner"] = json!(public_key(&dir.join("runner.pub")).unwrap());
+        let raw = serde_json::to_vec(&worker).unwrap();
+        fs::write(dir.join("worker.json"), &raw).unwrap();
+        b.update("index.json", |i| i["liveWorker"] = json!(sha256(&raw)));
+        (b.load().unwrap(), raw)
+    }
+
+    // @spec: live-authority/pins
+    #[test]
+    fn live_profile_needs_both_signed_and_operator_pins() {
+        let (b, store, legacy) = setup();
+        let home = b.place.path();
+        let config = home.join("config");
+        let operator = config.join("live-runner.pub");
+        let (board, raw) = separate_runner(&b, &store);
+        fs::rename(config.join("monitor"), online(home)).unwrap();
+        let read = |board: &Board| Authority::read(home, board);
+        assert!(read(&board).is_err());
+        fs::copy(config.join("runner.pub"), &operator).unwrap();
+        assert!(read(&board).is_err());
+        fs::copy(online(home).join("runner.pub"), &operator).unwrap();
+        read(&board).unwrap();
+        assert!(read(&legacy).is_err());
+        let profile = online(home).join("worker.json");
+        fs::write(&profile, [&raw[..], b"\n"].concat()).unwrap();
+        assert!(read(&board).is_err());
+        fs::write(&profile, &raw).unwrap();
+        let mut worker: Value = serde_json::from_slice(&raw).unwrap();
+        for other in ["workshop.pub", "runner.pub"] {
+            fs::copy(config.join(other), &operator).unwrap();
+            fs::copy(&operator, online(home).join("runner.pub")).unwrap();
+            worker["nodes"]["runner"] = json!(public_key(&operator).unwrap());
+            let changed = serde_json::to_vec(&worker).unwrap();
+            fs::write(&profile, &changed).unwrap();
+            b.update("index.json", |i| i["liveWorker"] = json!(sha256(&changed)));
+            assert!(read(&b.load().unwrap()).is_err());
+        }
+        b.update("index.json", |i| i["liveWorker"] = Value::Null);
+        assert!(b.load().is_err());
+        // Historical evidence can only be verified with the original signer.
+        b.update("index.json", |i| i["liveWorker"] = json!(sha256(&raw)));
+        proof::load(&b.folder(), &config).unwrap();
+        fs::write(
+            config.join("runner.pub"),
+            Key::generate("runner").unwrap().public_base64(),
+        )
+        .unwrap();
+        assert!(proof::load(&b.folder(), &config).is_err());
+    }
+
+    // @spec: live-authority/reader
+    #[test]
+    fn changing_the_independent_operator_pin_expires_the_reader() {
+        let (b, store, legacy) = setup();
+        let home = b.place.path();
+        let config = home.join("config");
+        let operator = config.join("live-runner.pub");
+        let active = Reader::open(home, &legacy, &store.home).unwrap();
+        let read = |reader: &Reader| query(&legacy, Some(reader), json!({"project":ID}));
+        read(&active).unwrap();
+        fs::copy(config.join("runner.pub"), &operator).unwrap();
+        assert!(read(&active).is_err());
+        assert!(Reader::open(home, &legacy, &store.home).is_err());
+        let (board, _) = separate_runner(&b, &store);
+        assert!(Reader::open(home, &board, &store.home).is_err());
+        fs::copy(config.join("monitor/runner.pub"), &operator).unwrap();
+        let current = Reader::open(home, &board, &store.home).unwrap();
+        let read = || query(&board, Some(&current), json!({"project":ID}));
+        assert_eq!(read().unwrap()["state"], "empty");
+        fs::copy(config.join("runner.pub"), &operator).unwrap();
+        assert!(read().is_err());
+        fs::remove_file(&operator).unwrap();
+        assert!(read().is_err());
+        assert!(Reader::open(home, &board, &store.home).is_err());
+    }
+
     // @spec: workspace/scope
     #[test]
     fn only_the_bound_coordinator_can_supply_records() {
@@ -298,6 +382,11 @@ mod workspace {
         }
         let path = store.home.join("config.json");
         let valid = fs::read(&path).unwrap();
+        let mut split: Value = serde_json::from_slice(&valid).unwrap();
+        split["hagency"]["review_room"] = json!("!else:team.example");
+        fs::write(&path, split.to_string()).unwrap();
+        assert!(Reader::open(home, &board, &store.home).is_err());
+        assert!(query(&board, Some(&ok), req.clone()).is_err());
         for (p, v) in [
             ("/hagency/space", json!("!other:team.example")),
             ("/hagency/coordinator", json!("@other:team.example")),
@@ -315,6 +404,29 @@ mod workspace {
         fs::write(&path, valid).unwrap();
         board.scope = Some(sha256(b"elsewhere"));
         assert!(Reader::open(home, &board, &store.home).is_err());
+    }
+
+    // @spec: workshop-progress/journal
+    #[test]
+    fn progress_uses_the_latest_verified_stage_without_private_fields() {
+        let (b, store, board) = setup();
+        let source = Reader::open(b.place.path(), &board, &store.home).unwrap();
+        let mut rows = source.progress().unwrap();
+        assert_eq!(rows.len(), 5);
+        for (n, row) in rows.iter().enumerate() {
+            assert_eq!(
+                *row,
+                json!({"id":format!("DEMO-0{}",n+1),"stage":"empty","status":"未发起","version":0})
+            );
+        }
+        let r = intake(&store);
+        rows[0] = json!({"id":ID,"stage":"awaiting_spec","status":"等待确认","version":1});
+        assert_eq!(source.progress().unwrap(), rows);
+        confirm(&store, &r);
+        rows[0] = json!({"id":ID,"stage":"queued","status":"待执行","version":2});
+        assert_eq!(source.progress().unwrap(), rows);
+        fs::remove_file(store.home.join("keys/runner.pub")).unwrap();
+        assert!(source.progress().is_err());
     }
 
     // @spec: workspace/journal
@@ -427,6 +539,29 @@ mod workspace {
         let prior = fetch(json!({"project":ID,"replay":{"run":r.id,"revision":2}}));
         assert_eq!(prior["task"]["records"], json!([]));
         assert_eq!(prior["task"]["tokens"], approved.tokens);
+    }
+
+    // @spec: workshop-progress/isolation
+    #[test]
+    fn summaries_refuse_unverifiable_tasks_and_never_appear_in_replays() {
+        let (b, store, board) = setup();
+        let r = intake(&store);
+        let source = Reader::open(b.place.path(), &board, &store.home).unwrap();
+        assert!(source.progress().is_ok());
+        let replay = json!({"project":ID,"replay":{"run":r.id,"revision":1}});
+        assert!(
+            query(&board, Some(&source), replay)
+                .unwrap()
+                .get("live")
+                .is_none()
+        );
+        let db = store.conn().unwrap();
+        db.execute_batch(
+            "DROP TRIGGER history_immutable; UPDATE history SET batch='[]' WHERE revision=1",
+        )
+        .unwrap();
+        drop(db);
+        assert!(source.progress().is_err());
     }
 
     // @spec: workspace/replay

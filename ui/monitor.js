@@ -54,6 +54,22 @@ function agentRows(r, activity, now) {
     )
     .join("");
 }
+function fleetPanel(fleet) {
+  if (!fleet || (revision && (!fleet.historical || fleet.revision !== Number(revision)))) return "";
+  if (!fleet.verified) return '<section class="panel slab">算力记录未通过验签，已隐藏余额和在线状态。</section>';
+  const t = fleet.totals;
+  const item = (label, value, detail) =>
+    `<div><small>${esc(label)}</small><b>${esc(String(value))}</b><small>${esc(detail)}</small></div>`;
+  const hold = fleet.held
+    ? `<div class="panel slab">${tag("派工暂停", "amber")} ${esc(fleet.held)}</div>` : "";
+  return `<section class="panel probe-strip" aria-label="项目算力与结算">
+    ${fleet.historical ? item("归档计量", "v" + fleet.revision, fleet.project) : item("在线 Agent", fleet.online, fleet.project + " · 已签名心跳")}
+    ${item("可用额度", t.available, "贡献获额 " + t.earned + " · 预留 " + t.reserved)}
+    ${item("已结算额度", t.charged, "返还 " + t.released + " · 待结算 " + t.pending_receipts)}
+    ${item("模型 token", t.model_tokens, "仅含已结算用量 · 记录 " + fleet.seq)}
+  </section>${hold}`;
+}
+
 function monitor(s) {
   const probes = routeStatus(model.nodes, model.monitorOffline);
   if (model.monitorOffline) return probes;
@@ -96,6 +112,7 @@ function monitor(s) {
   return (
     head +
     probes +
+    fleetPanel(model.fleet) +
     `<div class="monitor">
     <section class="panel slab">
       <div class="between"><h3>派工与回复</h3>${checks}</div>

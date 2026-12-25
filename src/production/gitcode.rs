@@ -1,8 +1,14 @@
-//! `GitCode`'s v5 aggregate and v8 workflow observations refer to the same pull.
-//! No provider payload, actor information or logs are copied into this record.
+//! Bind a `GitCode` pull to its native workflow or its independent Linux receipt.
+//! Each source has a closed wire format, preserved across review and release.
+mod linux;
+
+#[cfg(test)]
+mod tests;
+
 use super::checks::receipt_digest;
 use crate::{domain::Build, is_digest, is_sha};
 use anyhow::{Result, ensure};
+use linux::Linux;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -22,7 +28,7 @@ struct DeliveryRun {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct GitCodeCheck {
+struct Native {
     schema: String,
     repo: String,
     number: u64,
@@ -50,7 +56,7 @@ impl DeliveryRun {
     }
 }
 
-impl GitCodeCheck {
+impl Native {
     fn identity(&self, repo: &str, number: u64, sha: &str, head: &str, base: &str) -> Result<()> {
         ensure!(
             self.schema == "gitfab.gitcode-check.v1"
@@ -71,7 +77,7 @@ impl GitCodeCheck {
         Ok(())
     }
 
-    pub(crate) fn reviewed(&self, repo: &str, base: &str, build: &Build) -> Result<()> {
+    fn reviewed(&self, repo: &str, base: &str, build: &Build) -> Result<()> {
         self.identity(repo, self.number, &build.sha, &build.branch, base)?;
         ensure!(
             build.pr == format!("https://gitcode.com/{repo}/merge_requests/{}", self.number),
@@ -80,7 +86,7 @@ impl GitCodeCheck {
         Ok(())
     }
 
-    pub(crate) fn bind_receipt(&self, receipt: &Value) -> Result<()> {
+    fn bind_receipt(&self, receipt: &Value) -> Result<()> {
         ensure!(
             receipt["verified"] == true
                 && receipt["exit_code"] == 0
@@ -92,9 +98,7 @@ impl GitCodeCheck {
         Ok(())
     }
 
-    pub(crate) fn released(&self, value: &Value, number: u64, receipt: &Value) -> Result<()> {
-        self.bind_receipt(receipt)?;
-        let release: Self = serde_json::from_value(value.clone())?;
+    fn released(&self, release: &Self, number: u64) -> Result<()> {
         release.identity(
             &self.repo,
             number,
@@ -115,12 +119,7 @@ impl GitCodeCheck {
         Ok(())
     }
 
-    pub(crate) fn observed(
-        &self,
-        observation: &Value,
-        receipt: &Value,
-        rows: &[Value],
-    ) -> Result<()> {
+    fn observed(&self, observation: &Value, receipt: &Value, rows: &[Value]) -> Result<()> {
         let head = observation["head"].as_str().unwrap_or_default();
         let sha = receipt["sha"].as_str().unwrap_or_default();
         self.identity(
@@ -152,5 +151,73 @@ impl GitCodeCheck {
         }
         ensure!(found, "missing GitCode observation");
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+enum Evidence {
+    Native(Native),
+    #[serde(deserialize_with = "linux::named_record")]
+    Linux(Linux),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct GitCodeCheck(Evidence);
+
+impl GitCodeCheck {
+    pub(crate) fn is_linux(&self) -> bool {
+        matches!(self.0, Evidence::Linux(_))
+    }
+
+    pub(crate) fn review_matches(&self, platform: &str) -> bool {
+        match &self.0 {
+            Evidence::Native(_) => true,
+            Evidence::Linux(proof) => proof.review_matches(platform),
+        }
+    }
+
+    pub(crate) fn reviewed(&self, repo: &str, base: &str, build: &Build) -> Result<()> {
+        match &self.0 {
+            Evidence::Native(proof) => proof.reviewed(repo, base, build),
+            Evidence::Linux(proof) => proof.reviewed(repo, base, build),
+        }
+    }
+
+    pub(crate) fn bind_receipt(&self, receipt: &Value) -> Result<()> {
+        match &self.0 {
+            Evidence::Native(proof) => proof.bind_receipt(receipt),
+            Evidence::Linux(proof) => proof.bind_receipt(receipt),
+        }
+    }
+
+    pub(crate) fn released(&self, value: &Value, number: u64, receipt: &Value) -> Result<()> {
+        self.bind_receipt(receipt)?;
+        let release: Self = serde_json::from_value(value.clone())?;
+        match (&self.0, &release.0) {
+            (Evidence::Native(before), Evidence::Native(after)) => before.released(after, number),
+            (Evidence::Linux(before), Evidence::Linux(after)) => before.released(after, number),
+            _ => anyhow::bail!("GitCode check source changed after review"),
+        }
+    }
+
+    pub(crate) fn observed(
+        &self,
+        observation: &Value,
+        receipt: &Value,
+        rows: &[Value],
+    ) -> Result<()> {
+        let Evidence::Native(proof) = &self.0 else {
+            anyhow::bail!("Linux receipt cannot establish a GitCode pipeline result");
+        };
+        proof.observed(observation, receipt, rows)
+    }
+
+    pub(crate) fn observed_linux(&self, obs: &Value, receipt: &Value) -> Result<()> {
+        let Evidence::Linux(proof) = &self.0 else {
+            anyhow::bail!("expected independent GitCode Linux evidence");
+        };
+        proof.observed(obs, receipt)
     }
 }

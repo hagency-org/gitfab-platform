@@ -21,6 +21,12 @@ fn reads_live_counts_from_the_bound_matrix_space() {
     exercise("Inspector.test_space");
 }
 
+// @spec: matrix-mcp/review
+#[test]
+fn rechecks_the_private_review_route_without_changing_room_counts() {
+    exercise("ReviewInspector.test_review_route");
+}
+
 // @spec: matrix-mcp/boundary
 #[test]
 fn exposes_no_arbitrary_targets_or_private_values() {

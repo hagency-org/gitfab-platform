@@ -52,6 +52,8 @@ struct Origin {
     project: String,
     coordinator: String,
     agents: Agents,
+    #[serde(default)]
+    review_room: Option<String>,
 }
 
 fn online(home: &Path) -> PathBuf {
@@ -71,21 +73,45 @@ impl Authority {
     }
 
     fn read_from(home: &Path, board: &Board, dir: &Path) -> Result<Self> {
-        let a: Self = serde_json::from_slice(&bundle::bytes(&dir.join("worker.json"))?)?;
+        let raw = bundle::bytes(&dir.join("worker.json"))?;
+        let a: Self = serde_json::from_slice(&raw)?;
         let trusted = &a.nodes;
         let config = home.join("config");
+        let seed_runner = public_key(&config.join("runner.pub"))?;
+        let editor = public_key(&config.join("workshop.pub"))?;
+        let independent = config.join("live-runner.pub");
+        // The board signer pins the entire public profile. The operator separately
+        // pins the runner. Neither a new file alone nor the worker can switch trust.
+        if let Some(pin) = &board.live_worker {
+            ensure!(
+                *pin == sha256(&raw)
+                    && trusted.runner == public_key(&independent)?
+                    && trusted.runner != seed_runner
+                    && trusted.runner != editor
+                    && trusted.workshop != seed_runner,
+                "wrong live worker or shared signing identity"
+            );
+        } else {
+            ensure!(
+                trusted.runner == seed_runner
+                    && matches!(independent.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+                "unexpected separate live runner"
+            );
+        }
         ensure!(
             trusted.runner == public_key(&dir.join("runner.pub"))?
-                && trusted.runner == public_key(&config.join("runner.pub"))?
                 && trusted.workshop == public_key(&dir.join("workshop.pub"))?
                 && trusted.workshop != trusted.runner
-                && trusted.workshop != public_key(&config.join("workshop.pub"))?
+                && trusted.workshop != editor
                 && is_digest(&trusted.image),
             "untrusted live keys or CI tool"
         );
         let h = &a.hagency;
         validate_url(&h.base)?;
         h.agents.validate(&a.owner, &h.coordinator)?;
+        if let Some(room) = &h.review_room {
+            crate::orders::validate_review_room(room, &h.space)?;
+        }
         ensure!(
             a.mode == Mode::Live
                 && a.platform == "linux/amd64"
@@ -101,13 +127,14 @@ impl Authority {
             let row = &board.view["projects"][i];
             let c = &row["candidate"];
             let contract = p.production.as_ref().context("production pin required")?;
-            contract.validate(&p.id)?;
+            contract.validate_for(p)?;
             ensure!(
                 p.id == format!("DEMO-0{}", i + 1)
                     && row["id"] == p.id
                     && row["repo"] == p.repo
                     && row["backend"] == p.backend
                     && c["port"] == p.port
+                    && c.get("gitcodeLinux").is_some() == contract.linux()
                     && p.branch == "main"
                     && is_sha(&p.baseline)
                     && p.prd_digest == c["prd"]
@@ -129,7 +156,7 @@ impl Authority {
             .as_deref()
             .context("no Matrix decision")?;
         r.check_production_approval(actor, event)?;
-        r.check_order(Some(&h.agents))?;
+        r.check_order(Some(&h.agents), h.review_room.as_deref())?;
         let id = &r.input.project;
         ensure!(
             self.projects.iter().any(|p| &p.id == id && p == &r.project)
@@ -188,8 +215,7 @@ pub fn capture(store: &crate::store::Store, id: &str, output: &Path) -> Result<V
     let observation = crate::bridge::Bridge::new(store.clone())?.anchors(id)?;
     let record = handoff::readback(store, id, revision)?.context("no acknowledged handoff")?;
     let index = &record["index"];
-    let data = handoff::download(store, id, revision)?;
-    handoff::validate_anchors(&observation, index, &store.home.join("keys"))?;
+    let data = handoff::checked_download(store, id, revision, index, Some(&observation))?;
     ensure!(
         observation["origin"]["space"]
             .as_str()
@@ -224,8 +250,8 @@ impl Evidence {
         let keys = online(home);
         let ix: Value = serde_json::from_slice(&self.index)?;
         let anchors: Value = serde_json::from_slice(&self.anchors)?;
-        handoff::validate_anchors(&anchors, &ix, &keys)?;
-        let (summary, files) = handoff::verified_contents(&ix, &keys, &self.archive)?;
+        let (summary, files) =
+            handoff::verified_contents(&ix, &keys, &self.archive, Some(&anchors))?;
         let read = |name: &str| -> Result<Value> {
             Ok(serde_json::from_slice(
                 files.get(name).context("missing verified artifact")?,
@@ -646,6 +672,7 @@ pub(super) fn monitor_binding(home: &Path, board: &Board, profile: &Path) -> Res
             && config.public_url == a.public_url
             && config.timeout_secs == a.timeout_secs
             && h.agents.as_ref() == Some(&s.agents)
+            && h.review_room == s.review_room
             && h.space.as_ref() == Some(&s.space)
             && h.base == s.base
             && h.project == s.project

@@ -66,7 +66,7 @@ fn call(r: &Run, role: &str) -> ModelCall {
     serde_json::from_value(json!({
         "role":role,"model":"hagency/managed","requested_model":"hagency/managed",
         "prompt_digest":sha256(b"request"),"response_digest":sha256(b"reply"),
-        "room":{"mxid":r.order.as_ref().unwrap().agents.actor(role).unwrap(),"room":ROOM,
+        "room":{"mxid":r.order.as_ref().unwrap().agents.actor(role).unwrap(),"room":r.order.as_ref().unwrap().destination(ROOM, role),
                 "task_id":r.id,"spec_digest":r.spec.digest,"round":r.round,
                 "request_event":format!("$req-{role}"),"reply_event":format!("$reply-{role}")}
     }))
@@ -78,8 +78,32 @@ fn candidate() -> (Run, Review) {
 }
 
 fn candidate_for(backend: &str) -> (Run, Review) {
-    let (mut c, i) = scoped();
+    candidate_via(backend, None)
+}
+
+fn candidate_via(backend: &str, review_room: Option<&str>) -> (Run, Review) {
+    candidate_with_policy(backend, review_room, "gitfab.project.v1")
+}
+
+fn candidate_with_policy(backend: &str, review_room: Option<&str>, schema: &str) -> (Run, Review) {
+    review_candidate(backend, review_room, schema, "DEMO-01")
+}
+
+fn review_candidate(
+    backend: &str,
+    review_room: Option<&str>,
+    schema: &str,
+    project: &str,
+) -> (Run, Review) {
+    let (mut c, mut i) = scoped();
+    i.project = project.into();
+    c.projects[0].id = project.into();
+    let policy = c.projects[0].production.as_mut().unwrap();
+    policy.proposal = policy.proposal.replace("DEMO-01", project);
+    policy.proposal_digest = sha256(policy.proposal.as_bytes());
+    c.hagency.as_mut().unwrap().review_room = review_room.map(str::to_owned);
     c.projects[0].backend = backend.into();
+    c.projects[0].production.as_mut().unwrap().schema = schema.into();
     let mut r = Run::new(&c, i, 100).unwrap();
     r.advance(&decision(&r), OWNER, "$approved", 110).unwrap();
     r.advance(&Action::Start(Job::Execute), "supervisor", "job-1", 120)
@@ -101,6 +125,7 @@ fn candidate_for(backend: &str) -> (Run, Review) {
         report: "local-test".into(),
     };
     let review = Review {
+        integration: None,
         gitcode_check: None,
         agent: Some(call(&r, "reviewer")),
         checks: Some("success".into()),
@@ -156,6 +181,12 @@ fn python(class: &str) {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!String::from_utf8_lossy(&output.stderr).contains("Ran 0 tests"));
+}
+
+// @spec: production/toolchain
+#[test]
+fn check_final_runtime_before_the_pinned_runner_is_used() {
+    python("RunnerTools");
 }
 
 // @spec: production/baseline
@@ -1066,8 +1097,11 @@ fn a_returned_round_must_not_inherit_a_pass_or_issue_a_second_order() {
     }
 }
 
+mod linux;
 mod module_cases;
 mod publication;
+mod regression;
+mod review_room;
 mod space_sync;
 
 // @spec: check-binding/history
@@ -1150,4 +1184,68 @@ fn gitcode_checks_are_bound_to_review_and_publication() {
             "released {pointer}"
         );
     }
+}
+
+// @spec: coordination/conflict
+#[test]
+fn divergent_history_requires_fresh_evidence_and_independent_review() {
+    python("Integration");
+    let (mut r, mut review) = candidate();
+    let stale = review.clone();
+    let mut record = json!(review);
+    record["integration"] = json!({
+        "common":r.project.baseline, "head":review.sha, "target":"3".repeat(40),
+        "spec_digest":r.spec.digest, "incoming":[], "conflicts":["src/main.rs"]
+    });
+    let rejected = |row: Value| {
+        let mut run = r.clone();
+        let value: Review = serde_json::from_value(row).unwrap();
+        assert!(
+            run.advance(&Action::Reviewed(value), "supervisor", "bad", 151)
+                .is_err()
+        );
+    };
+    rejected(record.clone());
+    record["agent"] = Value::Null;
+    record["verdict"] = json!("reject");
+    for (field, value) in [
+        ("target", json!(review.sha)),
+        ("spec_digest", json!(sha256(b"stale"))),
+        ("head", json!(r.project.baseline)),
+        ("conflicts", json!(["Cargo.toml"])),
+        ("incoming", json!(["src/main.rs"])),
+    ] {
+        let mut bad = record.clone();
+        bad["integration"][field] = value;
+        rejected(bad);
+    }
+    review = serde_json::from_value(record).unwrap();
+    r.advance(&Action::Reviewed(review), "supervisor", "conflict", 152)
+        .unwrap();
+    assert_eq!(r.stage, Stage::Queued);
+    assert_eq!(r.round, 1);
+    r.advance(&Action::Start(Job::Execute), "supervisor", "retry", 153)
+        .unwrap();
+    let mut build = r.build.clone().unwrap();
+    build.agent = Some(Box::new(call(&r, "implementer")));
+    assert!(
+        r.clone()
+            .advance(&Action::Built(build.clone()), "supervisor", "stale", 154)
+            .is_err()
+    );
+    build.sha = "4".repeat(40);
+    build.report_digest = sha256(b"retested");
+    r.advance(&Action::Built(build), "supervisor", "built", 154)
+        .unwrap();
+    r.advance(&Action::Start(Job::Review), "supervisor", "again", 155)
+        .unwrap();
+    assert!(
+        r.advance(
+            &Action::Reviewed(stale),
+            "agent/reviewer",
+            "old-review",
+            156
+        )
+        .is_err()
+    );
 }

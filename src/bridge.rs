@@ -5,6 +5,7 @@ pub(crate) mod agents;
 mod anchors;
 pub mod mcp;
 pub(crate) mod recovery;
+mod review;
 mod space;
 pub(crate) mod subtasks;
 pub(crate) use subtasks::child_id;
@@ -27,6 +28,7 @@ struct Session {
     bearer: String,
     until: Instant,
 }
+#[derive(Clone)]
 pub struct Bridge {
     h: Hagency,
     store: Store,

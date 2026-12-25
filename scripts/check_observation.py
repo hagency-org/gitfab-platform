@@ -87,20 +87,24 @@ def runs(data, sha, backend, branch):
     return result
 
 
-def gitcode_proof(observation, receipt):
-    """Project the unambiguous latest MR run. Never rely on API ordering."""
-    rows = observation["ci"]
-    if not rows or observation["pipeline_status"] not in {"success", "passed"}:
-        return None
+def latest_delivery(rows):
+    """Select an unambiguous latest MR run. Never rely on API ordering."""
     if (
-        any("run_number" not in row for row in rows)
+        not rows
+        or any("run_number" not in row for row in rows)
         or len({r["workflow_id"] for r in rows}) != 1
         or len({r["workflow_run_id"] for r in rows}) != len(rows)
         or len({r["run_number"] for r in rows}) != len(rows)
     ):
         return None
-    current = max(rows, key=lambda row: row["run_number"])
-    if current["status"] != "COMPLETED":
+    return max(rows, key=lambda row: row["run_number"])
+
+
+def gitcode_proof(observation, receipt):
+    if observation["pipeline_status"] not in {"success", "passed"}:
+        return None
+    current = latest_delivery(observation["ci"])
+    if current is None or current["status"] != "COMPLETED":
         return None
     return {
         "schema": "gitfab.gitcode-check.v1",
@@ -113,7 +117,9 @@ def gitcode_proof(observation, receipt):
     }
 
 
-def snapshot(project, number, branch, receipt, fetch, *, commit=None, target="main"):
+def snapshot(
+    project, number, branch, receipt, fetch, *, commit=None, target="main", diagnose_gitcode=False
+):
     backend = project["backend"]
     slug = project["repo"]
     if commit is None:
@@ -121,6 +127,7 @@ def snapshot(project, number, branch, receipt, fetch, *, commit=None, target="ma
     require(
         backend in {"github", "gitcode"} and SLUG.fullmatch(slug), "invalid project"
     )
+    require(not diagnose_gitcode or backend == "gitcode", "expected a GitCode project")
     require(
         type(number) is int
         and number > 0
@@ -130,6 +137,13 @@ def snapshot(project, number, branch, receipt, fetch, *, commit=None, target="ma
         and production.SHA.fullmatch(commit),
         "invalid PR",
     )
+    if production.linux_policy(project):
+        import gitcode_linux
+
+        require(not diagnose_gitcode, "workflow diagnosis does not apply to independent checks")
+        return gitcode_linux.snapshot(
+            {**project, "branch": target}, number, branch, commit, receipt, merged=None, fetch=fetch
+        )
 
     def get(repo, tail):
         require(repo == slug, "wrong forge repository")
@@ -212,9 +226,10 @@ def snapshot(project, number, branch, receipt, fetch, *, commit=None, target="ma
         )
         result.update(same_sha=True, pipeline_status=pipeline)
 
-    result["ci"] = runs(
-        get(slug, f"/actions/runs?{query}&per_page=100"), commit, backend, branch
-    )
+    records = get(slug, f"/actions/runs?{query}&per_page=100")
+    result["ci"] = runs(records, commit, backend, branch)
+    if diagnose_gitcode:
+        workflows = get(slug, "/actions/workflows?per_page=100")
     require(identity() == (state, merged), "pull request changed during observation")
     if backend == "gitcode":
         result["head"] = branch
@@ -222,6 +237,12 @@ def snapshot(project, number, branch, receipt, fetch, *, commit=None, target="ma
         if proof:
             result["gitcode_check"] = proof
     result["last_read"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    if diagnose_gitcode:
+        from gitcode_diagnosis import explain
+
+        return explain(
+            result, workflows, records["workflow_runs"], latest_delivery(result["ci"]), DELIVERY
+        )
     return result
 
 
@@ -229,6 +250,7 @@ def gitcode_confirm(project, number, branch, commit, receipt, *, merged, fetch=r
     """Confirm live GitCode evidence for a previously validated Linux receipt."""
     require(
         project["backend"] == "gitcode"
+        and not production.linux_policy(project)
         and type(merged) is bool
         and receipt["repo"] == project["repo"]
         and receipt["project"] == project["id"]
@@ -274,7 +296,7 @@ def verify_progress(before, after):
     )
 
 
-def observe(code, project, number, branch, receipt, image, *, fetch=read):
+def observe(code, project, number, branch, receipt, image, *, fetch=read, diagnose_gitcode=False):
     commit = project["baseline"]
     files = production.snapshot(code, commit)
     production.verify(files, project)
@@ -287,7 +309,9 @@ def observe(code, project, number, branch, receipt, image, *, fetch=read):
         checks.validate(receipt, project, commit, tree, None, image) == "success",
         "baseline checks failed",
     )
-    return snapshot(project, number, branch, receipt, fetch)
+    return snapshot(
+        project, number, branch, receipt, fetch, diagnose_gitcode=diagnose_gitcode
+    )
 
 
 def main():
@@ -299,6 +323,11 @@ def main():
     ap.add_argument("--pr", type=int, required=True)
     ap.add_argument("--head", required=True, help="Exact PR source branch")
     ap.add_argument(
+        "--diagnose-gitcode",
+        action="store_true",
+        help="Return only a read-only GitCode diagnostic, never delivery evidence",
+    )
+    ap.add_argument(
         "--image", required=True, help="Independently pinned Linux tool image digest"
     )
     args = ap.parse_args()
@@ -309,6 +338,7 @@ def main():
         args.head,
         json.loads(args.receipt.read_bytes()),
         args.image,
+        diagnose_gitcode=args.diagnose_gitcode,
     )
     print(json.dumps(result, ensure_ascii=False))
 

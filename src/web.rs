@@ -39,19 +39,29 @@ fn note(store: &Store, key: &str, text: &str) {
         store.notify();
     }
 }
-fn supervise(store: &Store) {
+fn supervise(store: &Store, index: usize) {
+    let status = if index == 0 {
+        "worker".to_owned()
+    } else {
+        format!("worker_{index}")
+    };
     loop {
-        let result = store.remember_new().and_then(|()| worker::work_one(store));
+        let result = (if index == 0 {
+            store.remember_new()
+        } else {
+            Ok(())
+        })
+        .and_then(|()| worker::work_one(store));
         match result {
             Ok(more) => {
-                note(store, "worker", "ready");
+                note(store, &status, "ready");
                 if more.is_none() {
                     thread::sleep(Duration::from_millis(450));
                 }
             }
             Err(e) => {
                 eprintln!("worker: {e}");
-                note(store, "worker", "error");
+                note(store, &status, "error");
                 thread::sleep(Duration::from_secs(4));
             }
         }
@@ -83,7 +93,7 @@ fn listen(store: &Store) {
         }
     }
 }
-/// Run the loopback Topcoat service and its serial supervisor.
+/// Run the loopback Topcoat service and its bounded supervisor.
 ///
 /// # Errors
 /// Fails on invalid operator credentials, failed recovery, or a listener error.
@@ -105,6 +115,11 @@ pub fn showcase(home: &Path, port: u16, token_file: &Path) -> anyhow::Result<()>
 
 fn serve_with(store: Store, operator: String) -> anyhow::Result<()> {
     ensure!(operator.len() >= 32, "operator key is too short");
+    let workers = if store.observer() {
+        0
+    } else {
+        worker::parallelism()?.min(store.config.projects.len())
+    };
     if !store.observer() {
         worker::reconcile(&store)?;
     }
@@ -121,8 +136,10 @@ fn serve_with(store: Store, operator: String) -> anyhow::Result<()> {
                 thread::spawn(move || listen(&copy));
             }
             note(&store, "worker", "ready");
-            let copy = store.clone();
-            thread::spawn(move || supervise(&copy));
+            for index in 0..workers {
+                let copy = store.clone();
+                thread::spawn(move || supervise(&copy, index));
+            }
         }
         println!(
             "GitFab • http://{} • {:?}",
@@ -462,6 +479,8 @@ async fn state(cx: &Cx) -> Result<Json<Value>> {
         let module_view=detail.as_ref().map(|s|store.module_view(s,revision.is_some(),activity.as_ref())
             .unwrap_or_else(|_|json!({"verified":false})));
         let nodes=if monitor {store.nodes(replay)}else{Value::Null};
+        let fleet=detail.as_ref().filter(|_|monitor).map(|s|store.fleet_view(&s.run,replay)
+            .unwrap_or_else(|_|json!({"verified":false})));
         if replay && let Some(s)=&detail{
             let r=&s.run;
             list=vec![json!({"id":r.id,"project":r.project.id,"title":r.project.title,
@@ -486,9 +505,9 @@ async fn state(cx: &Cx) -> Result<Json<Value>> {
             })
         } else {detail.as_ref().map(|s|json!(s))};
         let h=store.config.hagency.as_ref();
-        Ok(json!({"module_view":module_view,"activity":activity,"nodes":nodes,"projects":store.config.projects,"mode":store.config.mode,"owner":store.config.owner,"worker":if replay{None}else{store.setting("worker")?},
+        Ok(json!({"fleet":fleet,"module_view":module_view,"activity":activity,"nodes":nodes,"projects":store.config.projects,"mode":store.config.mode,"owner":store.config.owner,"worker":if replay{None}else{store.setting("worker")?},
             "matrix":if h.is_some()&&!replay{store.setting("matrix")?}else{None},"coordinator":h.map(|c|&c.coordinator),
-            "agents":store.config.agents(),"ui_only":store.config.ui_only(),"orders":crate::orders::briefs()?,
+            "agents":store.config.agents(),"review_room":store.config.review_room(),"ui_only":store.config.ui_only(),"orders":crate::orders::briefs()?,
             "delivery_checks":checks,"showcase":store.observer(),
             "native_demo":store.config.mode==crate::Mode::Rehearsal && std::env::var("GITFAB_NATIVE_DEMO").as_deref()==Ok("1"),
             "space":h.and_then(|c|c.space.as_ref()),"hagency_project":h.map(|c| &c.project),
@@ -641,12 +660,17 @@ fn artifacts(path: &Path) -> anyhow::Result<Vec<String>> {
     files.sort();
     Ok(files)
 }
-fn observations(store: &Store, id: &str, revision: u32, handoff: &Value) -> anyhow::Result<Value> {
+// Resolve the matching record before verifying it with the index and archive.
+fn stored_observations(
+    store: &Store,
+    id: &str,
+    revision: u32,
+    handoff: &Value,
+) -> anyhow::Result<Value> {
     let Some(value) = store.setting(&format!("{id}-v{revision}-anchors"))? else {
         return Ok(Value::Null);
     };
     let observations: Value = serde_json::from_str(&value)?;
-    crate::handoff::validate_anchors(&observations, &handoff["index"], &store.home.join("keys"))?;
     ensure!(
         observations["run"] == id
             && observations["revision"] == revision
@@ -674,13 +698,14 @@ async fn evidence(cx: &Cx) -> Result<Json<Value>> {
         let mut provenance=Value::Null;
         let mut anchors=Value::Null;
         let verify=||->anyhow::Result<(Value,Value,Value)> {
-            let verified=if let Some(ref item)=handoff{
+            let (verified, observation)=if let Some(ref item)=handoff{
                 let archive=crate::bundle::archive(&store,&id)?;
-                let report=crate::handoff::verify(&item["index"],&store.home.join("keys"),&archive)?;
+                let observed=stored_observations(&store,&id,snap.run.version,item)?;
+                let record=(!observed.is_null()).then_some(&observed);
+                let (report,_)=crate::handoff::verified_contents(&item["index"],&store.home.join("keys"),&archive,record)?;
                 ensure!(report["run"]==id && item["index"]["revision"]==snap.run.version,"different run revision");
-                report
-            }else { crate::bundle::inspect(&store,&id)? };
-            let observation=if let Some(ref item)=handoff{observations(&store,&id,snap.run.version,item)?}else{Value::Null};
+                (report,observed)
+            }else { (crate::bundle::inspect(&store,&id)?, Value::Null) };
             let bytes=crate::bundle::bytes(&dir.join(format!("tests-{}.json",snap.run.round)))?;
             ensure!(snap.run.build.as_ref().is_some_and(|b| b.report_digest==gitfab_events::canonical::sha256(&bytes)),"test report changed");
             let t:Value=serde_json::from_slice(&bytes)?;
@@ -764,14 +789,22 @@ async fn artifact(cx: &Cx) -> Result<Response> {
             "handoff.json" | "matrix-anchors.json" => {
                 let item = crate::handoff::readback(&store, &id, r.version)?
                     .ok_or_else(|| anyhow::anyhow!("missing handoff"))?;
-                let _ = crate::handoff::download(&store, &id, r.version)?;
-                let result = if file == "matrix-anchors.json" {
-                    observations(&store, &id, r.version, &item)?
-                } else {
-                    item["index"].clone()
-                };
-                ensure!(!result.is_null(), "no observation");
-                return Ok(serde_json::to_vec_pretty(&result)?);
+                let observation = (file == "matrix-anchors.json")
+                    .then(|| stored_observations(&store, &id, r.version, &item))
+                    .transpose()?;
+                ensure!(
+                    !observation.as_ref().is_some_and(Value::is_null),
+                    "no observation"
+                );
+                crate::handoff::checked_download(
+                    &store,
+                    &id,
+                    r.version,
+                    &item["index"],
+                    observation.as_ref(),
+                )?;
+                let result = observation.as_ref().unwrap_or(&item["index"]);
+                return Ok(serde_json::to_vec_pretty(result)?);
             }
             "workshop.pub" | "runner.pub" => store.home.join("keys").join(&file),
             "events.jsonl" | "context.jsonl" => store.home.join("memory").join(r.id).join(&file),

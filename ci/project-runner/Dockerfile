@@ -1,6 +1,7 @@
-# Trusted toolchain only. The build context must contain just this file and
-# the checked archives. Project source is mounted read-only at run time.
-FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS tools
+# Only this file, verify-tools.sh and the checked archives belong in the context.
+# The pinned assurance bundle requires glibc >= 2.39. Project source stays outside.
+FROM rust:1.99.0-trixie@sha256:d3ba1ad5d5b5a180ca8428b4fab8543a1b3933b32a8a7ad90a7ebbaf5497203a AS base
+FROM base AS tools
 COPY *.tar.xz /archives/
 RUN --network=none set -eu; cd /archives; \
     printf '%s\n' \
@@ -17,18 +18,18 @@ RUN --network=none set -eu; cd /archives; \
     done; \
     chmod -R a+rX /opt/tools /opt/rust
 
-FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6
+FROM base
 COPY --from=tools /opt/tools /opt/tools
 COPY --from=tools /opt/rust /opt/rust
+COPY --chmod=0555 verify-tools.sh /usr/local/bin/gitfab-check-tools
 ENV PATH="/opt/tools/bin:/opt/rust/bin:/usr/bin:/bin" \
     HOME=/tmp/home CARGO_HOME=/tmp/cargo CARGO_NET_OFFLINE=true \
     CARGO_TARGET_DIR=/tmp/build CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
     CARGO_BUILD_JOBS=2 CARGO_TERM_COLOR=never
 RUN --network=none mkdir -p /src/.agent-spec /.cargo && \
     printf '%s\n' '[source.crates-io]' 'replace-with = "offline"' '[source.offline]' \
-    'directory = "/opt/tools/vendor"' > /.cargo/config.toml && \
-    rustc --version | grep -F 'rustc 1.100.0 ' && \
-    test "$(agent-spec --version)" = 'agent-spec 2.0.0'
+    'directory = "/opt/tools/vendor"' > /.cargo/config.toml
 WORKDIR /src
 USER 65534:65534
+RUN --network=none /usr/local/bin/gitfab-check-tools
 ENTRYPOINT ["/bin/bash","-euo","pipefail","-c"]

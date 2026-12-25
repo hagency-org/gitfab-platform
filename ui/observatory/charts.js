@@ -138,9 +138,11 @@ function chart(host, metric, series) {
   const guide = svg("line", { x1: 443, x2: 443, y1: 5, y2: 85, class: "guide" });
   const mark = svg("circle", { cx: 443, cy: y(last.value), r: 4, class: "mark" });
   svgRoot.append(guide, mark);
-  let current = series.length - 1;
+  let current = -1;
   const show = (i) => {
-    current = Math.min(Math.max(0, i), series.length - 1);
+    const next = Math.min(Math.max(0, i), series.length - 1);
+    if (next === current) return;
+    current = next;
     const r = series[current];
     guide.setAttribute("x1", x(current));
     guide.setAttribute("x2", x(current));
@@ -161,11 +163,16 @@ function chart(host, metric, series) {
   plot.setAttribute("aria-label", METRICS[metric] + "，用左右键查看每日观测");
   plot.setAttribute("aria-valuemin", 1);
   plot.setAttribute("aria-valuemax", series.length);
-  plot.onpointermove = (e) => {
+  const select = (e) => {
     const box = plot.getBoundingClientRect();
-    show(Math.round(((e.clientX - box.left) / box.width) * (series.length - 1)));
+    if (box.width > 0)
+      show(Math.round(((e.clientX - box.left) / box.width) * (series.length - 1)));
   };
-  plot.onpointerleave = () => show(series.length - 1);
+  plot.onpointermove = select;
+  plot.onpointerdown = select;
+  plot.onpointerleave = (e) => {
+    if (e.pointerType !== "touch") show(series.length - 1);
+  };
   plot.onkeydown = (e) => {
     const jump = {
       ArrowLeft: current - 1,

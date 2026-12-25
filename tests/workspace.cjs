@@ -23,6 +23,16 @@ vm.runInContext(
 const { taskState, projectStatus } = context;
 
 const id = "DEMO-01";
+const compute = {verified: true, project: id, online: 1, totals: {opening: 50, earned: 3, available: 39,
+  reserved: 10, charged: 4, released: 6, authorized: 20, pending_receipts: 1, model_tokens: 67, difference: 0}};
+assert.equal(context.validCompute(compute, id, null), true);
+assert.equal(context.validCompute(compute, "DEMO-04", null), false);
+assert.equal(context.validCompute(compute, id, {revision: 5}), false);
+const previous = {...compute, historical: true, revision: 5};
+assert.equal(context.validCompute(previous, id, {revision: 5}), false);
+delete previous.online;
+assert.equal(context.validCompute(previous, id, {revision: 5}), true);
+assert.equal(context.validCompute({...previous, totals: {...previous.totals, available: 100}}, id, {revision:5}), false);
 const item = { id, base: { sha: "base", image: "base-image", tag: "v1" } };
 const status = { items: [{ ...item.base, id, state: "matched" }] };
 assert.equal(projectStatus(status, item, 1).state, "matched");

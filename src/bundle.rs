@@ -21,6 +21,9 @@ const LIMIT: usize = 64 * 1024 * 1024;
 const FORMAT: &str = "gitfab.evidence.v1";
 pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 
+#[cfg(test)]
+mod tests;
+
 fn check_name(name: &str) -> Result<()> {
     ensure!(
         !name.starts_with('.')
@@ -142,7 +145,50 @@ fn check_ledger(files: &Files, run: &Run, events: &str) -> Result<Value> {
     Ok(summary)
 }
 
-fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
+fn check_context(now: &Run, run: &Run, n: u32) -> Result<()> {
+    ensure!(
+        now.id == run.id
+            && now.version == n
+            && now.mode == run.mode
+            && now.order == run.order
+            && now.input == run.input
+            && now.project == run.project,
+        "context changed at revision {n}"
+    );
+    ensure!(
+        now.spec.digest == digest(&(&now.id, &now.project, now.spec.revision, &now.spec.body))?,
+        "Spec digest mismatch"
+    );
+    let order = run.order.as_ref();
+    now.check_order(
+        order.map(|o| &o.agents),
+        order.and_then(|o| o.review_room.as_deref()),
+    )?;
+    Ok(())
+}
+
+// Only the signed task/memory pair determines which action happened at a
+// revision. In particular a snapshot must not hide a published change as
+// an internal readback, even if the observation list omits the same change.
+fn check_event_row(row: &Value, revision: u32, task: &Value, memory: &Value) -> Result<()> {
+    ensure!(
+        row["revision"] == revision
+            && row["event_id"] == task["event_id"]
+            && row["action"] == memory["action"]
+            && row["delta"] == memory["token_delta"]
+            && row["phase"] == task["phase"]
+            && row["status"] == task["status"]
+            && row["at"] == task["timestamp"]
+            && row["actor"] == task["actor_id"]
+            && row["digest"] == task["signature"]["payload_digest"]
+            && row["signature"] == task["signature"]["signature_base64"]
+            && row["key_event"] == json!(schema::key_event_type(task)),
+        "task event index differs from signed history at revision {revision}"
+    );
+    Ok(())
+}
+
+fn check_history(files: &Files, run: &Run, ring: &Keyring, history: &[Value]) -> Result<Value> {
     let events = std::str::from_utf8(get(files, "events.jsonl")?)?;
     let context = std::str::from_utf8(get(files, "context.jsonl")?)?;
     let summary = check_ledger(files, run, events)?;
@@ -159,20 +205,12 @@ fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
         n += 1;
         let state: Value = serde_json::from_str(line)?;
         let now: Run = serde_json::from_value(state["state"].clone())?;
-        ensure!(
-            now.id == run.id
-                && now.version == n
-                && now.mode == run.mode
-                && now.order == run.order
-                && now.input == run.input
-                && now.project == run.project,
-            "context changed at revision {n}"
-        );
-        ensure!(
-            now.spec.digest == digest(&(&now.id, &now.project, now.spec.revision, &now.spec.body))?,
-            "Spec digest mismatch"
-        );
-        now.check_order(run.order.as_ref().map(|o| &o.agents))?;
+        check_context(&now, run, n)?;
+        if let Some(observation) = state["operation"].get("browser_check") {
+            let evidence: crate::production::recheck::Evidence =
+                serde_json::from_value(observation.clone())?;
+            evidence.verify_report(get(files, &format!("tests-{}.json", evidence.round()))?)?;
+        }
         let output = digest(&state)?;
         let t = iter.next().context("missing task event")?;
         let m = iter.next().context("missing memory event")?;
@@ -188,6 +226,8 @@ fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
                 && t["project_id"] == run.project.id
                 && m["project"] == run.project.id
                 && t["spec_ref"] == now.spec.digest
+                && t["spec_revision"] == now.spec.revision
+                && t["matrix_room_id"] == run.input.room
                 && t["matrix_thread_event_id"] == run.input.root
                 && m["spec"] == now.spec.digest
                 && t["phase"] == m["module"]
@@ -203,6 +243,10 @@ fn check_history(files: &Files, run: &Run, ring: &Keyring) -> Result<Value> {
                 "chain failed at revision {n}"
             );
         }
+        let entry = history
+            .get((n - 1) as usize)
+            .context("missing task revision")?;
+        check_event_row(entry, n, t, m)?;
         let actor = t["actor_id"].as_str().context("actor")?;
         let mut batch = vec![t, m];
         if let Some(event) = schema::key_event_type(t) {
@@ -376,7 +420,7 @@ pub(crate) fn check_source(archive: &[u8], run: &Run, tests: &Value) -> Result<(
     Ok(())
 }
 
-fn check_readback(run: &Run, snapshot: &Value) -> Result<()> {
+fn check_readback<'a>(run: &Run, snapshot: &'a Value) -> Result<&'a [Value]> {
     let history = snapshot["events"]
         .as_array()
         .context("task event index missing")?;
@@ -392,7 +436,7 @@ fn check_readback(run: &Run, snapshot: &Value) -> Result<()> {
             "missing Hagency readback"
         );
     }
-    Ok(())
+    Ok(history)
 }
 
 fn count_cases(tests: &Value) -> Result<u64> {
@@ -468,8 +512,8 @@ fn verify_files(files: &Files, keys: &Path) -> Result<Value> {
             && matches!(run.stage, Stage::Complete | Stage::RolledBack),
         "incomplete run"
     );
-    let summary = check_history(files, &run, &workshop)?;
-    check_readback(&run, &snapshot)?;
+    let history = check_readback(&run, &snapshot)?;
+    let summary = check_history(files, &run, &workshop, history)?;
     let b = run.build.as_ref().context("no build")?;
     let review = run.review.as_ref().context("no review")?;
     let release = run.release.as_ref().context("no release")?;
@@ -732,4 +776,41 @@ pub fn export(store: &Store, id: &str, path: &Path) -> Result<Value> {
     out.write_all(&data)?;
     out.sync_all()?;
     Ok(report)
+}
+
+/// Bind an additional deployment target to a verified, currently healthy production release.
+///
+/// # Errors
+/// Rejects non-production, rolled-back, unapproved, unsigned or inconsistent archives.
+pub fn target_proof(archive: &Path, keys: &Path, publisher: &Path) -> Result<Value> {
+    let data = bytes(archive)?;
+    let (_, files) = verified_contents(&data, keys)?;
+    let r: Run = serde_json::from_value(read(&files, "task.json")?["run"].clone())?;
+    let build = r.build.as_ref().context("no build")?;
+    let release = r.release.as_ref().context("no release")?;
+    let live = r.current_deployment().context("no deployment")?;
+    ensure!(
+        r.mode == Mode::Live
+            && r.project.production.is_some()
+            && r.stage == Stage::Complete
+            && r.input.matrix
+            && r.order.is_some()
+            && live.healthy
+            && live.tag == release.tag
+            && live.sha == build.sha
+            && live.image_ref.contains("@sha256:")
+            && publisher.symlink_metadata()?.is_file(),
+        "requires a healthy and fully verified production release"
+    );
+    let key = gitfab_events::sign::Key::load(publisher, "publisher")?;
+    for name in ["workshop.pub", "runner.pub"] {
+        ensure!(
+            std::str::from_utf8(&bytes(&keys.join(name))?)?.trim() != key.public_base64(),
+            "publication must use an independent key"
+        );
+    }
+    Ok(key.sign(&json!({"schema_version":"gitfab.target-release.v1","project":r.project.id,
+        "task":r.id,"spec":r.spec.digest,"tag":release.tag,"sha":build.sha,"report":build.report_digest,
+        "release":release.archive_digest,"archive":canonical::sha256(&data),"source_sbom":live.sbom_digest,
+        "image":live.image_ref}),"keys/publisher.pub")?)
 }

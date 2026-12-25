@@ -279,7 +279,8 @@ footer {
   border-left: 1px solid var(--line);
   padding: 1px clamp(19px, 2.85vw, 46px);
 }
-.overview > div:first-child {
+.overview > div:first-child,
+.overview > div[hidden] + div {
   padding-left: 0;
   border: 0;
 }
@@ -305,6 +306,16 @@ footer {
   font-weight: 450;
   letter-spacing: 0;
   margin-left: 4px;
+}
+.workshop-state:not([hidden]) {
+  display: block;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.45;
+}
+.project-work .workshop-state {
+  width: fit-content;
+  margin: 2px 0;
 }
 .good {
   color: var(--good);
@@ -763,7 +774,7 @@ footer {
     width: 100%;
   }
   .overview > div {
-    width: 33%;
+    flex: 1;
     padding-left: 22px;
   }
   .overview strong {
@@ -845,6 +856,13 @@ footer {
   }
   .overview > div {
     padding: 0 11px;
+  }
+  .overview:has(#completed:not([hidden])) > div {
+    padding-inline: 4px;
+  }
+  .overview > div span {
+    line-height: 1.35;
+    text-wrap: balance;
   }
   .project button { font-size: 14px; min-height: 32px; }
   .cols {

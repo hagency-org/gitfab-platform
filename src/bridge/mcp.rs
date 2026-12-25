@@ -34,7 +34,7 @@ fn binding(home: &Path) -> Result<String> {
 impl Monitor {
     fn open(home: &Path, run: Option<String>) -> Result<Self> {
         let pinned = binding(home)?;
-        let store = Store::monitor(home)?;
+        let store = Store::open_read_only(home)?;
         let config = &store.config;
         ensure!(
             config.mode == Mode::Live
@@ -74,8 +74,14 @@ impl Monitor {
         let result = match (name, self.run.as_deref()) {
             (SPACE, _) => {
                 let data = bridge.access()?;
-                json!({"schema":"gitfab.mcp-space.v1","at":data["at"],
-                    "production":data["production"],"rooms":data["rooms"]})
+                let mut summary = json!({"schema":"gitfab.mcp-space.v1","at":data["at"],
+                    "production":data["production"],"rooms":data["rooms"]});
+                // A separate review channel can be ready with no same-room pair.
+                if let Some(route) = data.get("reviewRoute") {
+                    let ready = route["ready"].as_bool().context("invalid review route")?;
+                    summary["reviewRoute"] = json!({"ready":ready});
+                }
+                summary
             }
             (TASK, Some(id)) => bridge.monitor_task(id)?,
             _ => anyhow::bail!("unavailable"),
@@ -90,7 +96,7 @@ impl Monitor {
     fn tools(&self) -> Vec<Tool> {
         let mut tools = vec![tool(
             SPACE,
-            "Recheck aggregate candidate counts for the configured Hagency Space. Counts do not grant access or approve work.",
+            "Recheck room counts and any configured review route in the Hagency Space. Readiness does not grant access or approve work.",
         )];
         if self.run.is_some() {
             tools.push(tool(
@@ -128,12 +134,12 @@ impl Bridge {
                 && is_digest(&r.spec.digest),
             "not a settled Space order"
         );
-        r.check_order(self.h.agents.as_ref())?;
+        r.check_order(self.h.agents.as_ref(), self.h.review_room.as_deref())?;
         r.check_modules()?;
         self.store.verify(id)?;
         self.check()?;
         let mut origin = self.authorized_origin(&r.input.room)?;
-        origin.roster()?;
+        self.verify_team(&mut origin)?;
         origin.check_assignment_approval(r)?;
         origin.verify_modules(r, parent)?;
         let latest = self.store.snapshot(id)?;

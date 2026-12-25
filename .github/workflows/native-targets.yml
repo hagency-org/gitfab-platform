@@ -1,0 +1,64 @@
+name: Native deployment targets
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/native-targets.yml'
+      - 'crates/gitfab-runner/**'
+      - 'crates/gitfab-events/**'
+      - 'tests/targets.rs'
+      - 'tests/browser_host.py'
+      - 'tests/browser_matrix.py'
+      - 'tests/browser_matrix.js'
+      - 'ui/delivery/**'
+      - 'ui/observatory/**'
+      - 'tests/fixtures/target_probe.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+permissions:
+  contents: read
+
+jobs:
+  native-host:
+    name: CPU probe on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Exercise Intel macOS here. Apple Silicon and Metal require separate device receipts.
+        os: [windows-latest, ubuntu-latest, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Identify the native host and repository toolchain
+        run: rustc -vV
+      - name: Test real process startup, recovery, locking and signed receipts
+        run: cargo test --locked -p gitfab-runner --features host-qualification --test target-host -- --test-threads=1
+      - name: Render both interfaces in Safari on the disposable macOS guest
+        if: runner.os == 'macOS'
+        run: python3 -X utf8 -B tests/browser_host.py Safari
+      - name: Render both interfaces with isolated layout samples in Windows browsers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $roots = @($env:ProgramFiles, [Environment]::GetFolderPath('ProgramFilesX86')) | Where-Object { $_ } | Select-Object -Unique
+          $browsers = @{
+            Chrome = 'Google\Chrome\Application\chrome.exe'
+            Edge = 'Microsoft\Edge\Application\msedge.exe'
+            Firefox = 'Mozilla Firefox\firefox.exe'
+          }
+          $failures = @()
+          foreach ($name in $browsers.Keys) {
+            $exe = $roots | ForEach-Object { Join-Path $_ $browsers[$name] } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+            if (!$exe) {
+              $failures += "$name missing"
+              continue
+            }
+            python -X utf8 -B tests/browser_host.py $name $exe
+            if ($LASTEXITCODE -ne 0) {
+              $failures += "$name layout"
+            }
+          }
+          if ($failures.Count) { throw ($failures -join ', ') }

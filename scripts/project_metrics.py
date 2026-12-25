@@ -16,6 +16,12 @@ API = {
     "gitcode": "https://api.gitcode.com/api/v5/repos/",
     "gitee": "https://gitee.com/api/v5/repos/",
 }
+# Each API has its own credentials. Git fetches and published snapshots never use them.
+API_AUTH = {
+    "github": ("GITHUB_TOKEN", "Bearer"),
+    "gitcode": ("ATOMGIT_TOKEN", "Bearer"),
+    "gitee": ("GITEE_TOKEN", "token"),
+}
 DOMAINS = {"github": "github.com", "gitcode": "gitcode.com", "gitee": "gitee.com"}
 WINDOW = 90
 SHA = re.compile("[0-9a-f]{40}")
@@ -81,10 +87,12 @@ class Remote:
         if args:
             url += "?" + urllib.parse.urlencode(args)
         headers = {"Accept": "application/json", "User-Agent": "GitFab-Observatory/1.0"}
-        token_name = {"github": "GITHUB_TOKEN", "gitcode": "ATOMGIT_TOKEN"}.get(self.host)
-        if token_name and os.getenv(token_name):
-            headers["Authorization"] = "Bearer " + os.environ[token_name]
         request = urllib.request.Request(url, headers=headers)
+        variable, scheme = API_AUTH[self.host]
+        token = os.getenv(variable)
+        if token:
+            check(re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) is not None)
+            request.add_unredirected_header("Authorization", f"{scheme} {token}")
         # All paths and hosts are constructed above. Link headers supply counts, never another request URL.
         with self.opener.open(request, timeout=15) as response:
             raw = response.read(6_000_001)
@@ -287,6 +295,21 @@ def history(root, source, meta, prior, now):
     return {**info, "branch": branch, "cursor": head, "mode": "incremental" if forward else "rebuilt"}
 
 
+def limited(error):
+    if error.code != 403:
+        return error.code == 429
+    headers = error.headers or {}
+    if headers.get("Retry-After") or headers.get("X-RateLimit-Remaining") == "0":
+        return True
+    try:
+        # A few providers return plain text instead of a Retry-After header.
+        # Never save provider error bodies or send them to the browser.
+        message = error.read(2048).lower()
+    except OSError:
+        return False
+    return b"rate limit exceeded" in message
+
+
 def sample(source, cache, root, now, *, client=Remote, load=history):
     try:
         meta = client(source).measure()
@@ -320,7 +343,7 @@ def sample(source, cache, root, now, *, client=Remote, load=history):
     except urllib.error.HTTPError as e:
         issue = (
             "rate"
-            if e.code == 429
+            if limited(e)
             else "access"
             if e.code in (401, 403)
             else "missing"

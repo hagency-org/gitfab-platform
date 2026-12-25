@@ -188,7 +188,7 @@ impl Bridge {
     /// only while publishing that revision cannot protect the dispatch.
     pub(crate) fn before_work(&mut self, r: &Run, job: crate::domain::Job) -> Result<()> {
         use crate::domain::Job;
-        r.check_order(self.h.agents.as_ref())?;
+        r.check_order(self.h.agents.as_ref(), self.h.review_room.as_deref())?;
         r.check_modules()?;
         let snapshot = self.store.snapshot(&r.id)?;
         ensure!(
@@ -203,7 +203,9 @@ impl Bridge {
         self.check()?;
         let mut source = self.authorized_origin(&r.input.room)?;
         if matches!(job, Job::Execute | Job::Review) {
-            source.roster()?;
+            self.verify_team(&mut source)?;
+        } else if matches!(job, Job::Release | Job::Deploy | Job::Restore) {
+            self.review_binding(r)?;
         }
         source
             .check_assignment_approval(r)

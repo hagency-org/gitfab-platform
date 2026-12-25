@@ -82,3 +82,5 @@ cargo run --quiet --locked --manifest-path demos/DEMO-05/Cargo.toml -- \
 ```
 
 固定样例使用自身公钥。相同 ID、相同内容只算一次。冲突、签名变更或浮点数都要失败。正式项目的事件应使用该批次的受信公钥。`./acceptance/verify-ledger.sh DEMO-05` 还会用已部署的账本程序交叉验证，并在临时副本上注入重复和篡改。演示 Token 不表示真实模型费用或经济结算。
+
+复算前四个项目的已批准签名记录，参见[上游输入清单和离线对账](ledger-input.md)。

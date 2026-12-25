@@ -1,4 +1,5 @@
-//! Serial supervisor. Never start work from a rendered page or a WebSocket connection.
+//! Bounded supervisor. Never start work from a rendered page or a WebSocket connection.
+mod slots;
 use crate::{
     Mode,
     domain::{Action, Deployment, Job, Run, Stage},
@@ -39,6 +40,33 @@ pub(crate) fn root() -> Result<PathBuf> {
         .map(Path::to_path_buf)
         .context("set GITFAB_ROOT to the installed workshop directory")
 }
+
+fn parse_review(run: &Run, dir: &Path, bytes: &[u8]) -> Result<crate::domain::Review> {
+    let review: crate::domain::Review = serde_json::from_slice(bytes)?;
+    if let Some(check) = &review.gitcode_check {
+        ensure!(
+            run.project
+                .production
+                .as_ref()
+                .is_some_and(|p| p.linux() == check.is_linux())
+                && run.project.backend == "gitcode"
+                && review
+                    .platform_review
+                    .as_ref()
+                    .is_some_and(|s| check.review_matches(s)),
+            "unexpected GitCode evidence"
+        );
+        let report = fs::read(dir.join(format!("tests-{}.json", run.round)))?;
+        ensure!(
+            sha256(&report) == review.report_digest,
+            "reviewed report changed"
+        );
+        let tests: Value = serde_json::from_slice(&report)?;
+        check.bind_receipt(&tests["project_ci"])?;
+    }
+    Ok(review)
+}
+
 fn parse_result(store: &Store, run: &Run, job: Job, bytes: &[u8]) -> Result<Action> {
     let dir = store.home.join("artifacts").join(&run.id);
     Ok(match job {
@@ -62,23 +90,7 @@ fn parse_result(store: &Store, run: &Run, job: Job, bytes: &[u8]) -> Result<Acti
             }
             Action::Built(b)
         }
-        Job::Review => {
-            let review: crate::domain::Review = serde_json::from_slice(bytes)?;
-            if let Some(check) = &review.gitcode_check {
-                ensure!(
-                    run.project.production.is_some() && run.project.backend == "gitcode",
-                    "unexpected GitCode evidence"
-                );
-                let report = fs::read(dir.join(format!("tests-{}.json", run.round)))?;
-                ensure!(
-                    sha256(&report) == review.report_digest,
-                    "reviewed report changed"
-                );
-                let tests: Value = serde_json::from_slice(&report)?;
-                check.bind_receipt(&tests["project_ci"])?;
-            }
-            Action::Reviewed(review)
-        }
+        Job::Review => Action::Reviewed(parse_review(run, &dir, bytes)?),
         Job::Release => {
             let r: crate::domain::Release = serde_json::from_slice(bytes)?;
             ensure!(
@@ -182,6 +194,12 @@ fn run_adapter(store: &Store, run: &Run, job: Job) -> Result<Action> {
             "room_readback" => "独立成员无法核对原派工消息",
             "room_approval" => "无法回读原需求、确认卡或审批回复，已停止派工",
             "room_reply" => "Agent 回复格式、版本或身份不匹配，请核对派工讨论串",
+            "edit_protected" => {
+                "实现补丁包含只读或未授权文件，整批未写入。请核对允许修改的文件后再恢复实现。"
+            }
+            "edit_conflict" => {
+                "补丁找不到唯一匹配的原文，整批未写入。请核对当前文件与派工版本后再恢复实现。"
+            }
             "ui_scope" => "提案超出 UI 任务允许的文件范围或缺少测试",
             "ui_drift" => "UI 提案或测试报告已经变更",
             "ui_tools" => "执行端缺少 UI 语法检查工具 Node 或 rustfmt",
@@ -271,18 +289,43 @@ fn actor(job: Job, mode: Mode) -> &'static str {
 
 /// A changed binding holds just its own order. Leave its revision untouched
 /// and check the next eligible project before reporting an idle queue error.
+#[cfg(test)]
 pub(crate) fn next_ready(store: &Store) -> Result<Option<Run>> {
+    Ok(claim(store)?.map(|(r, _)| r))
+}
+
+pub(crate) fn parallelism() -> Result<usize> {
+    let raw = std::env::var_os("GITFAB_PARALLELISM");
+    slots::limit(
+        raw.as_ref()
+            .map(|s| s.to_str().context("invalid GITFAB_PARALLELISM"))
+            .transpose()?,
+    )
+}
+
+fn claim(store: &Store) -> Result<Option<(Run, slots::Reservation)>> {
     let mut blocked = None;
     for r in store.runs()?.into_iter().rev() {
-        if store.pending(&r.id)? {
+        if r.stage != Stage::Reporting && r.stage.job().is_none() {
+            continue;
+        }
+        let Some(slot) = slots::reserve(&store.home, &r.project)? else {
+            continue;
+        };
+        // Re-read AFTER reserving. Idempotent action retries must not repeat side effects.
+        if store.run(&r.id)?.version != r.version || store.pending(&r.id)? {
             continue;
         }
         if r.stage == Stage::Reporting {
-            return Ok(Some(r));
+            return Ok(Some((r, slot)));
         }
         let Some(job) = r.stage.job() else {
             continue;
         };
+        if let Err(error) = store.route_ready(&r, job) {
+            blocked = Some(error.context("等待签名、资源或计量核验"));
+            continue;
+        }
         if r.project.production.is_some()
             && matches!(job, Job::Execute | Job::Review | Job::Release | Job::Deploy)
         {
@@ -294,7 +337,7 @@ pub(crate) fn next_ready(store: &Store) -> Result<Option<Run>> {
                 continue;
             }
         }
-        return Ok(Some(r));
+        return Ok(Some((r, slot)));
     }
     if let Some(error) = blocked {
         return Err(error);
@@ -302,12 +345,12 @@ pub(crate) fn next_ready(store: &Store) -> Result<Option<Run>> {
     Ok(None)
 }
 
-/// Execute at most one authorized step of the serial workflow.
+/// Execute at most one authorized step, keeping its project, repository and port reserved.
 ///
 /// # Errors
 /// Returns an error when the next step cannot be selected, started or persisted.
 pub fn work_one(store: &Store) -> Result<Option<Value>> {
-    let Some(r) = next_ready(store)? else {
+    let Some((r, _reservation)) = claim(store)? else {
         return Ok(None);
     };
     if r.stage == Stage::Reporting {

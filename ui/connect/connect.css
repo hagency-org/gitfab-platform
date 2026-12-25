@@ -276,6 +276,15 @@ label {
 #teamInfo {
   font-size: 13px;
 }
+#routeInfo {
+  overflow-wrap: anywhere;
+  padding: 10px 12px;
+  border-left: 3px solid #5165c2;
+  background: #f0f3ff;
+}
+#teamInfo {
+  margin-top: 10px;
+}
 .split {
   margin-top: 15px;
 }

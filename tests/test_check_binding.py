@@ -139,6 +139,20 @@ class Receipt(production_case.Checkout):
 
 
 class Lifecycle(unittest.TestCase):
+    def test_changed_target_returns_supervisor_feedback_before_review(self):
+        with worker(2, backend="github") as w:
+            build(w)
+            record = {"head": COMMIT, "target": "c" * 40, "conflicts": ["src/main.rs"]}
+            with (patch.object(checks, "confirm") as ci,
+                  patch.object(job, "target_plan", return_value=record) as plan,
+                  patch.object(job, "adapter", side_effect=AssertionError("premature reviewer"))):
+                item = job.review()
+            self.assertEqual(item["verdict"], "reject")
+            self.assertEqual(item["integration"], record)
+            self.assertNotIn("agent", item)
+            self.assertEqual(ci.call_count, 1)
+            plan.assert_called_once_with(COMMIT)
+
     def test_each_read_precedes_its_side_effect(self):
         with worker(2, backend="github") as w:
             change = build(w)
@@ -341,6 +355,126 @@ def delivery_run(commit, **overrides):
         },
         **overrides,
     )
+
+
+class GitCodeDiagnosis(ObservationCase):
+    def setUp(self):
+        super().setUp()
+        self.project["backend"] = "gitcode"
+        self.good = delivery_run(self.sha)
+        self.workflow = {
+            "file_path": self.good["file_path"],
+            "workflow_id": self.good["workflow_id"],
+            "name": "private workflow name",
+        }
+        self.workflow_list = {"total_count": 1, "workflows": [self.workflow]}
+        self.listing["pipeline_status"] = "passed"
+        self.set_runs(self.good)
+
+    def set_runs(self, *rows):
+        self.runs.update(total_count=len(rows), workflow_runs=list(rows))
+
+    def fetch(self, backend, repo, path):
+        if path == "/actions/workflows?per_page=100":
+            self.assertEqual((backend, repo), ("gitcode", self.slug))
+            self.calls.append(path)
+            return self.workflow_list
+        return super().fetch(backend, repo, path)
+
+    def diagnose(self):
+        return self.inspect(
+            self.root,
+            self.project,
+            3,
+            self.head,
+            self.ci,
+            production_case.IMAGE,
+            fetch=self.fetch,
+            diagnose_gitcode=True,
+        )
+
+    def test_missing_workflow_or_mismatched_path_cannot_approve(self):
+        self.set_runs()
+        self.listing["pipeline_status"] = None
+        self.assertEqual(self.diagnose()["reason"], "no_pr_runs")
+        self.workflow.update(file_path=".atomgit/workflows/delivery.yml")
+        self.assertEqual(self.diagnose()["reason"], "alternate_path")
+        self.workflow.update(file_path=".gitcode/workflows/other.yml")
+        self.assertEqual(self.diagnose()["reason"], "delivery_not_listed")
+        self.workflow_list.update(total_count=0, workflows=[])
+        result = self.diagnose()
+        self.assertEqual(result["reason"], "no_workflows")
+        self.assertEqual(result["workflows"], 0)
+        self.assertEqual(result["pr_runs"], 0)
+        self.assertIsNone(result["pipeline_status"])
+        self.assertNotIn("gitcode_check", result)
+
+    def test_trigger_head_and_latest_status(self):
+        for update, reason in (
+            ({"head_sha": "f" * 40}, "different_commit"),
+            ({"event": "Manual"}, "different_trigger"),
+            ({"file_path": ".atomgit/workflows/delivery.yml"}, "alternate_path"),
+            ({"head_branch": "wrong"}, "different_trigger"),
+            ({"run_number": True}, "ambiguous_runs"),
+            ({"status": "RUNNING"}, "running"),
+            ({"status": "FAILED"}, "not_completed"),
+            ({"status": "CANCELED"}, "not_completed"),
+        ):
+            with self.subTest(update=update):
+                self.set_runs(dict(self.good, **update))
+                self.assertEqual(self.diagnose()["reason"], reason)
+        self.set_runs(self.good, self.good)
+        self.assertEqual(self.diagnose()["reason"], "ambiguous_runs")
+        self.set_runs(
+            dict(self.good, status="FAILED", run_number=12, workflow_run_id="new"),
+            self.good,
+        )
+        self.assertEqual(self.diagnose()["reason"], "not_completed")
+        self.set_runs(self.good)
+        self.listing.update(pipeline_status="checking")
+        self.assertEqual(self.diagnose()["reason"], "aggregate_pending")
+        self.listing.update(pipeline_status="failed")
+        self.assertEqual(self.diagnose()["reason"], "aggregate_failed")
+        self.listing.update(pipeline_status="PrivateLabel")
+        result = self.diagnose()
+        self.assertEqual(result["reason"], "aggregate_pending")
+        self.assertEqual(result["pipeline_status"], "unknown")
+
+    def test_observation_is_separate_and_does_not_reveal_raw_responses(self):
+        self.set_runs(dict(self.good, actor="private actor", title="private title"))
+        before = self.collect("gitcode")
+        self.assertIn("gitcode_check", before)
+        self.assertFalse(any("workflows?" in x for x in self.calls))
+        self.calls.clear()
+        result = self.diagnose()
+        self.assertEqual(result["reason"], "matched")
+        self.assertEqual(result["schema"], "gitfab.gitcode-diagnosis.v1")
+        self.assertEqual(result["sha"], self.sha)
+        self.assertEqual(self.calls[0], self.calls[-1])
+        self.assertEqual(self.calls.count("/pulls/3"), 2)
+        self.assertEqual(self.calls.count("/actions/workflows?per_page=100"), 1)
+        for word in ("private", "gitcode_check", "receipt_digest", "workflow_run_id", "actor"):
+            self.assertNotIn(word, json.dumps(result))
+        again = self.collect("gitcode")
+        self.assertEqual(before["gitcode_check"], again["gitcode_check"])
+        self.assertNotIn("reason", again)
+
+    def test_bad_inputs_or_moving_pr_stop_the_diagnosis(self):
+        for count in (True, 2, 101):
+            with patch.dict(self.workflow_list, {"total_count": count}), self.assertRaises(ValueError):
+                self.diagnose()
+        with patch.dict(self.runs, {"total_count": 2}), self.assertRaises(ValueError):
+            self.diagnose()
+        self.calls.clear()
+        with patch.dict(self.ci, {"verified": False}), self.assertRaises(ValueError):
+            self.diagnose()
+        with patch.dict(self.project, {"backend": "github"}), self.assertRaises(ValueError):
+            self.diagnose()
+        self.assertEqual(self.calls, [])
+        self.move = True
+        with self.assertRaises(ValueError):
+            self.diagnose()
+        self.assertIn("/actions/workflows?per_page=100", self.calls)
 
 
 class GitCodeObservation(ObservationCase):

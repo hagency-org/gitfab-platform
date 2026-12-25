@@ -5,6 +5,7 @@ pub use gitcode::GitCodeCheck;
 pub(crate) mod increments;
 pub(crate) mod modules;
 pub(crate) mod preview;
+pub mod recheck;
 use crate::{
     Config, Mode, digest,
     domain::{Build, Review, Run, validate_text},
@@ -35,10 +36,24 @@ fn identifier(s: &str) -> bool {
 }
 
 impl Contract {
+    /// This choice is part of the pinned project and the Human-approved Spec.
+    /// Never infer it from an empty result or an unavailable API.
+    pub(crate) fn linux(&self) -> bool {
+        self.schema == "gitfab.project.gitcode-linux.v1"
+    }
+
+    pub(crate) fn validate_for(&self, project: &crate::Project) -> Result<()> {
+        ensure!(
+            !self.linux() || project.backend == "gitcode",
+            "the independent GitCode policy requires a GitCode repository"
+        );
+        self.validate(&project.id)
+    }
+
     pub(crate) fn validate(&self, project: &str) -> Result<()> {
         validate_text(&self.proposal, 3000)?;
         ensure!(
-            self.schema == "gitfab.project.v1"
+            (self.schema == "gitfab.project.v1" || self.linux())
                 && self.proposal.starts_with(&format!("# {project} · "))
                 && !self.proposal.contains('\r')
                 && sha256(self.proposal.as_bytes()) == self.proposal_digest
@@ -63,8 +78,13 @@ impl Contract {
         // Keep imported headings inside the goal, not in the milestone grammar.
         let fold = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let gate = increments::definition(id)?;
+        let policy = if self.linux() {
+            "\n\n由独立 Linux 节点执行测试。工坊核对同一提交的测试回执、GitCode PR 和审查状态，交给独立 Reviewer 审查。合入后再次核对。GitCode 未运行平台流水线。"
+        } else {
+            ""
+        };
         Ok(format!(
-            "{}\n\n项目提案（specs/next.md）\n{}\n\n提案摘要 {}\n受保护的源码与检查摘要 {}\n\n本次新增行为与自动验收\n{}\n对照测试摘要 {}\n\n在 Linux 隔离环境复验业务基线和本次改动。旧版必须能运行并缺少新增行为，新版必须通过原有和新增检查。合入目标分支并核对源码树后方可发布。",
+            "{}\n\n项目提案（specs/next.md）\n{}\n\n提案摘要 {}\n受保护的源码与检查摘要 {}\n\n本次新增行为与自动验收\n{}\n对照测试摘要 {}\n\n在 Linux 隔离环境复验业务基线和本次改动。旧版必须能运行并缺少新增行为，新版必须通过原有和新增检查。合入目标分支并核对源码树后方可发布。{policy}",
             fold(goal),
             self.proposal
                 .lines()
@@ -108,7 +128,7 @@ pub(crate) fn validate_profile(config: &Config) -> Result<()> {
         p.production
             .as_ref()
             .context("mixed production and legacy profiles")?
-            .validate(&p.id)?;
+            .validate_for(p)?;
         ensure!(
             repos.insert((&p.backend, p.repo.to_lowercase())),
             "duplicate production repository"
@@ -122,7 +142,7 @@ impl Run {
         let Some(contract) = &self.project.production else {
             return Ok(());
         };
-        contract.validate(&self.project.id)?;
+        contract.validate_for(&self.project)?;
         ensure!(
             self.mode == Mode::Live
                 && self.input.matrix
@@ -147,9 +167,9 @@ impl Run {
     }
 
     pub(crate) fn check_production_review(&self, build: &Build, review: &Review) -> Result<()> {
-        if self.project.production.is_none() {
+        let Some(contract) = &self.project.production else {
             return Ok(());
-        }
+        };
         self.check_production_approval(
             self.spec
                 .approved_by
@@ -164,14 +184,20 @@ impl Run {
         agent.check_actor(self, "implementer")?;
         match (self.project.backend.as_str(), review.gitcode_check.as_ref()) {
             ("gitcode", Some(check)) => {
+                ensure!(
+                    check.is_linux() == contract.linux()
+                        && check.review_matches(&build.platform_review),
+                    "check source or platform review changed"
+                );
                 check.reviewed(&self.project.repo, &self.project.branch, build)?;
             }
             ("github", None) => {}
             _ => anyhow::bail!("missing or mismatched platform evidence for review"),
         }
+        let expected = if contract.linux() { "none" } else { "success" };
         ensure!(
-            build.checks == "success"
-                && review.checks.as_deref() == Some("success")
+            build.checks == expected
+                && review.checks.as_deref() == Some(expected)
                 && matches!(build.platform_review.as_str(), "none" | "approved")
                 && review.platform_review.as_deref() == Some(&build.platform_review),
             "production requires successful checks and no unresolved review"
@@ -315,7 +341,7 @@ impl Run {
                 && link["baseline"] == self.project.baseline
                 && link["spec_digest"] == self.spec.digest
                 && link["report_digest"] == build.report_digest
-                && link["checks"] == "success"
+                && link["checks"] == build.checks
                 && matches!(link["review"].as_str(), Some("approved" | "none")),
             "release is not bound to the reviewed merge"
         );
@@ -330,15 +356,22 @@ impl Run {
             }
             "gitcode" => {
                 ensure!(link.get("github_check").is_none(), "wrong forge check");
-                self.review
+                let reviewed = self
+                    .review
                     .as_ref()
                     .and_then(|r| r.gitcode_check.as_ref())
-                    .context("missing GitCode review evidence")?
-                    .released(
-                        &link["gitcode_check"],
-                        pr["number"].as_u64().context("invalid PR")?,
-                        &tests["project_ci"],
-                    )?;
+                    .context("missing GitCode review evidence")?;
+                if reviewed.is_linux() {
+                    ensure!(
+                        link["gitcode_check"]["review"] == link["review"],
+                        "release review differs from the GitCode record"
+                    );
+                }
+                reviewed.released(
+                    &link["gitcode_check"],
+                    pr["number"].as_u64().context("invalid PR")?,
+                    &tests["project_ci"],
+                )?;
             }
             _ => anyhow::bail!("unsupported production forge"),
         }

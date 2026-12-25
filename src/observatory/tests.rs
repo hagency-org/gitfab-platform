@@ -235,6 +235,62 @@ fn cannot_publish_without_confirming_the_exact_current_spec() {
     assert!(published(home, "latest").is_err());
 }
 
+// @spec: workspace/names
+#[test]
+fn project_names_containing_source_ids_preserve_the_selected_mirrors() {
+    let scope = [
+        ("desktop", "Lab-Desktop", "github"),
+        ("server", "Lab-Server", "github"),
+        ("orbit-gh", "Orbit", "github"),
+        ("orbit-code", "Orbit", "gitcode"),
+        ("nova-code", "Nova", "gitcode"),
+        ("nova-gitee", "Nova", "gitee"),
+    ]
+    .map(|(id, name, host)| Source {
+        id: id.into(),
+        name: name.into(),
+        host: host.into(),
+        repo: format!("lab/{name}"),
+    });
+    // The editor emits whole projects, a platform filter, or exact IDs for mixed mirrors.
+    for (text, selected) in [
+        (
+            "生成 Lab-Server、Orbit、Nova 的运营大屏，近 14 天，连续 1 天无提交标红。",
+            &[1usize, 2, 3, 4, 5][..],
+        ),
+        (
+            "生成 Lab-Desktop 贡献者曲线，近 90 天，连续 14 天无提交标红。",
+            &[0],
+        ),
+        ("生成 Lab-Desktop、Orbit 在 GitHub 的运营大屏", &[0, 2]),
+        ("生成 Nova 看板", &[4, 5]),
+        ("生成 nova-gitee 看板", &[5]),
+        (
+            "生成 desktop、server、orbit-code、nova-code、nova-gitee 看板",
+            &[0, 1, 3, 4, 5],
+        ),
+    ] {
+        let plan = plan::parse(text, &scope).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let expected: Vec<_> = selected.iter().map(|&i| scope[i].clone()).collect();
+        assert_eq!(plan.sources, expected, "{text}");
+    }
+    let mut reversed = scope.clone();
+    reversed.reverse();
+    for text in [
+        "生成 lab/Nova 看板",
+        "生成 lab/Lab-Server 看板",
+        "生成 Lab-Desktop 在 Gitee 的看板",
+        "生成 Lab-Server、desktop 看板",
+        "生成 Other-Server 看板",
+        "生成 server、Orbit 看板",
+        "生成 Lab-Server 在 GitHub 和 Gitee 的看板",
+    ] {
+        for catalogue in [&scope, &reversed] {
+            assert!(plan::parse(text, catalogue).is_err(), "{text}");
+        }
+    }
+}
+
 // @spec: workspace/selection
 #[test]
 fn selected_sources_and_threshold_must_match_the_parsed_spec() {
@@ -285,4 +341,56 @@ fn selected_sources_and_threshold_must_match_the_parsed_spec() {
     );
     assert!(post(home, &tab, json!({"op":"publish","digest":draft["digest"]})).is_err());
     assert!(published(home, "latest").is_err());
+}
+
+// @spec: observatory/collectors
+#[test]
+fn each_collector_updates_only_its_own_signed_rows() {
+    let a = Lab::setup();
+    let b = Lab::setup();
+    let home = a.place.path();
+    let sources = &a.config["sources"];
+    let groups = json!([
+        {"id":"core","sources":[sources[0]["id"],sources[2]["id"]]},
+        {"id":"mirror","sources":[sources[1]["id"],sources[3]["id"]]}]);
+    let config = home.join("config/collectors.json");
+    fs::write(&config, groups.to_string()).unwrap();
+    let second = home.join("config/metrics-mirror.pub");
+    fs::write(home.join("config/metrics-core.pub"), a.key.public_base64()).unwrap();
+    fs::write(&second, b.key.public_base64()).unwrap();
+    let part = |ts, offset| {
+        let mut v = a.sample(ts);
+        v["items"] = json!([v["items"][offset], v["items"][offset + 2]]);
+        v
+    };
+    let t = a.measured;
+    let first = part(t, 0usize);
+    let other = part(t - 20, 1usize);
+    assert!(a.apply(&a.sample(t)).is_err());
+    assert!(a.apply(&other).is_err());
+    assert!(import(home, &b.issue(&first)).is_err());
+    let ack = a.apply(&first).unwrap();
+    assert!(current(home).is_err());
+    import(home, &b.issue(&other)).unwrap();
+    let board = current(home).unwrap();
+    assert_eq!(board["captured"], t - 20);
+    for x in 0..4 {
+        assert_eq!(board["items"][x]["source"], sources[x]);
+    }
+    assert_ne!(board["digest"], ack["digest"]);
+    assert_eq!(a.apply(&first).unwrap(), ack);
+    let changed = part(t + 1, 0usize);
+    a.apply(&changed).unwrap();
+    assert!(a.apply(&first).is_err());
+    assert_ne!(board["digest"], current(home).unwrap()["digest"]);
+    let state = metrics::load(home, t + MAX_AGE).unwrap();
+    assert_eq!(risk(&state.items[0], t + MAX_AGE, 7).0, "stalled");
+    assert_eq!(risk(&state.items[1], t + MAX_AGE, 7).0, "stale");
+    let mut bad = groups.clone();
+    bad[1]["sources"][0] = sources[0]["id"].clone();
+    fs::write(&config, bad.to_string()).unwrap();
+    assert!(current(home).is_err());
+    fs::write(&config, groups.to_string()).unwrap();
+    fs::write(&second, a.key.public_base64()).unwrap();
+    assert!(current(home).is_err());
 }

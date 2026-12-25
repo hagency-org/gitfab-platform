@@ -1,6 +1,17 @@
 "use strict";
 
 // Only a response for this exact project and revision may drive the display.
+function validCompute(fleet, id, replay) {
+  if (!fleet) return true;
+  if (fleet.verified !== true || fleet.project !== id || Boolean(fleet.historical) !== Boolean(replay)) return false;
+  if (replay && (fleet.revision !== replay.revision || fleet.online !== undefined || fleet.held)) return false;
+  const b = fleet.totals;
+  if (!b || !["opening", "earned", "available", "reserved", "authorized", "charged", "released", "model_tokens", "pending_receipts"]
+    .every(k => Number.isSafeInteger(b[k]) && b[k] >= 0)) return false;
+  return b.opening + b.earned === b.available + b.reserved + b.charged &&
+    b.authorized === b.reserved + b.charged + b.released && b.difference === 0;
+}
+
 function taskState(data, id, replay, elapsed) {
   const invalid = { state: "unavailable" };
   if (!data || data.ok !== true || data.project !== id) return invalid;
@@ -32,6 +43,7 @@ function taskState(data, id, replay, elapsed) {
     !Number.isSafeInteger(t.tokens) ||
     t.events.reduce((sum, e) => sum + e.delta, 0) !== t.tokens ||
     !t.ledger ||
+    !validCompute(t.fleet, id, replay) ||
     !Array.isArray(t.records) ||
     t.records.some((r) => r.revision > t.version)
   )
@@ -232,6 +244,15 @@ function tokenCard(t) {
   }
   const detail = elt("details", "", elt("summary", "", "核对账本摘要"), code(t.ledger));
   card.append(graph, note("按签名动作复算，不代表模型费用。"), detail);
+  if (t.fleet) {
+    const f = t.fleet, b = f.totals;
+    card.append(heading(f.historical ? "项目额度 · 归档" : "项目额度 · 当前"),
+      note("可用 " + b.available + " · 预留 " + b.reserved + " · 已扣 " + b.charged),
+      note("贡献获额 " + b.earned + " · 已返还 " + b.released + " · 待结算 " + b.pending_receipts),
+      note("已结算的模型 token " + b.model_tokens));
+    if (!f.historical) card.append(note("有效心跳 " + f.online + " 个"));
+    if (f.held) card.append(elt("p", "warn", "派工暂停 · " + f.held));
+  }
   return card;
 }
 function feed(t) {
@@ -305,7 +326,10 @@ function buildNavigation() {
   nav.replaceChildren();
   for (const p of board.projects) {
     const a = link("", "#" + p.id);
-    a.append(code(p.id), elt("b", "", p.title), elt("span", "signal", "正在探测"));
+    const progress = elt("span", "workshop-state");
+    progress.id = "workshop-" + p.id;
+    progress.hidden = true;
+    a.append(code(p.id), elt("b", "", p.title), progress, elt("span", "signal", "正在探测"));
     a.addEventListener("click", (e) => {
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       if (a.hash === location.hash && replay) {
@@ -321,6 +345,7 @@ function buildNavigation() {
 }
 function drawApplications() {
   $("summary").hidden = !!replay;
+  const live = showWorkshop(board, runtime?.data, age(runtime), replay);
   $("versions").replaceChildren();
   $("jump").replaceChildren();
   $("projects")
@@ -364,6 +389,10 @@ function drawApplications() {
   }
   counted("integrated", items.filter((p) => p.candidate.state === "merged").length);
   counted("archived", items.filter((p) => p.newTask?.receipt).length);
+  if (live && live.done > items.filter((p) => p.newTask?.receipt).length)
+    $("source").append("。按项目顺序归档，未归档项目的应用入口仍指向历史版本。");
+  else if (!live && runtime?.data?.live !== undefined)
+    $("source").append("。工坊进度暂时无法核对。");
   $("versions").append(runtimeCards(project, observed[items.indexOf(project)]));
 }
 function drawTask() {
@@ -494,7 +523,7 @@ async function load(next, withProbe = true) {
 function tick() {
   if (document.hidden || replay) return;
   if (board && project) {
-    if (runtime && age(runtime) > 60000 && $("running").textContent !== "—") drawApplications();
+    if (runtime && age(runtime) > 60000 && ($("running").textContent !== "—" || $("completed").textContent !== "—")) drawApplications();
     drawTask();
   }
   if (!controller && (!stamp || age(stamp) >= 10000)) load(null, !runtime || age(runtime) >= 30000);

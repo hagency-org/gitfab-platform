@@ -1,4 +1,5 @@
 //! SQLite is the transaction boundary. The signed Git journal and Hagency are projections.
+pub mod decisions;
 pub(crate) mod modules;
 mod monitor;
 pub(crate) mod signals;
@@ -92,8 +93,12 @@ impl Store {
         Self::load(home, preview_port, preview_port.is_some())
     }
 
-    /// A monitor may read the existing bound database and public trust anchor only.
-    pub(crate) fn monitor(home: &Path) -> Result<Self> {
+    /// Open an existing journal with SQLite in read-only mode and a public trust anchor.
+    /// This mode never loads the workshop signing key or initializes the database.
+    ///
+    /// # Errors
+    /// Rejects missing records, invalid configuration and a mismatched identity binding.
+    pub fn open_read_only(home: &Path) -> Result<Self> {
         Self::load(home, None, true)
     }
 
@@ -296,7 +301,10 @@ impl Store {
         }
         let mut run = read_run(&tx, id)?;
         ensure!(run.version == version, "revision conflict");
-        if matches!(action, Action::Start(_) | Action::Reported) {
+        if matches!(
+            action,
+            Action::Start(_) | Action::Reported | Action::BrowserCheck(_)
+        ) {
             ensure!(!is_pending(&tx, id)?, "waiting for Hagency readback");
             if run.module_plan.is_some() {
                 let parent: String =
@@ -313,15 +321,24 @@ impl Store {
         }
         if matches!(
             action,
-            Action::Start(_) | Action::Human(_) | Action::Built(_) | Action::Reviewed(_)
+            Action::Start(_)
+                | Action::Human(_)
+                | Action::Built(_)
+                | Action::Reviewed(_)
+                | Action::BrowserCheck(_)
         ) {
-            run.check_order(self.config.agents())?;
+            run.check_order(self.config.agents(), self.config.review_room())?;
             ensure!(!self.config.ui_only() || run.ui_order(), "UI-only profile");
         }
         if matches!(action, Action::Human(_)) {
             ensure!(actor == self.config.owner, "wrong approver");
         }
-        let change = run.advance(&action, actor, request, now_ms())?;
+        if let Action::BrowserCheck(check) = &action {
+            check.verify_local(&self.home, &run)?;
+        }
+        let now = now_ms();
+        self.record_fleet(&tx, &run, &action, now)?;
+        let change = run.advance(&action, actor, request, now)?;
         tx.execute(
             "UPDATE runs SET version=?1,updated=?2,snapshot=?3 WHERE id=?4",
             params![
@@ -378,7 +395,10 @@ impl Store {
             || run.project.prd_digest.clone(),
             |s| canonical::sha256(s.as_bytes()),
         );
-        let payload = json!({"state":run,"operation":action});
+        let mut payload = json!({"state":run,"operation":action});
+        if let Some(checkpoint) = self.fleet_checkpoint(tx, run)? {
+            payload["fleet"] = checkpoint;
+        }
         let output = digest(&payload)?;
         let build = run.build.as_ref();
         let links = vec![
@@ -395,7 +415,7 @@ impl Store {
             "git_backend":run.project.backend,"repo_ref":run.project.repo,"baseline_sha":run.project.baseline,
             "spec_ref":run.spec.digest,"spec_revision":run.spec.revision,"phase":c.phase,"status":c.status,"actor_id":actor,
             "input_digest":input,"output_digest":output,"artifact_refs":links,"request_id":request,"signature":null,
-            "round":if c.action=="reviewer_verdict" && run.stage==Stage::Queued {run.round-1} else {run.round},
+            "round":if matches!(c.action, "reviewer_verdict" | "browser_failed") && run.stage==Stage::Queued {run.round-1} else {run.round},
             "modules":run.modules});
         if run.module_plan.is_some() {
             task["modules"] = json!(run.module_cards());
@@ -562,7 +582,28 @@ impl Store {
         Ok((run, batches))
     }
 
-    fn verify_history(&self, id: &str, chosen: Option<&Run>) -> Result<(Value, String, String)> {
+    pub(crate) fn workshop_public(&self) -> &str {
+        &self.public_key
+    }
+    pub(crate) fn sign_fleet(&self, value: &Value) -> Result<Value> {
+        ensure!(
+            value["schema_version"] == "gitfab.fleet-entry.v1"
+                || value["schema_version"] == "gitfab.fleet-event.v1"
+                    && value["actor"] == "workshop",
+            "not a dispatch or receipt"
+        );
+        Ok(self
+            .key
+            .as_ref()
+            .context("read-only session")?
+            .sign(value, "keys/workshop.pub")?)
+    }
+
+    pub(crate) fn verify_history(
+        &self,
+        id: &str,
+        chosen: Option<&Run>,
+    ) -> Result<(Value, String, String)> {
         let (run, batches) = self.history_batches(id, chosen)?;
         let mut ring = Keyring::default();
         ring.insert("workshop", &self.public_key)?;
@@ -672,25 +713,32 @@ impl Store {
     /// # Errors
     /// Returns an error if the Git projection cannot be examined.
     pub fn git_matches(&self, id: &str, events: &str, context: &str) -> Result<bool> {
+        Ok(self.committed(id, "events.jsonl", events)?
+            && self.committed(id, "context.jsonl", context)?)
+    }
+
+    fn committed(&self, id: &str, file: &str, data: &str) -> Result<bool> {
         let repo = self.home.join("memory");
-        if !repo.join(".git").is_dir() {
+        let path = repo.join(id).join(file);
+        if !repo.join(".git").is_dir()
+            || repo.join(id).is_symlink()
+            || path.is_symlink()
+            || !fs::read_to_string(path).is_ok_and(|s| s == data)
+        {
             return Ok(false);
         }
-        for (file, data) in [("events.jsonl", events), ("context.jsonl", context)] {
-            if !fs::read_to_string(repo.join(id).join(file)).is_ok_and(|s| s == data) {
-                return Ok(false);
-            }
-            let output = Command::new("git")
-                .args(["cat-file", "blob", &format!("HEAD:{id}/{file}")])
-                .current_dir(&repo)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .output()?;
-            if !output.status.success() || output.stdout != data.as_bytes() {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        let output = Command::new("git")
+            .args([
+                "--no-replace-objects",
+                "cat-file",
+                "blob",
+                &format!("HEAD:{id}/{file}"),
+            ])
+            .current_dir(&repo)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()?;
+        Ok(output.status.success() && output.stdout == data.as_bytes())
     }
 
     /// Regenerate only a missing suffix. Refuse edited or truncated committed files.
@@ -698,39 +746,30 @@ impl Store {
     /// # Errors
     /// Rejects a bad journal, divergent history or failed Git operations.
     pub fn sync_git(&self, id: &str) -> Result<Value> {
+        ensure!(!self.observer(), "read-only workshop");
+        // All projects share one index. Read history after taking the lock, so a
+        // waiting writer never attempts to project an older, shorter prefix.
+        let journal = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.home.join("memory.lock"))?;
+        journal.lock()?;
         let (summary, events, context) = self.verify(id)?;
+        let (decisions, _) = self.decision_log(&events, &context)?;
         let repo = self.home.join("memory");
-        let git = |args: &[&str]| -> Result<std::process::Output> {
-            let out = Command::new("git")
-                .args([
-                    "-c",
-                    "user.name=GitFab",
-                    "-c",
-                    "user.email=gitfab@localhost",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                ])
-                .args(args)
-                .current_dir(&repo)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .output()?;
-            ensure!(
-                out.status.success(),
-                "memory git operation failed: {}",
-                args[0]
-            );
-            Ok(out)
-        };
+        let git = |args: &[&str]| memory_git(&repo, args);
         let dir = repo.join(id);
         fs::create_dir_all(&dir)?;
         if !repo.join(".git").exists() {
             git(&["init", "-q", "-b", "main"])?;
         }
         let mut changed = false;
-        for (file, data) in [("events.jsonl", &events), ("context.jsonl", &context)] {
+        for (file, data) in [
+            ("events.jsonl", &events),
+            ("context.jsonl", &context),
+            ("decisions.jsonl", &decisions),
+        ] {
             let path = dir.join(file);
             let prior = match fs::read_to_string(&path) {
                 Ok(s) => s,
@@ -771,14 +810,25 @@ impl Store {
                 "--",
                 &format!("{id}/events.jsonl"),
                 &format!("{id}/context.jsonl"),
+                &format!("{id}/decisions.jsonl"),
             ])?
             .stdout
             .is_empty()
         {
             let a = format!("{id}/context.jsonl");
             let b = format!("{id}/events.jsonl");
-            git(&["add", "--", &a, &b])?;
-            git(&["commit", "-q", "-m", &format!("Record {id}"), "--", &a, &b])?;
+            let d = format!("{id}/decisions.jsonl");
+            git(&["add", "--", &a, &b, &d])?;
+            git(&[
+                "commit",
+                "-q",
+                "-m",
+                &format!("Record {id}"),
+                "--",
+                &a,
+                &b,
+                &d,
+            ])?;
         }
         Ok(summary)
     }
@@ -879,4 +929,29 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn memory_git(repo: &Path, args: &[&str]) -> Result<std::process::Output> {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=GitFab",
+            "-c",
+            "user.email=gitfab@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .current_dir(repo)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "memory git operation failed: {}",
+        args[0]
+    );
+    Ok(out)
 }

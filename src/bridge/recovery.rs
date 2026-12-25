@@ -1,12 +1,35 @@
-//! Only a reply by the authorized Matrix sender to a specific terminal card
-//! can switch production traffic. Reading or exporting the card is inert.
+//! Only a reply by the authorized Matrix sender to a specific card can
+//! resume an interrupted job or switch production traffic.
 use super::{Action, Human, Result, Run, Stage, Store, Value};
+use crate::domain::Job;
 
 fn directive(card: &Run) -> Option<(String, u32, Human)> {
     if card.project.production.is_none() || !card.input.matrix || card.restored.is_some() {
         return None;
     }
     let (name, version, action) = match card.stage {
+        Stage::Manual if card.release.is_none() && card.deployment.is_none() => {
+            let job = card.retry?;
+            let build = card.build.as_ref()?;
+            if card.spec.approved_by.as_deref()? != card.input.sender
+                || !card.spec.approval_event.as_deref()?.starts_with('$')
+                || !build.tests_passed
+            {
+                return None;
+            }
+            let name = match job {
+                Job::Review => "恢复审查",
+                Job::Release if card.confirm_build().is_ok() => "恢复发布",
+                _ => return None,
+            };
+            (
+                name,
+                card.version,
+                Human::Recover {
+                    note: format!("原需求人请求{name}，重新核对提交 {}", build.sha),
+                },
+            )
+        }
         // Acknowledging the last reporting card creates a local Complete transition.
         Stage::Reporting
             if card.rollback.is_none() && card.deployment.as_ref()?.previous.is_some() =>
@@ -26,6 +49,16 @@ pub(super) fn help(card: &Run) -> Option<String> {
     let target = match action {
         Human::Rollback => card.deployment.as_ref()?.previous.as_deref()?,
         Human::Restore => &card.deployment.as_ref()?.tag,
+        Human::Recover { .. } => {
+            let condition = if card.retry == Some(Job::Release) {
+                "核对 PR 已按审查版本合入后"
+            } else {
+                "核对当前提交的检查已通过后"
+            };
+            return Some(format!(
+                "{condition}，请由原需求人回复本卡片，完整输入「{text}」。"
+            ));
+        }
         _ => return None,
     };
     Some(format!(
@@ -52,14 +85,28 @@ pub(crate) fn intent(card: &Run, current: &Run, room: &str, content: &Value) -> 
         None => relation.get("rel_type").is_none() && relation.get("event_id").is_none(),
         _ => false,
     };
-    let stage = match action {
-        Human::Rollback => Stage::Complete,
-        Human::Restore => Stage::RolledBack,
+    let target = match action {
+        Human::Rollback | Human::Restore => {
+            let expected = if matches!(action, Human::Rollback) {
+                Stage::Complete
+            } else {
+                Stage::RolledBack
+            };
+            current.stage == expected
+                && current.current_deployment()?.receipt_id == card.current_deployment()?.receipt_id
+        }
+        Human::Recover { .. } => {
+            current.stage == Stage::Manual
+                && crate::digest(current).ok()? == crate::digest(card).ok()?
+                && relation["m.in_reply_to"]["event_id"]
+                    .as_str()?
+                    .starts_with('$')
+        }
         _ => return None,
     };
     (linked
+        && target
         && version == current.version
-        && stage == current.stage
         && card.id == current.id
         && card.input.room == room
         && current.input.room == room
@@ -67,7 +114,6 @@ pub(crate) fn intent(card: &Run, current: &Run, room: &str, content: &Value) -> 
         && card.spec.digest == current.spec.digest
         && current.input.root == card.input.root
         && current.project == card.project
-        && current.current_deployment()?.receipt_id == card.current_deployment()?.receipt_id
         && content["m.mentions"]["room"] != true
         && unquote(content["body"].as_str()?.trim()) == command)
         .then_some(action)
@@ -89,7 +135,8 @@ pub(super) fn process(store: &Store, room: &str, event_id: &str, content: &Value
     };
     if run.input.sender != store.config.owner
         || store.pending(&run.id)?
-        || store.setting(&crate::handoff::key(&run))?.is_none()
+        || (!matches!(action, Human::Recover { .. })
+            && store.setting(&crate::handoff::key(&run))?.is_none())
     {
         return Ok(false);
     }

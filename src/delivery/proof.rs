@@ -197,9 +197,52 @@ fn check_blackbox(r: &Value, p: &Project, sha: &str, image: &str, round: u64) ->
     Ok(n)
 }
 
+// A blocked pull may have a signed observation, but never a successful Linux proof.
+fn linux_observation(enabled: bool, p: &Project, obs: &Value, ci: &Value) -> Result<Option<bool>> {
+    if !enabled {
+        ensure!(
+            obs["gitcode_check"]["schema"] != "gitfab.gitcode-linux.v1"
+                && obs["github_check"]["schema"] != "gitfab.gitcode-linux.v1"
+                && obs.get("platform_review").is_none(),
+            "unexpected independent Linux observation"
+        );
+        return Ok(None);
+    }
+    let state = field(obs, "state")?;
+    let review = field(obs, "platform_review")?;
+    ensure!(
+        p.backend == "gitcode"
+            && !p.branch.is_empty()
+            && p.branch != "main"
+            && obs["head"] == p.branch
+            && obs["same_sha"] == true
+            && obs["ci"].as_array().is_some_and(Vec::is_empty)
+            && obs.get("pipeline_status") == Some(&Value::Null)
+            && obs.get("github_check").is_none()
+            && obs.get("external").is_none()
+            && matches!(state, "open" | "merged" | "closed")
+            && obs["merged"] == (state == "merged")
+            && matches!(
+                review,
+                "none" | "approved" | "pending" | "changes_requested"
+            ),
+        "invalid GitCode Linux observation"
+    );
+    if state == "closed" || matches!(review, "pending" | "changes_requested") {
+        ensure!(
+            state != "merged" && obs.get("gitcode_check").is_none(),
+            "blocked GitCode pull cannot supply a successful check"
+        );
+        return Ok(Some(false));
+    }
+    serde_json::from_value::<crate::production::GitCodeCheck>(obs["gitcode_check"].clone())?
+        .observed_linux(obs, ci)?;
+    Ok(Some(true))
+}
+
 fn foundation(p: &Project, ci: &Value, tool: &str, obs: &Value) -> Result<Value> {
     let contract = p.production.as_ref().context("project milestone missing")?;
-    contract.validate(&p.id)?;
+    contract.validate_for(p)?;
     ensure!(
         is_sha(&p.baseline)
             && is_digest(&p.prd_digest)
@@ -258,13 +301,18 @@ fn foundation(p: &Project, ci: &Value, tool: &str, obs: &Value) -> Result<Value>
     } else {
         "closed"
     };
-    let host = hosted(obs, ci, &p.backend);
+    let linux = linux_observation(contract.linux(), p, obs, ci)?;
+    let host = if linux.is_some() {
+        "missing"
+    } else {
+        hosted(obs, ci, &p.backend)
+    };
     let external = (p.backend == "github")
         .then(|| external_check(obs, number, ci))
         .flatten();
     let bound = if external == Some("success") {
         obs["github_check"]["receipt_digest"].as_str()
-    } else if p.backend == "gitcode" && host == "passed" {
+    } else if linux == Some(true) || (p.backend == "gitcode" && host == "passed") {
         obs["gitcode_check"]["receipt_digest"].as_str()
     } else {
         None
@@ -278,13 +326,15 @@ fn foundation(p: &Project, ci: &Value, tool: &str, obs: &Value) -> Result<Value>
         .and_then(|line| line.split_once(" · "))
         .context("title")?
         .1;
-    Ok(
-        json!({"pr":number,"url":link,"sha":p.baseline,"state":state,"native":host,"external":external,
+    let mut candidate = json!({"pr":number,"url":link,"sha":p.baseline,"state":state,"native":host,"external":external,
         "checkReceipt":bound,"workflow":workflow,"read":field(obs,"last_read")?,"source":ci["source_digest"],"tests":ci["reports"]["delivery"]["items"],
         "agentSpec":ci["agent_spec"],"proposal":contract.proposal,"title":name,
         "digest":contract.proposal_digest,"prd":p.prd_digest,"protected":contract.protected_digest,
-        "cases":p.tests_digest,"port":p.port}),
-    )
+        "cases":p.tests_digest,"port":p.port});
+    if let Some(verified) = linux {
+        candidate["gitcodeLinux"] = json!({"review":obs["platform_review"],"verified":verified});
+    }
+    Ok(candidate)
 }
 
 fn external_check(obs: &Value, number: u64, ci: &Value) -> Option<&'static str> {
@@ -434,6 +484,20 @@ pub(super) fn load(dir: &Path, keys: &Path) -> Result<Board> {
     };
     Ok(Board {
         scope: input["accessScope"].as_str().map(str::to_owned),
+        live_worker: input
+            .get("liveWorker")
+            .map(|v| {
+                let pin = v
+                    .as_str()
+                    .filter(|s| is_digest(s))
+                    .context("invalid live worker pin")?;
+                ensure!(
+                    access["production"] == true,
+                    "a live worker requires a production Space"
+                );
+                Ok::<_, anyhow::Error>(pin.to_owned())
+            })
+            .transpose()?,
         targets,
         view: json!({"office":office,"owner":input["owner"],"room":field(&input,"room")?,"space":field(&input,"space")?,
         "requestBytes":crate::domain::REQUEST_BYTES,

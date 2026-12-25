@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 mod inventory;
+pub mod targets;
 pub use inventory::verify_inventory;
 
 #[cfg(test)]
@@ -129,6 +130,23 @@ fn docker(args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+#[cfg(unix)]
+fn check_signing_key(key: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(key)
+        .map_err(|e| format!("cosign key: {e}"))?
+        .permissions()
+        .mode();
+    if mode & 0o077 != 0 {
+        return Err("cosign key: must be mode 0600".into());
+    }
+    Ok(())
+}
+#[cfg(not(unix))]
+fn check_signing_key(_: &Path) -> Result<(), String> {
+    Err("cosign image publishing requires the Linux signing host".into())
+}
+
 impl Engine for Docker {
     fn build(
         &self,
@@ -231,14 +249,8 @@ impl Engine for Docker {
         docker(&["image", "inspect", image]).is_ok()
     }
     fn cosign_sign(&self, image_ref: &str, key: &Path) -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(key)
-            .map_err(|e| format!("cosign key: {e}"))?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
-            return Err("cosign key: must be mode 0600".into());
-        }
+        check_signing_key(key)?;
+
         let dir = key
             .parent()
             .and_then(Path::to_str)

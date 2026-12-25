@@ -66,6 +66,7 @@ def worker_state(active):
             and status.get("owner") == active["owner"]
             and status.get("coordinator") == active["coordinator"]
             and status.get("agents") == {k: active[k] for k in ("implementer", "reviewer")}
+            and status.get("review_room") == active.get("review_room")
         ):
             return status
     except (ValueError, OSError, KeyError, TypeError):
@@ -98,6 +99,8 @@ def state():
         d["active"] = {
             k: active[k] for k in ("space", "name", "project", "implementer", "reviewer", "folder")
         }
+        if "review_room" in active:
+            d["active"]["review_room"] = active["review_room"]
         d["active"]["ready"] = view.get("matrix") == "ready" and view.get("worker") == "ready"
     return d
 
@@ -167,6 +170,14 @@ def options(data):
         "implementer": data.get("implementer", "@gitfab_pick_first:example.invalid"),
         "reviewer": data.get("reviewer", "@gitfab_pick_second:example.invalid"),
     }
+    destination = {}
+    if "review_room" in data:
+        room = data["review_room"]
+        require(
+            isinstance(room, str) and room.startswith("!") and room != space and 2 <= len(room) <= 255,
+            "请从当前 Space 选择有效的审查会话。",
+        )
+        destination["review_room"] = room
     return names[space], {
         "owner": owner,
         "hagency": {
@@ -178,6 +189,7 @@ def options(data):
             "reader_token_file": str(grant("owner")),
             "ui_only": True,
             "agents": team,
+            **destination,
         },
         "registry": None,
         "public_url": PUBLIC,
@@ -267,6 +279,7 @@ def roster(data):
     require(r.get("space") == data["space"] and r.get("project") == data["project"], "Space 发生变化。")
     return {
         "folder": r.get("projectFolder"),
+        "channels": r.get("channels", []),
         "people": [
             {
                 "name": str(m["displayName"] or m["puppetMxid"])[:160],
@@ -365,7 +378,7 @@ def enable(data):
         and result["project"] == h["project"]
         and t.get("readyRooms", 0) > 0
         and all(t[r]["puppetMxid"] == v for r, v in h["agents"].items()),
-        "未找到两位 Agent 均可工作的会话。",
+        "请核对各自会话的成员、角色和访问权限。",
     )
     # A manual disable/enable must not consume requests made while the listener was off.
     # A launchd restart, on the other hand, must keep the cursor for recovery.
@@ -381,6 +394,8 @@ def enable(data):
         profile=ident,
         **h["agents"],
     )
+    if "review_room" in h:
+        active["review_room"] = h["review_room"]
     save(ACTIVE, active)
     try:
         launch(home)

@@ -3,6 +3,8 @@
 mod monitor;
 mod promotion;
 mod proof;
+mod readings;
+pub use readings::record_access;
 mod timing;
 pub use promotion::{accept, capture, materialize, plan};
 pub use timing::timings_report;
@@ -30,6 +32,7 @@ struct Target {
 
 struct Board {
     scope: Option<String>,
+    live_worker: Option<String>,
     targets: BTreeMap<String, Target>,
     view: Value,
 }
@@ -278,6 +281,7 @@ pub struct Delivery {
     endpoint: String,
     board: Board,
     monitor: Option<monitor::Reader>,
+    access: Option<readings::Feed>,
     history: Mutex<History>,
     sessions: Mutex<BTreeMap<String, Session>>,
 }
@@ -329,6 +333,7 @@ impl Delivery {
         Ok(Self {
             client,
             endpoint: format!("https://{worker}/v1/inspect"),
+            access: readings::Feed::open(home, &board)?,
             board,
             monitor: None,
             history: Mutex::default(),
@@ -367,6 +372,10 @@ impl Delivery {
 
     async fn status(&self) -> Value {
         let mut history = self.history.lock().await;
+        let progress = self
+            .monitor
+            .clone()
+            .map(|source| tokio::task::spawn_blocking(move || source.progress()));
         let observed = match tokio::time::timeout(
             Duration::from_secs(9),
             self.request(&json!({"op":"status"})),
@@ -380,7 +389,15 @@ impl Delivery {
             }
             Err(_) => Value::Null,
         };
-        history.check(&self.board, &observed, Utc::now().timestamp_millis())
+        let mut status = history.check(&self.board, &observed, Utc::now().timestamp_millis());
+        drop(history);
+        if let Some(work) = progress {
+            status["live"] = match work.await {
+                Ok(Ok(rows)) => json!({"board":self.board.view["signature"],"items":rows}),
+                _ => Value::Null,
+            };
+        }
+        status
     }
 
     /// Accept a typed, tab-scoped operation. Session handles never pass through the browser.
@@ -390,10 +407,16 @@ impl Delivery {
     pub async fn post(&self, tab: &str, raw: Value) -> Result<Value> {
         ensure!(uuid::Uuid::parse_str(tab).is_ok(), "missing tab");
         let op = self.board.operation(raw)?;
-        match op {
-            Operation::Board {} => return Ok(json!({"ok":true,"board":self.board.view})),
-            Operation::Status {} => return Ok(self.status().await),
-            _ => {}
+        let reply = match op {
+            Operation::Board {} => Some(json!({"ok":true,"board":self.board.view})),
+            Operation::Status {} => Some(self.status().await),
+            _ => None,
+        };
+        if let Some(mut data) = reply {
+            if let Some(feed) = &self.access {
+                feed.attach(&self.board, &mut data);
+            }
+            return Ok(data);
         }
         let tasks = matches!(op, Operation::Tasks { .. });
         let mut sessions = if tasks {

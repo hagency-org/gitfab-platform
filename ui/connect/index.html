@@ -98,7 +98,12 @@
                 </select></label
               >
             </div>
-            <p id="teamInfo">沿用该 Space 已有的 Agent，两位成员需能在同一个有效会话接单。</p>
+            <label for="reviewRoom">审查房间</label>
+            <select id="reviewRoom" disabled aria-describedby="routeInfo">
+              <option value="">在发起需求的房间审查</option>
+            </select>
+            <p id="routeInfo" class="meta" aria-live="polite">可选同一 Space 的独立审查房间。</p>
+            <p id="teamInfo">请选择两位不同的 Agent。</p>
             <div class="actions">
               <button id="enable" disabled class="primary">启用此工作空间</button
               ><small>仅处理 UI 提案，不自动合入或发布。</small>
@@ -128,7 +133,7 @@
               在 Desktop 左侧点「＋ → 创建空间或聊天室 → Agent
               空间」。共用目录请在登记时填写“共享项目文件夹”。
             </p>
-            <p>邀请工坊账号加入该 Space。你、工坊和两位 Agent 需要加入同一项目会话。</p>
+            <p>你和工坊账号都需加入涉及的房间。实现 Agent 在交付房接单，审查 Agent 在所选房间复核。</p>
             <p>仅使用未暂停、邀请制且未加密的会话。移出空间或失去权限后，工坊停止向该会话派工。</p>
           </section>
         </aside>

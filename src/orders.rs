@@ -24,7 +24,7 @@ impl RoomReceipt {
         let order = run.order.as_ref().context("unexpected room result")?;
         ensure!(
             self.mxid == order.agents.actor(role)?
-                && self.room == run.input.room
+                && self.room == order.destination(&run.input.room, role)
                 && self.task_id == run.id
                 && self.spec_digest == run.spec.digest
                 && self.round == run.round
@@ -96,6 +96,21 @@ impl Agents {
 pub struct Order {
     pub agents: Agents,
     pub ui: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_room: Option<String>,
+}
+
+pub(crate) fn validate_review_room(room: &str, excluded: &str) -> Result<()> {
+    ensure!(
+        room != excluded
+            && (2..=255).contains(&room.len())
+            && room.starts_with('!')
+            && room[1..]
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-._~:+/=[]".contains(&c)),
+        "请为审查指定与 Space 和需求来源不同的 Matrix 频道 ID"
+    );
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,7 +139,25 @@ fn single_line(text: &str) -> String {
 }
 
 impl Order {
+    pub(crate) fn destination<'a>(&'a self, origin: &'a str, role: &str) -> &'a str {
+        if role == "reviewer" {
+            self.review_room.as_deref().unwrap_or(origin)
+        } else {
+            origin
+        }
+    }
+
+    fn route_line(&self) -> Result<String> {
+        self.review_room.as_ref().map_or_else(
+            || Ok(String::new()),
+            |id| Ok(format!("- 独立审查频道 {}\n", digest(id)?)),
+        )
+    }
+
     pub(crate) fn draft(&self, project: &Project, input: &Intake, goal: &str) -> Result<String> {
+        if let Some(room) = &self.review_room {
+            validate_review_room(room, &input.room)?;
+        }
         self.render(project, &input.root, goal)
     }
 
@@ -168,10 +201,11 @@ impl Order {
              "- `locked_tests` Linux CPU 执行锁定的构建与单元测试，至少一项通过且无失败。\n- `blackbox` 冻结黑盒用例全部通过，报告绑定被测镜像。".to_owned())
         };
         Ok(format!(
-            "# {id} · {title}\n\n## 目标\n{purpose}\n\n## 验收\n- `binding` 实现、测试和审查使用 Human 确认的同一版需求与任务，核对执行身份和待审提交。\n{requirements}\n\n## 相关文档\n- 需求来源 {}\n- 实现 {}\n- 审查 {}\n- 服务基线 {} {} {}\n- 冻结 PRD {}\n- 冻结用例 {}\n",
+            "# {id} · {title}\n\n## 目标\n{purpose}\n\n## 验收\n- `binding` 实现、测试和审查使用 Human 确认的同一版需求与任务，核对执行身份和待审提交。\n{requirements}\n\n## 相关文档\n- 需求来源 {}\n- 实现 {}\n- 审查 {}\n{}- 服务基线 {} {} {}\n- 冻结 PRD {}\n- 冻结用例 {}\n",
             source,
             self.agents.implementer,
             self.agents.reviewer,
+            self.route_line()?,
             project.repo,
             project.branch,
             project.baseline,
@@ -200,6 +234,11 @@ impl Run {
         if self.order.is_none() {
             return Ok(());
         }
+        let integration = self.review.as_ref().and_then(|v| v.integration.as_ref());
+        ensure!(
+            tests["integration"] == json!(integration),
+            "integration evidence mismatch"
+        );
         self.check_project_ci(build, tests)?;
         let agent = build.agent.as_ref().context("missing room implementer")?;
         agent.check_actor(self, "implementer")?;
@@ -248,20 +287,34 @@ impl Run {
         self.order.as_ref().is_some_and(|o| o.ui)
     }
 
-    pub(crate) fn check_order(&self, team: Option<&Agents>) -> Result<()> {
+    pub(crate) fn check_order(
+        &self,
+        team: Option<&Agents>,
+        review_room: Option<&str>,
+    ) -> Result<()> {
         ensure!(
-            self.order.as_ref().map(|o| &o.agents) == team,
+            self.order.as_ref().map(|o| &o.agents) == team
+                && self
+                    .order
+                    .as_ref()
+                    .and_then(|order| order.review_room.as_deref())
+                    == review_room,
             "Hagency team changed. Start a new task for Human approval."
         );
         if let Some(order) = &self.order {
+            if let Some(room) = review_room {
+                validate_review_room(room, &self.input.room)?;
+            }
             ensure!(
                 self.input.matrix
                     && order.ui == is_ui(&self.input.request)
                     && self.spec.digest
                         == digest(&(&self.id, &self.project, self.spec.revision, &self.spec.body))?
                     && self.spec.body.contains(&format!(
-                        "\n- 实现 {}\n- 审查 {}\n",
-                        order.agents.implementer, order.agents.reviewer
+                        "\n- 实现 {}\n- 审查 {}\n{}- 服务基线 ",
+                        order.agents.implementer,
+                        order.agents.reviewer,
+                        order.route_line()?
                     )),
                 "order does not match the approved milestone"
             );

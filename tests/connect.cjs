@@ -27,10 +27,13 @@ elif a=="team":
          {"name":"审查","id":"@check:example.invalid","suggested_role":"reviewer"}]
  if r["space"]!=sp["space"]:
   people.append({"name":"审查二","id":"@review2:example.invalid","suggested_role":"reviewer"})
- result={"folder":"项目工作目录","people":people}
+ result={"folder":"项目工作目录","people":people,"channels":[
+    {"name":"同名频道","id":"!delivery:example.invalid","agents":["@dev:example.invalid"]},
+    {"name":"同名频道","id":"!review:example.invalid","agents":["@check:example.invalid"]}]}
 elif a=="enable":
  assert "room" not in r and r["space"]==sp["space"] and r["project"]==sp["project"]
  assert r["implementer"]=="@dev:example.invalid" and r["reviewer"]=="@check:example.invalid"
+ assert r["review_room"]=="!review:example.invalid"
  result={**identity,"active":dict(sp,**r,folder="项目工作目录",ready=True)}
 else:
  raise RuntimeError("unexpected endpoint")
@@ -59,7 +62,7 @@ async function main() {
   let browser;
   try {
     browser = await chromium.launch({
-      channel: "chrome",
+      ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: "chrome" }),
       headless: true,
       args: ["--disable-gpu", "--no-proxy-server"],
     });
@@ -117,10 +120,19 @@ async function main() {
     assert.equal(await page.locator("#admin").getAttribute("open"), null);
     await page.selectOption("#space", "!many:example.invalid");
     await page.waitForSelector("#reviewer:enabled");
+    await page.selectOption("#reviewRoom", "!review:example.invalid");
     assert.equal(await page.inputValue("#reviewer"), "");
     assert.equal(await page.inputValue("#implementer"), "@dev:example.invalid");
     assert(await page.locator("#enable").isDisabled());
     await page.selectOption("#space", "!main:example.invalid");
+    await page.waitForSelector("#reviewRoom:enabled");
+    assert.equal(await page.inputValue("#reviewRoom"), "");
+    assert(await page.locator("#enable").isDisabled());
+    const labels = await page.locator("#reviewRoom option").allTextContents();
+    assert(labels[1].includes("!delivery:example.invalid") && labels[2].includes("!review:example.invalid"));
+    await page.selectOption("#reviewRoom", "!delivery:example.invalid");
+    assert(await page.locator("#enable").isDisabled());
+    await page.selectOption("#reviewRoom", "!review:example.invalid");
     await page.waitForSelector("#enable:enabled");
     assert.equal(await page.inputValue("#reviewer"), "@check:example.invalid");
     assert((await page.innerText("#spaceInfo")).includes("项目工作目录"));
@@ -130,6 +142,7 @@ async function main() {
     await page.click("#enable");
     await page.waitForSelector("#active");
     assert.equal(await page.innerText("#activeName"), "项目空间");
+    assert((await page.innerText("#activeMeta")).includes("!review:example.invalid"));
     assert.equal(await page.innerText("#mention"), "@workshop:example.invalid");
     assert.equal(await page.locator("#setup").isHidden(), true);
     for (let width of [1366, 800, 390, 320]) {

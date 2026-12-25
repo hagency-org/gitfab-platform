@@ -115,6 +115,12 @@ def responder(home, binary, run, cfg):
             instruction = model.REVIEW
             if run["project"].get("production"):
                 instruction += increment.REVIEW
+                if "browser" in data:
+                    instruction += (
+                        "\nbrowser 为独立 Chromium 在两份隔离实例上直连该镜像的复测结果。"
+                        "核对 SHA、镜像与 Linux 报告摘要，结合 diff 判断草稿、筛选、计数与隔离。"
+                        "不代表真人操作、共用实例的多租户隔离或已发布。"
+                    )
             if run["order"]["ui"]:
                 instruction += (
                     "\n本次是 GitFab 界面代码提案的独立审查。按 Spec、diff 和自动检查判断是否可交人工复核。"
@@ -128,11 +134,40 @@ def responder(home, binary, run, cfg):
             instruction = model.IMPLEMENT
             if run["project"]["id"] == "DEMO-03":
                 instruction += "\n" + model.MARKDOWN_TESTS
+        scoped_files = None
+        if hold := run.get("browser_hold"):
+            # A signed post-review observation is distinct from the recorded reviewer verdict.
+            if run["project"]["id"] != "DEMO-05" or not 1 <= run["round"] <= 2:
+                raise OrderError("room_reply")
+            data = {**data, "browser_regression": {
+                key: hold[key] for key in ("sha", "image", "probe", "samples")
+            }}
+            if role == "implementer" and not data.get("integration"):
+                # The full ledger engine plus the existing UI exceeds the Matrix envelope.
+                # Narrow only this repair. The reviewer still gets the complete PR diff.
+                scoped_files = {"src/index.html", "src/app.js", "src/app.css", "src/increment.rs"}
+                data["current"] = {k: v for k, v in data["current"].items() if k in scoped_files}
+                instruction += "\n本轮仅可编辑 current 内的页面和增量测试文件。账本核心 src/main.rs 保持只读。"
+            instruction += (
+                "\nbrowser_regression 是发布前在旧候选镜像发现的真实回归，保留原审查历史。"
+                "按原 Spec 核对「再次导入」。核验成功后点击时两个文件选择都必须清空，"
+                "旧结果、下载和错误都要清除，脚本不得报错。检查表单元素 id 或 name 是否遮蔽了原生方法。"
+                "只修复此缺陷并补充针对性回归检查，保留现有功能、页面行为和原有测试。"
+                "工坊将在新一轮独立审查通过后重跑同一浏览器用例。"
+            )
         try:
             result, agent = rpc(home, binary, run, cfg, instruction, data)
+            if scoped_files is not None and any(
+                not isinstance(edit, dict) or edit.get("path") not in scoped_files for edit in result["edits"]
+            ):
+                raise OrderError("edit_protected")
             if (
                 agent["role"] != role
                 or agent["room"]["mxid"] != run["order"]["agents"][role]
+                or agent["room"]["room"] != (
+                    run["order"].get("review_room", run["input"]["room"])
+                    if role == "reviewer" else run["input"]["room"]
+                )
             ):
                 raise OrderError("room_reply")
             return result, agent

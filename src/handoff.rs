@@ -10,6 +10,9 @@ use std::{
 
 pub const FORMAT: &str = "gitfab.handoff.v1";
 
+#[cfg(test)]
+mod tests;
+
 #[must_use]
 pub fn key(run: &Run) -> String {
     format!("{}-v{}-index", run.id, run.version)
@@ -31,13 +34,14 @@ fn path(store: &Store, id: &str, revision: u32) -> Result<PathBuf> {
 /// # Errors
 /// Rejects untrusted keys, invalid archives, changed hashes and unrelated reports.
 pub fn verify(index: &Value, keys: &Path, data: &[u8]) -> Result<Value> {
-    verified_contents(index, keys, data).map(|(summary, _)| summary)
+    verified_contents(index, keys, data, None).map(|(summary, _)| summary)
 }
 
 pub(crate) fn verified_contents(
     index: &Value,
     keys: &Path,
     data: &[u8],
+    anchors: Option<&Value>,
 ) -> Result<(Value, bundle::Files)> {
     let mut ring = Keyring::default();
     ring.insert(
@@ -52,7 +56,75 @@ pub(crate) fn verified_contents(
             && index["bundle_digest"] == canonical::sha256(data),
         "archive differs from the signed index"
     );
+    if let Some(record) = anchors {
+        validate_anchors(record, index, keys)?;
+    }
+    let snapshot = serde_json::from_slice(files.get("task.json").context("missing task")?)?;
+    check_references(&snapshot, index, anchors)?;
     Ok((report, files))
+}
+
+// The archive summary does not include the selected Spec, URLs or Matrix IDs.
+// Join those fields to the verified snapshot, never to a newer task revision.
+fn check_references(snapshot: &Value, index: &Value, anchors: Option<&Value>) -> Result<()> {
+    let run = &snapshot["run"];
+    let spec = &run["spec"];
+    ensure!(
+        index["revision"] == run["version"]
+            && index["spec"] == spec["digest"]
+            && index["pr"] == run["build"]["pr"]
+            && index["tests"] == run["build"]["report"]
+            && index["release"] == run["release"]["url"],
+        "index references differ from the archived task"
+    );
+    let Some(observed) = anchors else {
+        return Ok(());
+    };
+    let input = &run["input"];
+    ensure!(
+        input["matrix"] == true
+            && input["room"] == observed["room"]
+            && input["root"] == observed["root"]["event_id"]
+            && input["sender"] == observed["root"]["sender"]
+            && input["sender"] == spec["approved_by"]
+            && spec["approved_by"] == observed["approval"]["sender"]
+            && spec["approval_event"] == observed["approval"]["event_id"],
+        "Matrix decision differs from the archived task"
+    );
+    // Only published changes have a thread message and a board comment.
+    let mut expected = snapshot["events"]
+        .as_array()
+        .context("missing archived events")?
+        .iter()
+        .filter(|e| e["action"] != "readback_verified");
+    let mut previous = None;
+    let mut approved = false;
+    for event in observed["events"]
+        .as_array()
+        .context("missing observations")?
+    {
+        let entry = expected.next().context("extra Matrix observation")?;
+        ensure!(
+            event["revision"] == entry["revision"]
+                && event["action"] == entry["action"]
+                && event["event_id"] == entry["thread"]
+                && event["comment_id"] == entry["comment"],
+            "Matrix observation differs from the archived event"
+        );
+        if entry["action"] == "spec_approved" {
+            ensure!(
+                !approved && previous == Some(&observed["request_event_id"]),
+                "wrong approved Spec card"
+            );
+            approved = true;
+        }
+        previous = Some(&entry["thread"]);
+    }
+    ensure!(
+        approved && expected.next().is_none(),
+        "incomplete Matrix readback"
+    );
+    Ok(())
 }
 
 /// Freeze a verified run revision and sign a portable index.
@@ -107,10 +179,19 @@ pub fn readback(store: &Store, id: &str, revision: u32) -> Result<Option<Value>>
 /// # Errors
 /// Rejects missing, changed or mismatched evidence and unverified attachments.
 pub fn download(store: &Store, id: &str, revision: u32) -> Result<Vec<u8>> {
-    let data = bundle::bytes(&path(store, id, revision)?)?;
     let receipt = readback(store, id, revision)?.context("unverified board attachment")?;
-    let index = &receipt["index"];
-    let report = verify(index, &store.home.join("keys"), &data)?;
+    checked_download(store, id, revision, &receipt["index"], None)
+}
+
+pub(crate) fn checked_download(
+    store: &Store,
+    id: &str,
+    revision: u32,
+    index: &Value,
+    record: Option<&Value>,
+) -> Result<Vec<u8>> {
+    let data = bundle::bytes(&path(store, id, revision)?)?;
+    let (report, _) = verified_contents(index, &store.home.join("keys"), &data, record)?;
     ensure!(
         index["revision"] == revision && report["run"] == id,
         "mismatched request"
@@ -123,8 +204,24 @@ pub fn download(store: &Store, id: &str, revision: u32) -> Result<Vec<u8>> {
 /// # Errors
 /// Propagates read, decoding and signature errors.
 pub fn verify_files(index: &Path, keys: &Path, archive: &Path) -> Result<Value> {
-    let value = serde_json::from_slice(&bundle::bytes(index)?)?;
-    verify(&value, keys, &bundle::bytes(archive)?)
+    verify_submission(index, keys, archive, None)
+}
+
+/// Verify the archive and optional Matrix transcript against one index snapshot.
+///
+/// # Errors
+/// Rejects missing evidence, invalid signatures and mismatched task references.
+pub fn verify_submission(
+    index: &Path,
+    keys: &Path,
+    archive: &Path,
+    record: Option<&Path>,
+) -> Result<Value> {
+    let ix = serde_json::from_slice(&bundle::bytes(index)?)?;
+    let anchors = record.map(bundle::bytes).transpose()?;
+    let observed = anchors.as_deref().map(serde_json::from_slice).transpose()?;
+    verified_contents(&ix, keys, &bundle::bytes(archive)?, observed.as_ref())
+        .map(|(summary, _)| summary)
 }
 
 /// Check a signed, redacted room transcript against a separately verified handoff index.
@@ -159,10 +256,15 @@ pub(crate) fn validate_anchors(anchors: &Value, ix: &Value, keys: &Path) -> Resu
                 .all(|k| anchors[*k] == report[*k]),
         "unrelated Matrix anchors"
     );
+    check_observations(anchors)
+}
+
+fn check_observations(anchors: &Value) -> Result<()> {
     let events = anchors["events"]
         .as_array()
         .context("missing Matrix observations")?;
     let mut seen = std::collections::BTreeSet::new();
+    let mut comments = std::collections::BTreeSet::new();
     let mut prev = 0;
     for e in events {
         let n = e["revision"].as_u64().context("no observation revision")?;
@@ -171,8 +273,8 @@ pub(crate) fn validate_anchors(anchors: &Value, ix: &Value, keys: &Path) -> Resu
                 && e["sender"] == anchors["coordinator"]
                 && e["comment_id"]
                     .as_str()
-                    .is_some_and(|s| s.starts_with("cmt_")),
-            "invalid observation order or sender"
+                    .is_some_and(|s| s.starts_with("cmt_") && comments.insert(s)),
+            "invalid observation order, sender or comment"
         );
         prev = n;
     }

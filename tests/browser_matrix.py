@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-WIDTHS = [1366, 1024, 768, 390, 320]
+VIEWPORTS = {1920: 1080, 1366: 768, 1024: 768, 768: 1024, 390: 844, 320: 640}
 PROJECTS = ["DEMO-0" + str(n) for n in range(1, 6)]
 ASSETS = {
     "/": "delivery/index.html",
@@ -59,6 +59,23 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def expected_asset(asset):
+    """Reconstruct the combined portal responses in src/bin/gitfab-delivery.rs."""
+    ui = ROOT / "ui"
+    raw = (ui / asset).read_bytes()
+    if asset == "delivery/index.html":
+        header = (ui / "delivery/header.html").read_bytes()
+        return raw.replace(
+            b"<!--workshop-header-->",
+            header.replace(b'data-section="delivery"', b'aria-current="page"'),
+        )
+    if asset == "delivery/delivery.js":
+        return (ui / "delivery/shared.js").read_bytes() + b"\n" + raw
+    if asset == "observatory/index.html":
+        return raw.replace(b"<!--workshop-link-->", '<a href="/">软件工坊</a>'.encode())
+    return raw
+
+
 class Data:
     def __init__(self, port, read=None):
         demand(type(port) is int and 1024 <= port <= 65535, "expected a local port")
@@ -72,7 +89,7 @@ class Data:
         for path, asset in ASSETS.items():
             body = read(path, None)
             demand(
-                body == (ROOT / "ui" / asset).read_bytes(),
+                body == expected_asset(asset),
                 "different deployed asset: " + asset,
             )
             self.assets[path] = (MIME[Path(asset).suffix], body)
@@ -134,7 +151,7 @@ class Data:
             "unsupported source identifiers",
         )
         self.meta = {
-            "schema": "gitfab.browser-check.v1",
+            "schema": "gitfab.browser-check.v2",
             "captured": datetime.datetime.now(datetime.timezone.utc).isoformat(),  # noqa: UP017
             "fingerprints": fingerprints,
             "manifest": board["signature"],
@@ -169,8 +186,11 @@ class Data:
 def passed(data, report):
     expected = {p + "-" + v for p in PROJECTS for v in ("app", "proof", "spec")}
     curves = {s + "/" + f for s in data.sources for f in data.fields}
-    dimensions = {(view, w) for view in ("access", "insights") for w in WIDTHS}
-    dimensions.update((name, 320) for name in expected)
+    dimensions = {
+        (view, width, height)
+        for view in expected | {"access", "insights"}
+        for width, height in VIEWPORTS.items()
+    }
     rows = report["sizes"]
     return (
         report["phase"] == "complete"
@@ -183,10 +203,11 @@ def passed(data, report):
         and set(report["curves"]) == curves
         and len(report["curves"]) == len(curves)
         and len(dimensions) == len(rows)
-        and dimensions == {(r[0], r[1]) for r in rows}
+        and dimensions == {(r[0], r[1], r[4]) for r in rows}
         and all(
             0 < client <= width and width - client <= 24 and 0 < scroll <= client + 2
-            for _, width, client, scroll in rows
+            and 0 < actual <= height and height - actual <= 24
+            for _, width, client, scroll, height, actual in rows
         )
     )
 
@@ -221,12 +242,14 @@ def safe_report(data, body):
             "invalid results",
         )
     demand(
-        isinstance(body["sizes"], list) and len(body["sizes"]) <= 25, "invalid sizes"
+        isinstance(body["sizes"], list)
+        and len(body["sizes"]) <= (len(allowed) + 2) * len(VIEWPORTS),
+        "invalid sizes",
     )
     for row in body["sizes"]:
         demand(
             isinstance(row, list)
-            and len(row) == 4
+            and len(row) == 6
             and row[0] in allowed | {"access", "insights"}
             and all(integer(n) for n in row[1:]),
             "invalid width",
@@ -307,6 +330,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, STYLE, "text/css")
         if path in s.snapshot.assets:
             mime, body = s.snapshot.assets[path]
+            if path == "/delivery.js":
+                body = s.delivery_script
             return self.reply(200, body, mime)
         return self.reply(404)
 
@@ -344,6 +369,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "observations": data,
                 "ok": success,
                 "harness": digest(s.script),
+                "replay_delivery_js": digest(s.delivery_script),
             }
             self.reply(200, encode({"ok": success}))
             s.finished.set()
@@ -352,6 +378,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Local(http.server.ThreadingHTTPServer):
     def __init__(self, data, port=0):
         self.snapshot = data
+        # Only after verifying the exact deployed bytes. The delivery iframe
+        # runs under /<random>/, while its fetch explicitly omits cookies.
+        # Resolve its API there without granting access to unscoped requests.
+        script = data.assets["/delivery.js"][1]
+        endpoint = b'fetch("/api/" + endpoint,'
+        demand(script.count(endpoint) == 1, "unknown delivery API path")
+        self.delivery_script = script.replace(endpoint, b'fetch("./api/" + endpoint,')
         self.prefix = "/" + secrets.token_hex(24)
         self.cookie = "matrix_" + secrets.token_hex(8) + "=" + secrets.token_hex(24)
         self.script = (ROOT / "tests/browser_matrix.js").read_bytes()

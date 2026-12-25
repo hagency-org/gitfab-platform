@@ -182,6 +182,8 @@ pub struct ModelCall {
     pub requested_model: String,
     pub prompt_digest: String,
     pub response_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
 }
 impl ModelCall {
     pub(crate) fn check_actor(&self, run: &Run, role: &str) -> Result<()> {
@@ -203,6 +205,13 @@ impl ModelCall {
     /// # Errors
     /// Returns an error on missing, unsafe or mismatched attribution.
     pub fn validate(&self, role: &str) -> Result<()> {
+        if let Some(note) = &self.rationale {
+            validate_text(note, 800)?;
+            ensure!(
+                role == "implementer" && !note.contains(['\r', '\n']) && !note.contains("://"),
+                "invalid change summary"
+            );
+        }
         ensure!(
             self.role == role
                 && is_digest(&self.prompt_digest)
@@ -219,7 +228,68 @@ impl ModelCall {
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Integration {
+    pub common: String,
+    pub head: String,
+    pub target: String,
+    pub spec_digest: String,
+    pub incoming: Vec<String>,
+    pub conflicts: Vec<String>,
+}
+
+impl Integration {
+    fn check(&self, run: &Run, review: &Review, build: &Build) -> Result<()> {
+        ensure!(
+            run.mode == Mode::Live
+                && run.project.production.is_some()
+                && run.order.is_some()
+                && review.verdict == Decision::Reject
+                && review.agent.is_none()
+                && build.tests_passed
+                && self.head == build.sha
+                && self.spec_digest == run.spec.digest
+                && is_sha(&self.common)
+                && is_sha(&self.target)
+                && self.target != run.project.baseline
+                && self.head != self.target
+                && self.common != self.target
+                && self.common != self.head,
+            "wrong integration review"
+        );
+        let mut revised = build.clone();
+        revised.checks = review.checks.clone().context("missing checks")?;
+        revised.platform_review = review
+            .platform_review
+            .clone()
+            .context("missing review status")?;
+        run.check_production_review(&revised, review)?;
+        for paths in [&self.incoming, &self.conflicts] {
+            ensure!(
+                paths.windows(2).all(|pair| pair[0] < pair[1])
+                    && paths.iter().all(|name| matches!(
+                        name.as_str(),
+                        "src/main.rs"
+                            | "src/increment.rs"
+                            | "src/app.css"
+                            | "src/index.html"
+                            | "src/app.js"
+                    )),
+                "invalid integration paths"
+            );
+        }
+        ensure!(
+            self.conflicts.iter().all(|v| !self.incoming.contains(v)),
+            "overlapping paths"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Review {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration: Option<Box<Integration>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gitcode_check: Option<Box<crate::production::GitCodeCheck>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -271,6 +341,8 @@ pub struct Run {
     pub round: u8,
     pub build: Option<Build>,
     pub review: Option<Review>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_hold: Option<crate::production::recheck::Hold>,
     pub release: Option<Release>,
     pub deployment: Option<Deployment>,
     pub rollback: Option<Deployment>,
@@ -311,6 +383,7 @@ pub enum Action {
     Start(Job),
     Built(Build),
     Reviewed(Review),
+    BrowserCheck(Box<crate::production::recheck::Evidence>),
     Released(Release),
     Deployed(Deployment),
     Reverted(Deployment),
@@ -329,7 +402,12 @@ impl Change {
     pub fn created() -> Self {
         Self::new("intake", "succeeded", "task_created", 1)
     }
-    fn new(phase: &'static str, status: &'static str, action: &'static str, delta: i64) -> Self {
+    pub(crate) fn new(
+        phase: &'static str,
+        status: &'static str,
+        action: &'static str,
+        delta: i64,
+    ) -> Self {
         Self {
             phase,
             status,
@@ -465,10 +543,11 @@ impl Run {
             !config.ui_only() || ui,
             "UI-only profiles cannot start a service build"
         );
-        let order = config
-            .agents()
-            .cloned()
-            .map(|agents| crate::orders::Order { agents, ui });
+        let order = config.agents().cloned().map(|agents| crate::orders::Order {
+            agents,
+            ui,
+            review_room: config.review_room().map(str::to_owned),
+        });
         ensure!(
             !ui || order.is_some(),
             "UI work requires a bound Hagency team"
@@ -493,6 +572,7 @@ impl Run {
             round: 0,
             build: None,
             review: None,
+            browser_hold: None,
             release: None,
             deployment: None,
             rollback: None,
@@ -513,6 +593,13 @@ impl Run {
     /// # Errors
     /// Rejects a missing, failed or stale build, review, or approval.
     pub fn confirm_build(&self) -> Result<()> {
+        ensure!(
+            self.browser_hold.is_none(),
+            "waiting for the browser regression check"
+        );
+        self.confirm_review()
+    }
+    pub(crate) fn confirm_review(&self) -> Result<()> {
         let build = self.build.as_ref().context("missing build")?;
         let review = self.review.as_ref().context("missing review")?;
         ensure!(
@@ -611,6 +698,41 @@ impl Run {
             _ => bail!("unsupported switch"),
         })
     }
+    fn recover(&mut self, note: &str, source: &str) -> Result<Change> {
+        validate_text(note, 600)?;
+        ensure!(self.stage == Stage::Manual, "cannot recover this stage");
+        let job = self
+            .retry
+            .context("retry limit reached; start a new task")?;
+        if self.project.production.is_some()
+            && self.order.as_ref().is_some_and(|o| o.review_room.is_some())
+            && matches!(job, Job::Release | Job::Review)
+        {
+            ensure!(
+                source.starts_with('$')
+                    && source != self.input.root
+                    && self.spec.approval_event.as_deref() != Some(source),
+                "请原需求人在交付频道回复本轮的待处理卡片"
+            );
+            if job == Job::Release {
+                self.confirm_build()?;
+            }
+        }
+        self.stage = job.ready();
+        self.retry = None;
+        self.reason = Some(note.to_owned());
+        Ok(Change::new(
+            if matches!(job, Job::Rollback | Job::Restore) {
+                "deploy"
+            } else {
+                job.name()
+            },
+            "queued",
+            "manual_resume",
+            0,
+        ))
+    }
+
     fn on_human(&mut self, command: &Human, actor: &str, source: &str, now: i64) -> Result<Change> {
         use Change as C;
         use Stage as S;
@@ -672,26 +794,7 @@ impl Run {
                 self.stage = S::AwaitingSpec;
                 C::new("spec", "queued", "spec_revised", 1)
             }
-            Human::Recover { note } => {
-                validate_text(note, 600)?;
-                ensure!(self.stage == S::Manual, "cannot recover this stage");
-                let job = self
-                    .retry
-                    .context("retry limit reached; start a new task")?;
-                self.stage = job.ready();
-                self.retry = None;
-                self.reason = Some(note.clone());
-                C::new(
-                    if matches!(job, Job::Rollback | Job::Restore) {
-                        "deploy"
-                    } else {
-                        job.name()
-                    },
-                    "queued",
-                    "manual_resume",
-                    0,
-                )
-            }
+            Human::Recover { note } => return self.recover(note, source),
             Human::Fail { note } => {
                 validate_text(note, 600)?;
                 ensure!(
@@ -739,6 +842,26 @@ impl Run {
         } else {
             ensure!(b.agent.is_none(), "unexpected room implementation");
         }
+        if self.browser_hold.is_some() {
+            let previous = self.build.as_ref().context("missing previous candidate")?;
+            ensure!(
+                b.sha != previous.sha
+                    && b.report_digest != previous.report_digest
+                    && b.pr == previous.pr
+                    && b.branch == previous.branch,
+                "browser rework requires a new tested commit on the original PR"
+            );
+        }
+        if let Some(plan) = self.review.as_ref().and_then(|r| r.integration.as_ref()) {
+            let previous = self.build.as_ref().context("missing previous build")?;
+            ensure!(
+                previous.sha == plan.head
+                    && b.sha != plan.head
+                    && b.sha != plan.target
+                    && b.report_digest != previous.report_digest,
+                "conflict resolution requires a new tested commit"
+            );
+        }
         self.build = Some(b.clone());
         self.review = None;
         self.stage = S::ReviewReady;
@@ -766,7 +889,9 @@ impl Run {
             "review is for a different version"
         );
         validate_text(&review.reason, 1400)?;
-        if let Some(agent) = &review.agent {
+        if let Some(plan) = &review.integration {
+            plan.check(self, review, build)?;
+        } else if let Some(agent) = &review.agent {
             ensure!(
                 self.mode == Mode::Live,
                 "rehearsal mode cannot claim a model"
@@ -807,9 +932,16 @@ impl Run {
         self.review = Some(review.clone());
         let status = match review.verdict {
             Decision::Approve => {
-                self.confirm_build()?;
+                self.confirm_review()?;
                 self.stage = if self.ui_order() {
                     S::UiReviewed
+                } else if self.browser_hold.is_some() {
+                    self.retry = None;
+                    self.reason = Some(
+                        "本轮独立审查通过。待原浏览器用例在新镜像上复测通过后再合入并请求发布。"
+                            .to_owned(),
+                    );
+                    S::Manual
                 } else if self.project.production.is_some() {
                     self.retry = Some(Job::Release);
                     self.reason = Some("独立审查通过。请合入此 PR，再在原讨论串请求恢复发布。工坊将核对合入记录和文件内容。".to_owned());
@@ -984,6 +1116,7 @@ impl Run {
             }
             Action::Built(b) => next.on_built(b)?,
             Action::Reviewed(review) => next.on_reviewed(review)?,
+            Action::BrowserCheck(evidence) => evidence.apply(&mut next, actor, source)?,
             Action::Released(release) => next.on_released(release)?,
             Action::Deployed(d) => next.on_deployed(d)?,
             Action::Reported => {

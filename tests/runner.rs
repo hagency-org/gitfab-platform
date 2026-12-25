@@ -14,6 +14,12 @@ fn suite(name: &str) {
     );
 }
 
+// @spec: runner/package
+#[test]
+fn linux_workshop_archive_has_the_required_acceptance_inputs() {
+    python_checks("tests/test_linux_bundle.py", "LinuxBundle");
+}
+
 // @spec: runner/source
 #[test]
 fn reconstructs_only_verified_git_objects() {
@@ -78,9 +84,13 @@ fn review_has_bound_test_results_and_rejects_other_changes() {
 }
 
 fn promotion_suite(section: &str) {
+    python_checks("tests/test_promotion.py", section);
+}
+
+fn python_checks(script: &str, section: &str) {
     let result = Command::new("python3")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["-B", "tests/test_promotion.py", section])
+        .args(["-B", script, section])
         .output()
         .unwrap();
     let details = String::from_utf8_lossy(&result.stderr);
@@ -106,6 +116,18 @@ fn incremental_http_operations_preserve_provenance_and_state() {
 #[test]
 fn cli_reports_are_bound_to_tag_ancestry_and_original_signed_rows() {
     promotion_suite("Tools");
+}
+
+// @spec: promotion/ledger
+#[test]
+fn upstream_ledger_preserves_approved_versions_and_rejects_partial_delivery() {
+    python_checks("tests/test_ledger_input.py", "LedgerInput");
+}
+
+// @spec: browser-regression/collector
+#[test]
+fn ledger_browser_collector_requires_pinned_reports_and_original_signed_memory() {
+    python_checks("tests/test_ledger_browser.py", "LedgerBrowser");
 }
 
 // @spec: monitoring/display
@@ -208,6 +230,12 @@ fn compatibility_does_not_accept_private_fields_or_claim_device_coverage() {
     compatibility("Report");
 }
 
+// @spec: compatibility/host
+#[test]
+fn compatibility_requires_isolated_host_samples() {
+    compatibility("Host");
+}
+
 fn local_model(class: &str) {
     let report = Command::new("python3")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -251,6 +279,21 @@ fn monitoring_rejects_ambiguous_data_and_drops_live_claims_on_timeout() {
     let test = Command::new("node")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .arg("tests/workspace.cjs")
+        .output()
+        .unwrap();
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stderr)
+    );
+}
+
+// @spec: workshop-progress/counts
+#[test]
+fn live_workshop_totals_never_substitute_for_archives() {
+    let test = Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .arg("tests/workshop-progress.cjs")
         .output()
         .unwrap();
     assert!(

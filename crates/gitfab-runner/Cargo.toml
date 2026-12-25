@@ -1,5 +1,6 @@
 [package]
 name = "gitfab-runner"
+default-run = "gitfab-runner"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,12 +11,22 @@ name = "gitfab-runner"
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1"
+serde.workspace = true
 chrono.workspace = true
 clap.workspace = true
 gitfab-events = { path = "../gitfab-events" }
 hex.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-
-
 tempfile.workspace = true
+
+# The portal uses POSIX APIs. Run the same deployment tests on native
+# hosts without building the portal or duplicating the default test suite.
+[features]
+host-qualification = []
+
+[[test]]
+name = "target-host"
+path = "../../tests/targets.rs"
+required-features = ["host-qualification"]

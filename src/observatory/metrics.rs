@@ -230,11 +230,79 @@ pub(super) struct Snapshot {
     pub items: Vec<Reading>,
 }
 
-fn verify(home: &Path, data: &[u8], now: i64) -> Result<Snapshot> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    id: String,
+    sources: Vec<String>,
+}
+
+struct Feed {
+    file: String,
+    key: String,
+    sources: Vec<Source>,
+}
+
+fn feeds(home: &Path, scope: &[Source]) -> Result<Vec<Feed>> {
+    let config = home.join("config");
+    let path = config.join("collectors.json");
+    if !path.try_exists()? && !path.is_symlink() {
+        return Ok(vec![Feed {
+            file: "current.json".into(),
+            key: String::from_utf8(read(&config.join("metrics.pub"))?)?,
+            sources: scope.to_vec(),
+        }]);
+    }
+    let groups: Vec<Group> = serde_json::from_slice(&read(&path)?)?;
+    ensure!(
+        (2..=scope.len()).contains(&groups.len()),
+        "expected distinct collectors"
+    );
+    let mut ids = BTreeSet::new();
+    let mut assigned = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    let mut result = vec![];
+    for group in groups {
+        let id = group.id;
+        ensure!(
+            (1..=40).contains(&id.len())
+                && id.as_bytes()[0].is_ascii_lowercase()
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                && ids.insert(id.clone())
+                && !group.sources.is_empty(),
+            "invalid collector name or scope"
+        );
+        let key = String::from_utf8(read(&config.join(format!("metrics-{id}.pub")))?)?;
+        ensure!(keys.insert(key.trim().to_owned()), "collector key reused");
+        let mut sources = vec![];
+        for name in group.sources {
+            let source = scope
+                .iter()
+                .find(|s| s.id == name)
+                .context("unapproved collector source")?;
+            ensure!(assigned.insert(name), "duplicate collector source");
+            sources.push(source.clone());
+        }
+        result.push(Feed {
+            file: format!("current-{id}.json"),
+            key,
+            sources,
+        });
+    }
+    ensure!(
+        assigned.len() == scope.len(),
+        "incomplete collector assignments"
+    );
+    Ok(result)
+}
+
+fn verify(home: &Path, data: &[u8], now: i64, feed: &Feed) -> Result<Snapshot> {
     ensure!(data.len() <= MAX, "oversized survey");
     let packet: Envelope = serde_json::from_slice(data)?;
     let m = &packet.manifest;
-    let pubkey = String::from_utf8(read(&home.join("config/metrics.pub"))?)?;
+    let pubkey = &feed.key;
     for other in ["runner.pub", "workshop.pub", "exercise.pub"] {
         let path = home.join("config").join(other);
         if path.try_exists()? {
@@ -258,7 +326,7 @@ fn verify(home: &Path, data: &[u8], now: i64) -> Result<Snapshot> {
         "incorrect metrics signature binding"
     );
     let report: Report = serde_json::from_str(&packet.body)?;
-    let scope = approved(home)?;
+    let scope = &feed.sources;
     let signed =
         DateTime::parse_from_rfc3339(m["generated_at"].as_str().context("signature time")?)?
             .timestamp();
@@ -273,7 +341,7 @@ fn verify(home: &Path, data: &[u8], now: i64) -> Result<Snapshot> {
     );
     for (row, source) in report.items.iter().zip(scope) {
         ensure!(
-            row.source == source
+            &row.source == source
                 && (report.captured - 1800..=report.captured).contains(&row.attempt)
                 && row.reason.as_deref().is_none_or(|s| matches!(
                     s,
@@ -302,7 +370,31 @@ fn verify(home: &Path, data: &[u8], now: i64) -> Result<Snapshot> {
 }
 
 pub(super) fn load(home: &Path, now: i64) -> Result<Snapshot> {
-    verify(home, &read(&home.join("observatory/current.json"))?, now)
+    let scope = approved(home)?;
+    let feeds = feeds(home, &scope)?;
+    let mut parts = vec![];
+    let mut all = vec![];
+    let mut oldest = now + 300;
+    let mut interval = 0;
+    for feed in &feeds {
+        let bytes = read(&home.join("observatory").join(&feed.file))?;
+        let snapshot = verify(home, &bytes, now, feed)?;
+        if feeds.len() == 1 {
+            return Ok(snapshot);
+        }
+        oldest = oldest.min(snapshot.captured);
+        interval = interval.max(snapshot.interval);
+        parts.push((&feed.file, snapshot.digest));
+        all.extend(snapshot.items);
+    }
+    // Keep each sample's actual timestamp. A fast source cannot refresh a slower peer.
+    all.sort_by_key(|row| scope.iter().position(|s| s == &row.source));
+    Ok(Snapshot {
+        digest: sha256(&serde_json::to_vec(&parts)?),
+        captured: oldest,
+        interval,
+        items: all,
+    })
 }
 
 /// Receive an authenticated observation on stdin through the operator transport.
@@ -311,7 +403,21 @@ pub(super) fn load(home: &Path, now: i64) -> Result<Snapshot> {
 /// Rejects modified, unapproved, malformed or replayed packets.
 pub fn import(home: &Path, data: &[u8]) -> Result<Value> {
     let now = Utc::now().timestamp();
-    let item = verify(home, data, now)?;
+    ensure!(data.len() <= MAX, "oversized survey");
+    let scope = approved(home)?;
+    let feeds = feeds(home, &scope)?;
+    // The packet only selects a preconfigured assignment, never a file name or public key.
+    let packet: Envelope = serde_json::from_slice(data)?;
+    let report: Report = serde_json::from_str(&packet.body)?;
+    let feed = feeds
+        .iter()
+        .find(|feed| {
+            feed.sources
+                .iter()
+                .eq(report.items.iter().map(|row| &row.source))
+        })
+        .context("no matching collector")?;
+    let item = verify(home, data, now, feed)?;
     ensure!(now - item.captured <= MAX_AGE, "expired capture");
     let folder = home.join("observatory");
     fs::create_dir_all(&folder)?;
@@ -321,9 +427,9 @@ pub fn import(home: &Path, data: &[u8]) -> Result<Value> {
         .truncate(false)
         .open(folder.join("import.lock"))?;
     fs2::FileExt::lock_exclusive(&lock)?;
-    let dest = folder.join("current.json");
-    if dest.try_exists()? {
-        let last = load(home, now)?;
+    let dest = folder.join(&feed.file);
+    if dest.try_exists()? || dest.is_symlink() {
+        let last = verify(home, &read(&dest)?, now, feed)?;
         ensure!(
             item.captured > last.captured
                 || (item.captured == last.captured && item.digest == last.digest),

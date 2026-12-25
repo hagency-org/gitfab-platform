@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Exchange one approved job over a private operator-supplied SSH command.
 
-The native coordinator keeps its Matrix grants, SQLite and workshop key. Only
-a single active job is offered. The worker owns the five Git checkouts and
+The native coordinator keeps its Matrix grants, SQLite and workshop key. A worker
+can claim only the approved project selected at startup. The worker owns the five Git checkouts and
 credentials. It has no generic Matrix endpoint or way to submit a Human action.
 """
 
 import argparse
 import base64
 import contextlib
-import fcntl
 import json
 import os
 import re
@@ -30,13 +29,15 @@ from runner_link import (
     b64,
     encode,
     private,
+    project_id,
+    project_lease,
     strict,
     transport,
     unpack,
 )
 from setup import REPO, fixture_digest, sha
 
-from production import DIGEST, require
+from production import DIGEST, linux_policy, require
 
 VERSION = "gitfab.dispatch.v2"
 ACTIVE = {
@@ -63,8 +64,8 @@ def public_config(config):
     return {
         **{key: config[key] for key in PUBLIC_FIELDS},
         "hagency": {
-            key: room[key]
-            for key in ("base", "coordinator", "space", "project", "agents")
+            **{key: room[key] for key in ("base", "coordinator", "space", "project", "agents")},
+            **({"review_room": room["review_room"]} if "review_room" in room else {}),
         },
     }
 
@@ -101,6 +102,19 @@ def validate(config, run):
     spec = run["spec"]
     order = run["order"]
     inputs = run["input"]
+    # Mirror Order::route_line on the worker. A changed configuration and order
+    # can agree with each other while disagreeing with the Human-approved Spec.
+    review_room = order.get("review_room")
+    route = ""
+    if review_room is not None:
+        require(
+            isinstance(review_room, str)
+            and re.fullmatch(r"![a-zA-Z0-9._~:+/=\[\]-]{1,254}", review_room)
+            and review_room not in (config["hagency"]["space"], inputs["room"]),
+            "invalid review destination",
+        )
+        route = f"- 独立审查频道 {sha(encode(review_room))}\n"
+    binding = f"\n- 实现 {team['implementer']}\n- 审查 {team['reviewer']}\n{route}- 服务基线 "
     require(
         config["mode"] == run["mode"] == "live"
         and config["platform"] == "linux/amd64"
@@ -124,6 +138,8 @@ def validate(config, run):
         and order["ui"] is False
         and not config["hagency"].get("ui_only")
         and order["agents"] == team
+        and review_room == config["hagency"].get("review_room")
+        and binding in spec["body"]
         and project in config["projects"]
         and project.get("production")
         and inputs["project"] == project["id"]
@@ -147,16 +163,32 @@ def validate(config, run):
     )
     if run["stage"] in {"releasing", "deploying", "rolling_back", "restoring"}:
         b, r = run["build"], run["review"]
+        independent = linux_policy(project)
+        if independent:
+            from gitcode_linux import verify_dispatch
+
+            verify_dispatch(project, b, r)
+        else:
+            proof = r.get("gitcode_check")
+            require(
+                proof is None or (
+                    isinstance(proof, dict) and proof.get("schema") == "gitfab.gitcode-check.v1"
+                    and project["backend"] == "gitcode"
+                ),
+                "unexpected GitCode review proof",
+            )
         require(
             b["tests_passed"] is True
-            and b["checks"] == r["checks"] == "success"
+            and b["checks"] == r["checks"] == ("none" if independent else "success")
             and b["platform_review"] == r["platform_review"] in {"none", "approved"}
             and b["sha"] == r["sha"]
             and r["spec_digest"] == spec["digest"]
             and r["report_digest"] == b["report_digest"]
             and r["verdict"] == "approve"
             and b["agent"]["room"]["mxid"] == team["implementer"]
-            and r["agent"]["room"]["mxid"] == team["reviewer"],
+            and r["agent"]["room"]["mxid"] == team["reviewer"]
+            and b["agent"]["room"]["room"] == inputs["room"]
+            and r["agent"]["room"]["room"] == (review_room or inputs["room"]),
             "unreviewed release",
         )
 
@@ -227,6 +259,8 @@ def accept(home, offer, answer):
                 "room_readback",
                 "room_member",
                 "room_reply",
+                "edit_protected",
+                "edit_conflict",
                 "room_approval",
                 "room_private",
                 "room_paused",
@@ -277,9 +311,14 @@ def accept(home, offer, answer):
     return result
 
 
-def submit(home, config, run):
-    """The coordinator already holds its single job.lock and has checked the database."""
+def offer_file(folder, project):
+    return folder / ("current.json" if project is None else "current-" + project_id(project) + ".json")
+
+
+def submit(home, config, run, *, project=None):
+    """The coordinator holds a step reservation and has checked the database."""
     validate(config, run)
+    require(project is None or project == run["project"]["id"], "wrong job scope")
     folder = home / "dispatch"
     folder.mkdir(mode=0o700, exist_ok=True)
     offer = {
@@ -289,7 +328,7 @@ def submit(home, config, run):
         "config": sha(encode(node_scope(home, config))),
         "expires": int(time.time()) + config["timeout_secs"] - 5,
     }
-    path = folder / "current.json"
+    path = offer_file(folder, project)
     answer = folder / (offer["nonce"] + ".answer")
     atomic(path, encode(offer))
     try:
@@ -313,7 +352,8 @@ def coordinator(home, binary, request):
         require(set(request) == {"schema", "op"}, "invalid status request")
         profile = strict(private(home / "config.json").read_bytes())
         return {"schema": VERSION, "scope": sha(encode(node_scope(home, profile)))}
-    path = home / "dispatch/current.json"
+    project = project_id(request["project"]) if "project" in request else None
+    path = offer_file(home / "dispatch", project)
     op = request["op"]
     if op == "fetch" and not path.exists():
         return {"idle": True}
@@ -321,6 +361,7 @@ def coordinator(home, binary, request):
     ref = ticket(offer)
     current(offer, ref if op == "fetch" else request.get("ticket"), int(time.time()))
     run = offer["run"]
+    require(project is None or project == run["project"]["id"], "cross-project ticket")
     config = strict(private(home / "config.json").read_bytes())
     require(
         active(home, run) and offer["config"] == sha(encode(node_scope(home, config))),
@@ -375,6 +416,8 @@ def coordinator(home, binary, request):
 
 
 def send(message):
+    if message["op"] in {"fetch", "validate", "agent", "finish"} and "GITFAB_DISPATCH_PROJECT" in os.environ:
+        message = {**message, "project": project_id(os.environ["GITFAB_DISPATCH_PROJECT"])}
     return transport(
         os.environ["GITFAB_OFFICE_TRANSPORT"],
         {"schema": VERSION, **message},
@@ -414,6 +457,8 @@ def work(home, binary):
     require(offer["config"] == fingerprint, "different worker scope")
     run = offer["run"]
     validate(config, run)
+    require(os.environ.get("GITFAB_DISPATCH_PROJECT", run["project"]["id"]) == run["project"]["id"],
+            "cross-project assignment")
     os.environ["GITFAB_DISPATCH_TICKET"] = encode(ref).decode()
     job.configure(home, binary, run, config)
     require(DIGEST.fullmatch(job.CI_IMAGE), "unconfigured image")
@@ -452,7 +497,12 @@ def main():
     )
     parser.add_argument("--home", required=True, type=Path)
     parser.add_argument("--bin-dir", required=True, type=Path)
+    parser.add_argument("--project", help="Only serve this project when the coordinator runs parallel workers")
     args = parser.parse_args()
+    os.environ.pop("GITFAB_DISPATCH_PROJECT", None)
+    if args.project is not None:
+        require(args.action in {"serve", "once"}, "not a worker command")
+        os.environ["GITFAB_DISPATCH_PROJECT"] = project_id(args.project)
     home, binary = args.home.resolve(strict=True), args.bin_dir.resolve(strict=True)
     if args.action == "export":
         config = strict(private(home / "config.json").read_bytes())
@@ -475,8 +525,7 @@ def main():
         result = node_status.measure(config, accepted_scope(home, config), VERSION)
         print(encode(result).decode())
         return
-    with (home / "delivery.lock").open("a") as lease:
-        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with project_lease(home, "delivery", args.project):
         if args.action == "serve":
             config = strict(private(home / "worker.json").read_bytes())
             node_status.start(config, accepted_scope(home, config), VERSION)

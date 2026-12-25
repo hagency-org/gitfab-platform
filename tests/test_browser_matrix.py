@@ -36,12 +36,31 @@ def fixture():
     }
 
 
-def data(inputs=None):
+def deployed_bytes(path):
+    # Model the portal response, independently of the comparison logic.
+    ui = b.ROOT / "ui"
+    raw = (ui / b.ASSETS[path]).read_bytes()
+    if path == "/":
+        header = (ui / "delivery/header.html").read_bytes()
+        return raw.replace(
+            b"<!--workshop-header-->",
+            header.replace(b'data-section="delivery"', b'aria-current="page"'),
+        )
+    if path == "/delivery.js":
+        return (ui / "delivery/shared.js").read_bytes() + b"\n" + raw
+    if path == "/insights":
+        return raw.replace(b"<!--workshop-link-->", '<a href="/">软件工坊</a>'.encode())
+    return raw
+
+
+def data(inputs=None, override=None):
     values = inputs or fixture()
 
     def read(path, op):
         if op is None:
-            return (b.ROOT / "ui" / b.ASSETS[path]).read_bytes()
+            if override and path in override:
+                return override[path]
+            return deployed_bytes(path)
         return b.encode(values[op])
 
     return b.Data(17912, read)
@@ -56,11 +75,10 @@ def checked():
         "phase": "complete",
         "channels": 1,
         "sizes": [
-            [key, width, width, width]
-            for key in ["access", "insights"]
-            for width in b.WIDTHS
-        ]
-        + [[key, 320, 303, 303] for key in projects],
+            [key, width, width - 17, width - 17, height, height]
+            for key in ["access", "insights", *projects]
+            for width, height in b.VIEWPORTS.items()
+        ],
         "projects": projects,
         "sources": ["example"],
         "curves": ["example/stars", "example/forks"],
@@ -69,6 +87,21 @@ def checked():
 
 class Source(unittest.TestCase):
     def test_rejects_nonlocal_inputs_and_unmatched_projects(self):
+        snapshot = data()
+        for path in ("/", "/delivery.js", "/insights"):
+            expected = deployed_bytes(path)
+            self.assertEqual(snapshot.assets[path][1], expected)
+            self.assertEqual(snapshot.meta["fingerprints"][path], b.digest(expected))
+            for wrong in [
+                (b.ROOT / "ui" / b.ASSETS[path]).read_bytes(),
+                expected + b"!",
+            ]:
+                with (
+                    self.subTest(path=path, size=len(wrong)),
+                    self.assertRaisesRegex(ValueError, "different deployed asset"),
+                ):
+                    data(override={path: wrong})
+
         for port in (
             -1,
             True,
@@ -96,6 +129,13 @@ class Source(unittest.TestCase):
 class Isolation(unittest.TestCase):
     def test_only_same_origin_session_may_read_the_frozen_inputs(self):
         with b.Local(data()) as server:
+            raw = deployed_bytes("/delivery.js")
+            self.assertEqual(server.snapshot.assets["/delivery.js"][1], raw)
+            self.assertIn(b'credentials: "omit"', server.delivery_script)
+            self.assertIn(b'fetch("./api/" + endpoint,', server.delivery_script)
+            self.assertEqual(
+                server.delivery_script.replace(b'fetch("./api/', b'fetch("/api/'), raw
+            )
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
@@ -167,7 +207,17 @@ class Views(unittest.TestCase):
             result[key].pop()
             self.assertFalse(b.safe_report(context, result))
         result = checked()
+        self.assertEqual(len(result["sizes"]), 102)
+        for view in ["access", "insights", *result["projects"]]:
+            self.assertIn([view, 1920, 1903, 1903, 1080, 1080], result["sizes"])
+            self.assertIn([view, 1366, 1349, 1349, 768, 768], result["sizes"])
+        result["sizes"][0][3] += 10
+        self.assertFalse(b.safe_report(context, result))
+        result = checked()
         result["sizes"][0][-1] += 10
+        self.assertFalse(b.safe_report(context, result))
+        result = checked()
+        result["sizes"][1][4:] = [1080, 1080]
         self.assertFalse(b.safe_report(context, result))
         result = checked()
         result["curves"][1] = result["curves"][0]
@@ -198,6 +248,64 @@ class Report(unittest.TestCase):
         )
         self.assertFalse(context.meta["physicalTouch"])
         self.assertNotIn(str(Path.home()), json.dumps(context.meta))
+
+
+class Host(unittest.TestCase):
+    def test_only_distinct_fully_rendered_fixture_counts(self):
+        from browser_host import hosted_safari, sample, summary
+
+        for host, environment in (
+            ("Macintosh", {}),
+            (
+                "Macintosh",
+                {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"},
+            ),
+            (
+                "Windows",
+                {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"},
+            ),
+        ):
+            self.assertFalse(hosted_safari(host, environment))
+        self.assertTrue(
+            hosted_safari(
+                "Macintosh",
+                {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"},
+            )
+        )
+
+        snapshot = sample()
+        obs = checked()
+        obs["sources"] = snapshot.sources
+        obs["curves"] = [
+            f"{source}/{field}"
+            for source in snapshot.sources
+            for field in snapshot.fields
+        ]
+        result = {
+            **snapshot.meta,
+            "ok": True,
+            "observations": obs,
+            "client": {"platform": "Windows", "name": "Edge", "version": "130"},
+        }
+        counts = summary(snapshot, result, "Edge", "Windows")
+        self.assertEqual(counts["scope"], "synthetic-host-layout")
+        self.assertEqual(
+            (counts["sizes"], counts["projects"], counts["curves"]), (102, 15, 24)
+        )
+        self.assertFalse(counts["physicalTouch"])
+        for case in (
+            None,
+            {**result, "ok": False},
+            {**result, "scope": "loopback-read-only-snapshot"},
+            {**result, "observations": {**obs, "errors": 1}},
+            {**result, "observations": {**obs, "curves": obs["curves"][:-1]}},
+            {**result, "observations": {**obs, "sizes": obs["sizes"][:-1]}},
+        ):
+            with self.assertRaises(ValueError):
+                summary(snapshot, case, "Edge", "Windows")
+        for name, host in (("Chrome", "Windows"), ("Edge", "Linux")):
+            with self.assertRaises(ValueError):
+                summary(snapshot, result, name, host)
 
 
 if __name__ == "__main__":

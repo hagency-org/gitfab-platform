@@ -8,9 +8,18 @@ const { pathToFileURL } = require("node:url");
 const { chromium } = require("playwright-core");
 const url = new URL(process.argv[2] || "http://127.0.0.1:17912/insights");
 const lab = process.argv.includes("--lab");
+const published = url.pathname === "/published";
 assert.equal(url.protocol, "http:");
 assert.equal(url.hostname, "127.0.0.1");
-assert(!url.username && !url.password);
+assert(!url.username && !url.password && !url.hash);
+assert(published || url.pathname === "/insights");
+if (published) {
+  assert(!lab, "a published page is read-only");
+  assert(
+    !url.search ||
+      (url.searchParams.size === 1 && /^sha256:[0-9a-f]{64}$/.test(url.searchParams.get("v"))),
+  );
+}
 if (lab) assert.equal(url.port, "17913");
 const saved = process.env.GITFAB_METRICS_PROOF;
 const exe =
@@ -19,6 +28,8 @@ const exe =
     ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     : "/usr/bin/google-chrome");
 const sizes = [
+  [1920, 1080],
+  [1366, 768],
   [1440, 950],
   [1130, 740],
   [890, 900],
@@ -62,8 +73,14 @@ async function frames(p) {
             .slice(1)
             .map((n, i) => n - sample[i])
             .sort((a, b) => a - b);
+          const durationMs = t - sample[0];
+          const fps = (1000 * values.length) / durationMs;
           resolve({
-            fps: Math.round(1500000 / (t - sample[0])) / 10,
+            durationMs,
+            fps,
+            atLeast60: fps >= 60,
+            slowestMs: values[values.length - 1],
+            elapsedMs: sample.map((n) => n - sample[0]),
             medianMs: +values[74].toFixed(2),
             p95Ms: +values[142].toFixed(2),
             over34ms: values.filter((d) => d > 34).length,
@@ -101,6 +118,13 @@ async function checkRead(p) {
     assert.equal(await slider.getAttribute("aria-valuenow"), "30");
   }
   await first.locator("button[data-key=contributors]").click();
+  const activePlot = first.getByRole("slider");
+  const bounds = await activePlot.boundingBox();
+  await p.touchscreen.tap(bounds.x + 2, bounds.y + bounds.height / 2);
+  assert.equal(await activePlot.getAttribute("aria-valuenow"), "1");
+  await activePlot.press("End");
+  assert.equal(await activePlot.getAttribute("aria-valuenow"), "30");
+  stats.simulatedTouch = true;
   for (const [width, height] of sizes) {
     await p.setViewportSize({ width, height });
     await fits(p);
@@ -143,11 +167,14 @@ async function checkWrite(p, context) {
   const live = await context.newPage();
   await live.goto(firstPage);
   await live.locator(".connection").filter({ hasText: "已同步" }).waitFor();
+  stats.liveFirstMs = await live.evaluate(() => Math.ceil(performance.now()));
+  assert(stats.liveFirstMs <= 3000);
   assert.equal(await live.locator(".source-panel").count(), 4);
   await fits(live);
   for (const [width, height] of [
     [1440, 900],
     [1920, 1080],
+    [1366, 768],
     [1280, 800],
     [1440, 950],
   ]) {
@@ -257,6 +284,73 @@ async function checkWrite(p, context) {
   }
   stats.sourceCombinations = (1 << approved.length) - 1;
 }
+async function checkPublished(p) {
+  const { canRead, checkRows, decode, inspectCards } = require("./published.cjs");
+  let spec, failure;
+  const pin = url.searchParams.get("v");
+  let reads = 0;
+  await p.context().route("**/*", async (route) => {
+    const r = route.request();
+    try {
+      assert(canRead(url, spec, r.method(), r.url(), r.postData()), "out of scope request");
+      const response = await route.fetch({ maxRedirects: 0 });
+      assert.equal(response.status(), 200);
+      if (spec) reads++;
+      else spec = decode(await response.text(), pin);
+      await route.fulfill({ response });
+    } catch (err) {
+      failure = err;
+      await route.abort();
+    }
+  });
+  const response = p.waitForResponse((r) => r.url() === url.origin + "/api/insights");
+  const [, metrics] = await Promise.all([p.goto(url.href), response]).catch((e) => {
+    throw failure || e;
+  });
+  assert.equal(metrics.status(), 200);
+  const { ok, active, data } = await metrics.json();
+  assert.equal(ok, true);
+  assert.equal(typeof active, "boolean");
+  assert(active || pin);
+  await p.locator(".connection").filter({ hasText: "已同步" }).waitFor();
+  const timings = await p.evaluate(async () => {
+    const synced = performance.now();
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    return { synced, first: performance.getEntriesByName("first-contentful-paint")[0]?.startTime };
+  });
+  assert(Number.isFinite(timings.first) && timings.first > 0);
+  const rows = checkRows(spec, data);
+  const method = await p.locator(".method").textContent();
+  assert(method.includes(spec.digest) && method.includes(data.digest));
+  Object.assign(stats, {
+    spec: spec.digest,
+    active,
+    plan: spec.plan,
+    metrics: data.digest,
+    now: data.now,
+    captured: data.captured,
+    interval: data.interval,
+    freshness: data.freshness,
+    firstMs: timings.first,
+    syncedMs: timings.synced,
+    within3s: timings.first <= 3000,
+    rows,
+    allFresh: rows.every((r) => r.fresh),
+  });
+  await screen(p, "published");
+  if (rows.some((r) => r.state !== "missing")) stats.liveChart = await frames(p);
+  await inspectCards(p, rows, spec.plan);
+  await p.evaluate(() => window.scrollTo(0, 0));
+  for (const [width, height] of sizes) {
+    await p.setViewportSize({ width, height });
+    await fits(p);
+    if (width === 390) await screen(p, "published-mobile");
+  }
+  if (failure) throw failure;
+  assert.equal(reads, 1, "cannot mix two refreshes in one measurement");
+  stats.sizes = sizes;
+  stats.checked = true;
+}
 async function main() {
   const browser = await chromium.launch({
     executablePath: exe,
@@ -264,7 +358,12 @@ async function main() {
     args: ["--no-proxy-server"],
   });
   try {
-    const ctx = await browser.newContext({ viewport: { width: 1440, height: 950 }, locale: "zh-CN" });
+    const ctx = await browser.newContext({
+      viewport: { width: 1440, height: 950 },
+      locale: "zh-CN",
+      hasTouch: true,
+      serviceWorkers: "block",
+    });
     ctx.setDefaultTimeout(7500);
     ctx.on("page", (p) => {
       p.on("pageerror", (e) => errors.push(e.message));
@@ -277,10 +376,13 @@ async function main() {
       });
     });
     const p = await ctx.newPage();
-    await p.goto(url.href);
     try {
-      await checkRead(p);
-      if (lab) await checkWrite(p, ctx);
+      if (published) await checkPublished(p);
+      else {
+        await p.goto(url.href);
+        await checkRead(p);
+        if (lab) await checkWrite(p, ctx);
+      }
     } catch (e) {
       await screen(p, "error");
       throw e;
@@ -290,7 +392,7 @@ async function main() {
     stats.version = browser.version();
     stats.time = new Date().toISOString();
     stats.lab = lab;
-    console.log(JSON.stringify(stats));
+    console.log(JSON.stringify(stats, (key, value) => (key === "elapsedMs" ? undefined : value)));
     if (saved) fs.writeFileSync(path.join(saved, "checks.json"), JSON.stringify(stats, null, 2));
   } finally {
     await browser.close();

@@ -53,7 +53,21 @@ assert.equal(all.runner, "镜像已核对");
 assert.equal(all.runnerInfo, "未观测到 tmux");
 assert.equal(ctx.readableMs(null), "尚无记录");
 assert.equal(ctx.readableMs(61000), "1 分 1 秒");
-console.log("Monitor roles, stale readings, hidden sessions, and partial connectivity OK");
+ctx.revision = null;
+ctx.esc = text => String(text).replaceAll("<", "&lt;");
+ctx.tag = value => value;
+const fleet = {
+  verified: true, project: "DEMO-01", seq: 7, online: 1, held: "<missing approval>",
+  totals: {available: 13, earned: 3, reserved: 2, charged: 4, released: 6, pending_receipts: 1, model_tokens: 123}
+};
+assert.match(ctx.fleetPanel(fleet), /模型 token.*123/);
+assert.match(ctx.fleetPanel(fleet), /预留 2/);
+assert.match(ctx.fleetPanel(fleet), /&lt;missing approval/);
+assert.doesNotMatch(ctx.fleetPanel({...fleet,verified:false}), /123/);
+assert.equal(ctx.fleetPanel(null), "");
+ctx.revision = 4;
+assert.equal(ctx.fleetPanel(fleet), "");
+console.log("Monitor roles, stale readings, hidden sessions, partial connectivity and project compute OK");
 
 async function browserCheck(base) {
   const url = new URL(base);

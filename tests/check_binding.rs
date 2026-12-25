@@ -2,9 +2,13 @@
 use std::process::Command;
 
 fn run_class(name: &str) {
+    run_suite("tests/test_check_binding.py", name);
+}
+
+fn run_suite(script: &str, name: &str) {
     let output = Command::new("python3")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["-B", "tests/test_check_binding.py", name])
+        .args(["-B", script, name])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -42,4 +46,33 @@ fn gitcode_needs_the_latest_delivery_run_on_the_exact_pr() {
 #[test]
 fn gitcode_verifies_the_run_before_each_independent_action() {
     run_class("GitCodeLifecycle");
+}
+
+// @spec: gitcode-linux/lifecycle
+#[test]
+fn checks_linux_and_gitcode_at_review_and_release() {
+    run_suite("tests/test_independent_policy.py", "LinuxPin");
+    run_suite("tests/test_independent_policy.py", "Independent");
+    run_suite(
+        "tests/test_runner.py",
+        "Queue.test_linux_delivery_requires_the_exact_review_before_dispatch",
+    );
+}
+
+// @spec: gitcode-linux/pull
+#[test]
+fn reads_the_exact_gitcode_pr_without_actions() {
+    run_suite("tests/test_gitcode_linux.py", "-v");
+}
+
+// @spec: check-binding/diagnosis
+#[test]
+fn distinguishes_missing_gitcode_workflows_without_issuing_delivery_evidence() {
+    run_class("GitCodeDiagnosis");
+}
+
+// @spec: check-binding/assets
+#[test]
+fn offline_gitcode_assets_must_match_independent_pins() {
+    run_suite("tests/test_gitcode_assets.py", "GitCodeAssets");
 }

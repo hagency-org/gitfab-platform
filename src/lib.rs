@@ -4,6 +4,8 @@ pub mod bundle;
 pub mod checklist;
 pub mod delivery;
 pub mod domain;
+pub mod field;
+pub mod fleet;
 pub mod handoff;
 pub mod observatory;
 pub mod orders;
@@ -47,9 +49,12 @@ pub struct Hagency {
     /// Legacy single-room installations pin this instead of a Space.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub room: String,
-    /// Matrix Space linked to the approved Hagency project. Rooms are discovered, never configured.
+    /// Matrix Space linked to the approved Hagency project. Sources are discovered at runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    /// Optional review-only destination. It cannot originate orders or receive Human decisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_room: Option<String>,
     pub project: String,
     pub coordinator: String,
     pub token_file: PathBuf,
@@ -133,24 +138,7 @@ impl Config {
         Ok(())
     }
 
-    /// Check all project, origin, credential reference and execution constraints.
-    ///
-    /// # Errors
-    /// Fails on any ambiguous identity, unsafe endpoint, invalid project or missing adapter.
-    pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.owner.starts_with('@') && self.owner.contains(':') && self.owner.len() < 255,
-            "invalid Human identity"
-        );
-        validate_url(&self.public_url)?;
-        ensure!(
-            self.bind_port >= 1024
-                && self
-                    .platform
-                    .as_deref()
-                    .is_none_or(|p| matches!(p, "linux/amd64" | "linux/arm64")),
-            "invalid port or platform"
-        );
+    fn validate_registry(&self) -> Result<()> {
         if let Some(ref r) = self.registry {
             ensure!(
                 !r.is_empty()
@@ -178,6 +166,28 @@ impl Config {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// Check all project, origin, credential reference and execution constraints.
+    ///
+    /// # Errors
+    /// Fails on any ambiguous identity, unsafe endpoint, invalid project or missing adapter.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.owner.starts_with('@') && self.owner.contains(':') && self.owner.len() < 255,
+            "invalid Human identity"
+        );
+        validate_url(&self.public_url)?;
+        ensure!(
+            self.bind_port >= 1024
+                && self
+                    .platform
+                    .as_deref()
+                    .is_none_or(|p| matches!(p, "linux/amd64" | "linux/arm64")),
+            "invalid port or platform"
+        );
+        self.validate_registry()?;
         ensure!(
             !self.projects.is_empty() && (2..=7200).contains(&self.timeout_secs),
             "empty projects or invalid timeout"
@@ -217,6 +227,13 @@ impl Config {
                     && h.coordinator != self.owner,
                 "choose exactly one project Space or legacy room and a distinct coordinator"
             );
+            if let Some(room) = &h.review_room {
+                let space = h
+                    .space
+                    .as_deref()
+                    .context("独立审查频道必须属于已配置的 Space")?;
+                orders::validate_review_room(room, space)?;
+            }
             ensure!(
                 h.reader_token_file != h.token_file,
                 "readback needs another member"
@@ -277,6 +294,10 @@ impl Config {
     #[must_use]
     pub fn agents(&self) -> Option<&orders::Agents> {
         self.hagency.as_ref()?.agents.as_ref()
+    }
+
+    pub(crate) fn review_room(&self) -> Option<&str> {
+        self.hagency.as_ref()?.review_room.as_deref()
     }
     #[must_use]
     pub fn ui_only(&self) -> bool {

@@ -114,6 +114,8 @@ def worker(
                 file = Path(args[args.index(flag) + 1])
                 calls[op] = (file, file.read_text())
                 return {"number": 3, "headSha": COMMIT, "url": upstream + "/" + op}
+            if op == "branch":
+                return {"sha": BASE}
             if op in {"checks", "review"}:
                 return {
                     "number": 3,
